@@ -6198,12 +6198,20 @@ void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
     if (d->depth.view && d->stencil.view && d->depth.view != d->stencil.view) { set_sticky(c, NVN_GPU_E_ARG, "pass_begin 的深度与模板必须是同一个视图"); return; }
     uint32_t attachment_samples = 0;
     for (uint32_t i = 0; i < d->ncolor && i < 8; i++) if (d->color[i].view) {
-        uint32_t n = d->color[i].view->tex->samples;
+        struct nvn_gpu_view_s *v = d->color[i].view;
+        uint32_t mw = v->base_level < 32 ? (v->tex->w >> v->base_level) : 0; if (!mw) mw = 1;
+        uint32_t mh = v->base_level < 32 ? (v->tex->h >> v->base_level) : 0; if (!mh) mh = 1;
+        if (d->w > mw || d->h > mh) { set_sticky(c, NVN_GPU_E_ARG, "pass_begin 尺寸 %ux%u 超出颜色附件 %u 尺寸 %ux%u", d->w, d->h, i, mw, mh); return; }
+        uint32_t n = v->tex->samples;
         if (attachment_samples && attachment_samples != n) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "msaa_attachment_mismatch: 颜色附件样本数不一致"); return; }
         attachment_samples = n;
     }
     if (d->depth.view || d->stencil.view) {
-        uint32_t n = (d->depth.view ? d->depth.view : d->stencil.view)->tex->samples;
+        struct nvn_gpu_view_s *v = d->depth.view ? d->depth.view : d->stencil.view;
+        uint32_t mw = v->base_level < 32 ? (v->tex->w >> v->base_level) : 0; if (!mw) mw = 1;
+        uint32_t mh = v->base_level < 32 ? (v->tex->h >> v->base_level) : 0; if (!mh) mh = 1;
+        if (d->w > mw || d->h > mh) { set_sticky(c, NVN_GPU_E_ARG, "pass_begin 尺寸 %ux%u 超出深度附件尺寸 %ux%u", d->w, d->h, mw, mh); return; }
+        uint32_t n = v->tex->samples;
         if (attachment_samples && attachment_samples != n) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "msaa_attachment_mismatch: 深度与颜色附件样本数不一致"); return; }
     }
     VkImageView fb_views[9];
@@ -7557,7 +7565,6 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
     *out = NULL;
     if (!g_open) return fail(err, NVN_GPU_E_STOPPED, "后端未打开");
     if (!d) return fail(err, NVN_GPU_E_ARG, "描述为空");
-    if (d->host_w || d->host_h) return fail(err, NVN_GPU_E_UNSUPPORTED, "宽屏宿主尺寸（host_w/h）：本段未实现");
     uint32_t target = (uint32_t)d->d.target;
     uint32_t depth = d->d.depth ? (uint32_t)d->d.depth : 1;
     uint32_t layers = 1;
@@ -7600,12 +7607,43 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
                        (d->usage & (NVN_GPU_TEX_RENDER | NVN_GPU_TEX_STORAGE))))
         return fail(err, NVN_GPU_E_UNSUPPORTED, "BC format 0x%x decode: 不支持此用途或维度", d->d.format);
     if (!d->d.width || !d->d.height) return fail(err, NVN_GPU_E_ARG, "尺寸为 0");
+    // 宽屏宿主尺寸（对齐 iOS nvn_mtl.m tex_widen / graphics/nvn/texture_extent.inc）：
+    //   host_w / host_h 为 0 表示沿用原描述宽 / 高；非零只允许放宽或等大，绝不缩窄。
+    //   3D、块压缩（含 BC 解码）、非方形立方体（数组）以及超设备上限均具名拒绝，不把非法尺寸送到驱动或校验层。
+    if ((d->host_w && d->host_w < (uint32_t)d->d.width) || (d->host_h && d->host_h < (uint32_t)d->d.height))
+        return fail(err, NVN_GPU_E_ARG, "宽屏宿主尺寸 %ux%u 不能小于原尺寸 %ux%u",
+                    d->host_w ? d->host_w : (uint32_t)d->d.width,
+                    d->host_h ? d->host_h : (uint32_t)d->d.height,
+                    (uint32_t)d->d.width, (uint32_t)d->d.height);
+    const uint32_t hw = d->host_w ? d->host_w : (uint32_t)d->d.width;
+    const uint32_t hh = d->host_h ? d->host_h : (uint32_t)d->d.height;
+    const int widened = hw != (uint32_t)d->d.width || hh != (uint32_t)d->d.height;
+    if (widened) {
+        if (itype == VK_IMAGE_TYPE_3D)
+            return fail(err, NVN_GPU_E_UNSUPPORTED, "3D 贴图不支持宽屏宿主尺寸（%ux%u → %ux%u）",
+                        (uint32_t)d->d.width, (uint32_t)d->d.height, hw, hh);
+        if ((target == NVN_TEXTURE_TARGET_CUBEMAP || target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) && hw != hh)
+            return fail(err, NVN_GPU_E_UNSUPPORTED, "立方体贴图宽屏宿主尺寸必须为方形（%ux%u）", hw, hh);
+        if (bc_decoded || nvn_vk_format_is_compressed(fmt))
+            return fail(err, NVN_GPU_E_UNSUPPORTED, "压缩格式 0x%x 不支持宽屏宿主尺寸（%ux%u → %ux%u）",
+                        d->d.format, (uint32_t)d->d.width, (uint32_t)d->d.height, hw, hh);
+        const uint32_t max_dim = (target == NVN_TEXTURE_TARGET_CUBEMAP || target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY)
+            ? g.dev->properties.limits.maxImageDimensionCube : g.dev->properties.limits.maxImageDimension2D;
+        if (hw > max_dim || hh > max_dim)
+            return fail(err, NVN_GPU_E_UNSUPPORTED, "宽屏宿主尺寸 %ux%u 超出设备上限 %u", hw, hh, max_dim);
+    }
     {   // #975：走退回格式的 16 位打包格式写进去的分量位置不对（通道映射只管采样），渲染 / 存储用途具名拒绝
         uint8_t map[4];
         if ((d->usage & (NVN_GPU_TEX_RENDER | NVN_GPU_TEX_STORAGE)) && nvn_vk_format_chanmap((uint32_t)d->d.format, map))
             return fail(err, NVN_GPU_E_UNSUPPORTED, "16 位打包格式 0x%x：本设备没有位序对得上的 Vulkan 格式（走退回格式 + 采样通道补偿），不能当渲染目标 / 存储图像", d->d.format);
     }
     uint32_t levels = d->d.levels ? (uint32_t)d->d.levels : 1;
+    if (widened) {
+        uint32_t m = hw > hh ? hw : hh, max_lvl = 1;
+        while (m > 1) { m >>= 1; max_lvl++; }
+        if (levels > max_lvl)
+            return fail(err, NVN_GPU_E_ARG, "宽屏贴图 mip 级数 %u 超出 %ux%u 上限 %u", levels, hw, hh, max_lvl);
+    }
     uint32_t samples = d->d.samples > 1 ? (uint32_t)d->d.samples : 1;
     if (bc_decoded && samples != 1) return fail(err, NVN_GPU_E_UNSUPPORTED, "BC 计算解码不支持多重采样");
 
@@ -7633,7 +7671,7 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
         VkImageFormatProperties ip = {0};
         VkImageCreateFlags flags = iflags | mut_flag;
         if (vkGetPhysicalDeviceImageFormatProperties(g.phys, fmt, itype, VK_IMAGE_TILING_OPTIMAL, usage, flags, &ip) != VK_SUCCESS ||
-            (uint32_t)d->d.width > ip.maxExtent.width || (uint32_t)d->d.height > ip.maxExtent.height || layers > ip.maxArrayLayers)
+            hw > ip.maxExtent.width || hh > ip.maxExtent.height || layers > ip.maxArrayLayers)
             return fail(err, NVN_GPU_E_UNSUPPORTED, "设备不支持该格式/usage 的 %u 重采样贴图", samples);
         if (!(ip.sampleCounts & samples)) {
             uint32_t actual = samples <= 16 ? msaa_pick(samples, ip.sampleCounts) : 0;
@@ -7654,11 +7692,11 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { iflags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT; ext_usage = 1; }
     }
     int cube_compat = 0;
-    if (target == NVN_TEXTURE_TARGET_2D_ARRAY && layers >= 6 && d->d.width == d->d.height && samples == 1 && !bc_decoded) {
+    if (target == NVN_TEXTURE_TARGET_2D_ARRAY && layers >= 6 && hw == hh && samples == 1 && !bc_decoded) {
         VkImageFormatProperties ip = {0};
         VkImageCreateFlags flags = iflags | VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT | mut_flag;
         if (vkGetPhysicalDeviceImageFormatProperties(g.phys, fmt, itype, VK_IMAGE_TILING_OPTIMAL, usage, flags, &ip) == VK_SUCCESS &&
-            layers <= ip.maxArrayLayers && (uint32_t)d->d.width <= ip.maxExtent.width && levels <= ip.maxMipLevels) {
+            layers <= ip.maxArrayLayers && hw <= ip.maxExtent.width && levels <= ip.maxMipLevels) {
             iflags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT; cube_compat = 1;
         }
     }
@@ -7671,8 +7709,8 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
     t->original_usage = d->usage;
     t->aspect = fmt_aspect(fmt);
     t->original_desc = d->d;
-    t->w = d->d.width;
-    t->h = d->d.height;
+    t->w = hw;
+    t->h = hh;
     t->levels = levels;
     t->layers = layers;
     t->depth = depth;
@@ -7696,7 +7734,7 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
     ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ci.imageType = itype;
     ci.format = fmt;
-    ci.extent = (VkExtent3D){d->d.width, d->d.height, itype == VK_IMAGE_TYPE_3D ? depth : 1};
+    ci.extent = (VkExtent3D){hw, hh, itype == VK_IMAGE_TYPE_3D ? depth : 1};
     ci.mipLevels = levels;
     ci.arrayLayers = layers;
     ci.flags = iflags;
@@ -7717,7 +7755,7 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
     t->usage = ci.usage;
     if (vkCreateImage(g.d, &ci, NULL, &t->image) != VK_SUCCESS) {
         free(t);
-        return fail(err, NVN_GPU_E_UNSUPPORTED, "vkCreateImage 拒绝（格式 0x%x / usage 0x%x / %ux%u）", d->d.format, usage, d->d.width, d->d.height);
+        return fail(err, NVN_GPU_E_UNSUPPORTED, "vkCreateImage 拒绝（格式 0x%x / usage 0x%x / %ux%u）", d->d.format, usage, hw, hh);
     }
     LIFE_ADD(0);
     VkMemoryRequirements req;
@@ -7736,7 +7774,7 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
         if (t->memory) vkFreeMemory(g.d, t->memory, NULL);
         vkDestroyImage(g.d, t->image, NULL);
         free(t);
-        return fail(err, NVN_GPU_E_OOM, "贴图显存分配失败（%ux%u，%u 级）", d->d.width, d->d.height, levels);
+        return fail(err, NVN_GPU_E_OOM, "贴图显存分配失败（%ux%u，%u 级）", hw, hh, levels);
     }
     LIFE_ADD(1);
     VkImageViewCreateInfo vi;
@@ -7772,7 +7810,7 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
         msaa_notice_once((uint32_t)d->d.format, (uint32_t)d->d.samples, samples);
     { const uint64_t dt = now_ns() - tc_t0;   // 建贴图超过 3 毫秒单独记一行（走路 / 进新场景时会成批出现；nvk_hitch_log 开时才记）
       static int slowt = -1; if (slowt < 0) slowt = nvn_plat_flag("nvk_hitch_log", 0) != 0;
-      if (slowt && dt > 3000000ull) { char b[160]; snprintf(b, sizeof b, "建贴图 %.1f 毫秒（%ux%u）", (double)dt / 1e6, d->d.width, d->d.height); nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b); } }
+      if (slowt && dt > 3000000ull) { char b[160]; snprintf(b, sizeof b, "建贴图 %.1f 毫秒（%ux%u）", (double)dt / 1e6, hw, hh); nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b); } }
     return rc(NVN_GPU_OK);
 }
 

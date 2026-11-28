@@ -51,7 +51,8 @@ static nvn_gpu_rc deswizzle_fallback(struct nvn_gpu_cmd_s *c, struct nvn_gpu_tex
     if (!bytes || bytes > SIZE_MAX) return dwz_fail(NVN_GPU_E_ARG, "解排回退尺寸非法");
     uint8_t *linear = malloc((size_t)bytes);
     if (!linear) return dwz_fail(NVN_GPU_E_OOM, "解排回退分配失败");
-    NVNcopyRegion region = {0, 0, 0, (int)(t->w >> level ? t->w >> level : 1), (int)(t->h >> level ? t->h >> level : 1), (int)slices};
+    uint32_t gw = (uint32_t)t->original_desc.width >> level, gh = (uint32_t)t->original_desc.height >> level;
+    NVNcopyRegion region = {0, 0, 0, (int)(gw ? gw : 1), (int)(gh ? gh : 1), (int)slices};
     int rc = NVN_GPU_OK;
     if (nvn_deswizzle(&t->original_desc, level, layer, src, linear, row)) rc = NVN_GPU_E_ARG;
     else nvn_gpu_tex_upload(c, t, level, layer, &region, linear, row, bytes);
@@ -127,7 +128,8 @@ nvn_gpu_rc nvn_gpu_tex_upload_blocklinear(nvn_gpu_cmd ch, nvn_gpu_tex th, uint32
     barrier.buffer = output.buf->buffer; barrier.offset = output.off; barrier.size = padded;
     vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);
     es_reset(c); c->desc_layout = VK_NULL_HANDLE; c->desc_dirty = 0xfu;
-    NVNcopyRegion region = {0, 0, 0, (int)(t->w >> level ? t->w >> level : 1), (int)(t->h >> level ? t->h >> level : 1), (int)slices};
+    uint32_t gw = (uint32_t)t->original_desc.width >> level, gh = (uint32_t)t->original_desc.height >> level;
+    NVNcopyRegion region = {0, 0, 0, (int)(gw ? gw : 1), (int)(gh ? gh : 1), (int)slices};
     copy_buf_tex_impl(c, output.buf, output.off, row, linear, t, level, layer, &region, COPY_FACE_DEFAULT, 1);
     if (rc_is(c->sticky, NVN_GPU_OK)) { __atomic_add_fetch(&g_deswizzle_count, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&g_deswizzle_bytes, raw, __ATOMIC_RELAXED); }
     return c->sticky;
