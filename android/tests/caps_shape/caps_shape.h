@@ -12,6 +12,7 @@ struct cs_shape {
     int shaderDrawParameters, timelineSemaphore, indexTypeUint8, customBorderColors, customBorderColorWithoutFormat,
         vertexAttributeInstanceRateDivisor, vertexAttributeInstanceRateZeroDivisor,
         formatA4B4G4R4, formatA4R4G4B4, depthClipControl, swapchainMaintenance1, hostQueryReset, pipelineCreationCacheControl,
+        multiview, multiviewGeometryShader, multiviewTessellationShader,
         diRuntimeArray, diPartiallyBound, diSampledNonUniform, diStorageNonUniform, diVariableCount, diSampledUpdateAfterBind;
     int driver_id;
     const char *driver_name;

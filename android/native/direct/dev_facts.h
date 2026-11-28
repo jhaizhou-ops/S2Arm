@@ -34,8 +34,9 @@ struct s2a_dev_facts {
     uint32_t n_ext;
     char ext[S2A_DEV_FACTS_MAX_EXT][VK_MAX_EXTENSION_NAME_SIZE];
     // 扩展特性（只在对应扩展列出 / 核心版本够时才挂查询结构；have_* = 挂了）
-    int have_core11;                           // apiVersion ≥ 1.1：shaderDrawParameters / maintenance3 / subgroup
+    int have_core11;                           // apiVersion ≥ 1.1：shaderDrawParameters / multiview / maintenance3 / subgroup
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters;
+    VkPhysicalDeviceMultiviewFeatures multiview;
     int have_timeline; VkPhysicalDeviceTimelineSemaphoreFeatures timeline;
     int have_index_u8; VkPhysicalDeviceIndexTypeUint8FeaturesEXT index_u8;
     int have_4444; VkPhysicalDevice4444FormatsFeaturesEXT f4444;   // 列了 VK_EXT_4444_formats：特性结构只在这时挂链（1.3 只转正了格式，特性结构没转正）

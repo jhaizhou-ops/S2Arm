@@ -57,6 +57,10 @@ struct s2a_vk_device {
     // 入口仅由 vkGetDeviceProcAddr("vkResetQueryPoolEXT") 取，不引入静态 Vulkan 1.2 符号。
     int host_query_reset_enabled;
     PFN_vkResetQueryPoolEXT reset_query_pool;
+    // Vulkan 1.1 核心特性 VkPhysicalDeviceMultiviewFeatures：单次渲染通道多视角渲染（viewMask / gl_ViewIndex）。
+    int multiview_enabled;
+    int multiview_geometry_shader_enabled;
+    int multiview_tessellation_shader_enabled;
     int pipeline_creation_feedback_enabled; // 逻辑设备已启用 EXT，或有效 Vulkan 版本已达 1.3
     int pipeline_creation_cache_control_enabled; // VK_EXT_pipeline_creation_cache_control + pipelineCreationCacheControl 已启用（非阻塞缓存命中探测）
     int image_format_list_enabled;   // 启用了 VK_KHR_image_format_list（应用 apiVersion 1.1，1.2 核心的格式列表结构要靠这条扩展；保 Adreno UBWC 用）

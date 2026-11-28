@@ -124,12 +124,14 @@ static const char *feature_struct_bad(int st, const struct cs_shape *s) {
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES_EXT:
         return cs_has_ext(s, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME) || eff >= VK_API_VERSION_1_3
             ? NULL : "pipeline_creation_cache_control 特性结构（1.3 核心 / VK_EXT_pipeline_creation_cache_control）";
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES:
+        return eff >= VK_API_VERSION_1_1 || cs_has_ext(s, "VK_KHR_multiview") ? NULL : "multiview 特性结构（1.1 核心 / VK_KHR_multiview）";
     default: return NULL;
     }
 }
 // 扩展特性结构：只有设备列出了扩展才答它的位。越过有效版本 / 扩展挂进链 = 规范不允许（真驱动多半忽略、位停在 0），直接判红，
 //   不像真平台那样安静地答 0 把错误读数放过去（#1879 复审：4444 结构、index_uint8、应用 1.1 下按设备版本挂 1.2 结构）
-static void features_chain(void *next, int for_create, const struct cs_shape *s) {
+static void features_chain(void *next, int for_create, const struct cs_shape *s, const VkPhysicalDeviceFeatures *en_core) {
     for (VkBaseOutStructure *b = next; b; b = b->pNext) {
         const char *bad = feature_struct_bad((int)b->sType, s);
         if (bad) cs_reject(s, bad);
@@ -138,6 +140,20 @@ static void features_chain(void *next, int for_create, const struct cs_shape *s)
         switch ((int)b->sType) {
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES:
             BIT(((VkPhysicalDeviceShaderDrawParametersFeatures *)b)->shaderDrawParameters, s->shaderDrawParameters, "shaderDrawParameters"); break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES: {
+            VkPhysicalDeviceMultiviewFeatures *mv = (void *)b;
+            const int ok11 = cs_eff_api(s) >= VK_API_VERSION_1_1 || cs_has_ext(s, "VK_KHR_multiview");
+            if (for_create && mv->multiviewGeometryShader && (!mv->multiview || !en_core || !en_core->geometryShader)) {
+                ok = 0; what = "multiviewGeometryShader(requires multiview + geometryShader)";
+            }
+            if (for_create && mv->multiviewTessellationShader && (!mv->multiview || !en_core || !en_core->tessellationShader)) {
+                ok = 0; what = "multiviewTessellationShader(requires multiview + tessellationShader)";
+            }
+            BIT(mv->multiview, s->multiview && ok11, "multiview");
+            BIT(mv->multiviewGeometryShader, s->multiviewGeometryShader && ok11, "multiviewGeometryShader");
+            BIT(mv->multiviewTessellationShader, s->multiviewTessellationShader && ok11, "multiviewTessellationShader");
+            break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES:
             BIT(((VkPhysicalDeviceTimelineSemaphoreFeatures *)b)->timelineSemaphore, s->timelineSemaphore && cs_has_ext(s, "VK_KHR_timeline_semaphore"), "timelineSemaphore"); break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT:
@@ -179,7 +195,7 @@ static void features_chain(void *next, int for_create, const struct cs_shape *s)
     }
 }
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2(VkPhysicalDevice p, VkPhysicalDeviceFeatures2 *f) {
-    (void)p; cs_features2_calls++; f->features = cs_shape()->features; features_chain(f->pNext, 0, cs_shape());
+    (void)p; cs_features2_calls++; f->features = cs_shape()->features; features_chain(f->pNext, 0, cs_shape(), NULL);
 }
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *out) {
     (void)p; cs_properties2_calls++; const struct cs_shape *s = cs_shape();
@@ -235,7 +251,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice p, const VkDevice
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
     }
-    features_chain((void *)ci->pNext, 1, s);
+    features_chain((void *)ci->pNext, 1, s, ci->pEnabledFeatures);
     if (cs_create_device_why[0]) return VK_ERROR_FEATURE_NOT_PRESENT;
     *out = (VkDevice)H(0x3000); return VK_SUCCESS;
 }

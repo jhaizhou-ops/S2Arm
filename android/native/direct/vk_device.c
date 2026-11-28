@@ -392,6 +392,8 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
     timeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters = {0};
     draw_parameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    VkPhysicalDeviceMultiviewFeatures multiview = {0};
+    multiview.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
     VkPhysicalDeviceIndexTypeUint8FeaturesEXT index_u8 = {0};
     index_u8.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT;
     // #975：VK_EXT_4444_formats 给 NVN RGBA4 的精确格式 A4B4G4R4（可选；没有就走退回格式 + 通道补偿）。
@@ -451,6 +453,7 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         //   index_type_uint8 原先无条件挂进查询链（启用时才看扩展），#1879 的形态档假驱动按规范判红后发现
         const int has_u8 = has_device_extension(out->physical, "VK_EXT_index_type_uint8");
         void **tail = &draw_parameters.pNext; *tail = NULL;
+        *tail = &multiview; tail = &multiview.pNext; *tail = NULL;
         if (has_timeline) { *tail = &timeline; tail = &timeline.pNext; *tail = NULL; }
         if (has_u8) { *tail = &index_u8; tail = &index_u8.pNext; *tail = NULL; }
         if (has_4444) { *tail = &f4444; tail = &f4444.pNext; *tail = NULL; }
@@ -505,6 +508,14 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
     const int want_cache_ctl = prop_int("debug.s2a.nvk_pipe_cache_ctl", 1) != 0;
     const int cache_ctl_enable = want_cache_ctl && has_cache_ctl &&
                                  cache_ctl_supported.pipelineCreationCacheControl == VK_TRUE;
+    // VUID-VkPhysicalDeviceMultiviewFeatures-multiviewGeometryShader-00580 / 00581：
+    // multiviewGeometryShader 依赖 multiview && geometryShader；multiviewTessellationShader 依赖 multiview && tessellationShader。
+    const int want_mv = prop_int("debug.s2a.nvk_multiview", 1) != 0;
+    const int mv_en = want_mv && multiview.multiview == VK_TRUE;
+    const int mv_gs = mv_en && enabled_features.geometryShader == VK_TRUE &&
+                      multiview.multiviewGeometryShader == VK_TRUE;
+    const int mv_ts = mv_en && enabled_features.tessellationShader == VK_TRUE &&
+                      multiview.multiviewTessellationShader == VK_TRUE;
     const char *device_ext[26];
     uint32_t device_ext_count = 0;
     if (hqr_enable) device_ext[device_ext_count++] = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
@@ -752,6 +763,15 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         cache_ctl_enabled.pNext = (void *)device_info.pNext;
         device_info.pNext = &cache_ctl_enabled;
     }
+    VkPhysicalDeviceMultiviewFeatures mv_enabled = {0};
+    mv_enabled.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
+    if (mv_en) {
+        mv_enabled.multiview = VK_TRUE;
+        mv_enabled.multiviewGeometryShader = mv_gs ? VK_TRUE : VK_FALSE;
+        mv_enabled.multiviewTessellationShader = mv_ts ? VK_TRUE : VK_FALSE;
+        mv_enabled.pNext = (void *)device_info.pNext;
+        device_info.pNext = &mv_enabled;
+    }
     if (vkCreateDevice(out->physical, &device_info, NULL, &out->device) != VK_SUCCESS)
         return fail(why, why_size, "vkCreateDevice failed");
     if (hqr_enable) {
@@ -760,6 +780,12 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
     }
     S2A_DLOG("[s2a] vk host query reset: ext=%d feature=%d want=%d entry=%d enabled=%d\n",
              has_hqr, hqr.hostQueryReset == VK_TRUE, want_hqr, out->reset_query_pool != NULL, out->host_query_reset_enabled);
+    out->multiview_enabled = mv_en;
+    out->multiview_geometry_shader_enabled = mv_gs;
+    out->multiview_tessellation_shader_enabled = mv_ts;
+    S2A_DLOG("[s2a] vk multiview: want=%d mv=%d gs=%d ts=%d\n",
+             want_mv, out->multiview_enabled, out->multiview_geometry_shader_enabled,
+             out->multiview_tessellation_shader_enabled);
     out->pipeline_creation_feedback_enabled = pipe_feedback_core || pipe_feedback_ext;
     out->pipeline_creation_cache_control_enabled = cache_ctl_enable;
     S2A_DLOG("[s2a] vk pipeline cache control: ext=%d feature=%d want=%d enabled=%d\n",

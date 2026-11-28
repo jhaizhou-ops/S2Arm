@@ -133,6 +133,7 @@ static inline int s2a_spv_cap_req(uint32_t cap) {
     case SpvCapabilityRoundingModeRTZ:
         return SPV_REQ_FLOAT_CONTROLS;
     case SpvCapabilityDrawParameters: return SPV_REQ_DRAW_PARAMETERS;
+    case SpvCapabilityMultiView: return SPV_REQ_MULTIVIEW;
     case SpvCapabilityVariablePointersStorageBuffer: return SPV_REQ_VARIABLE_POINTERS;
     case SpvCapabilityPhysicalStorageBufferAddresses: return SPV_REQ_BUFFER_DEVICE_ADDRESS;
     case SpvCapabilityFragmentShadingRateKHR: return SPV_REQ_SHADING_RATE;

@@ -419,6 +419,7 @@ static void query_vulkan(VkPhysicalDevice physical, struct s2a_dev_facts *f) {
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = { .sType = S2A_FSTYPE_PLACED_FEATURES };
     void *chain = NULL;
     f->draw_parameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    f->multiview.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
     f->timeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
     f->index_u8.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT;
     f->f4444.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
@@ -437,6 +438,7 @@ static void query_vulkan(VkPhysicalDevice physical, struct s2a_dev_facts *f) {
     f->have_4444_fmt = listed(f, "VK_EXT_4444_formats") || api >= VK_API_VERSION_1_3;
     if (f->have_core11) {
         LINK(chain, &f->draw_parameters);
+        LINK(chain, &f->multiview);
         if ((f->have_timeline = listed(f, "VK_KHR_timeline_semaphore") || api >= VK_API_VERSION_1_2)) LINK(chain, &f->timeline);
         if ((f->have_index_u8 = listed(f, "VK_EXT_index_type_uint8") || listed(f, "VK_KHR_index_type_uint8"))) LINK(chain, &f->index_u8);   // KHR 版同一结构
         if ((f->have_4444 = listed(f, "VK_EXT_4444_formats"))) LINK(chain, &f->f4444);
@@ -691,7 +693,12 @@ static void emit_vulkan(struct jw *w, const struct s2a_dev_facts *f) {
         S2A_FACT_FEATURES(F)
 #undef F
 #define B(k, v) kv_add(t, &n, k, "%d", (v) ? 1 : 0)
-        if (f->have_core11) B("shaderDrawParameters", f->draw_parameters.shaderDrawParameters);
+        if (f->have_core11) {
+            B("shaderDrawParameters", f->draw_parameters.shaderDrawParameters);
+            B("multiview", f->multiview.multiview);
+            B("multiviewGeometryShader", f->multiview.multiviewGeometryShader);
+            B("multiviewTessellationShader", f->multiview.multiviewTessellationShader);
+        }
         if (f->have_timeline) B("timelineSemaphore", f->timeline.timelineSemaphore);
         if (f->have_index_u8) B("indexTypeUint8", f->index_u8.indexTypeUint8);
         if (f->have_4444) { B("formatA4B4G4R4", f->f4444.formatA4B4G4R4); B("formatA4R4G4B4", f->f4444.formatA4R4G4B4); }

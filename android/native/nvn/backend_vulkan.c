@@ -3903,9 +3903,10 @@ static int spv_req_have(int req) {
     case SPV_REQ_DRAW_PARAMETERS: return g.dev->shader_draw_parameters_enabled;
     case SPV_REQ_API_1_1: return g.dev->properties.apiVersion >= VK_API_VERSION_1_1;
     case SPV_REQ_DESCRIPTOR_INDEXING: return g.dev->descriptor_indexing_enabled;
+    case SPV_REQ_MULTIVIEW: return g.dev->multiview_enabled;
     case SPV_REQ_FLOAT16: case SPV_REQ_INT64: case SPV_REQ_FLOAT64: case SPV_REQ_INT8:
     case SPV_REQ_FLOAT_CONTROLS: case SPV_REQ_16BIT_STORAGE: case SPV_REQ_8BIT_STORAGE:
-    case SPV_REQ_SBC_CLASS: case SPV_REQ_POST_DEPTH: case SPV_REQ_MULTIVIEW:
+    case SPV_REQ_SBC_CLASS: case SPV_REQ_POST_DEPTH:
     case SPV_REQ_STENCIL_EXPORT: case SPV_REQ_SHADING_RATE:
     case SPV_REQ_VARIABLE_POINTERS: case SPV_REQ_BUFFER_DEVICE_ADDRESS:
         return 0;   // 设备从未启用对应扩展 / 特性（vk_device.c 的启用清单里没有）

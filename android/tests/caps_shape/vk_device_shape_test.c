@@ -97,6 +97,15 @@ int main(int argc, char **argv) {
     const int hqr = cs_has_ext(s, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) && s->hostQueryReset;
     EXPECT(d.host_query_reset_enabled == hqr && (d.reset_query_pool != NULL) == hqr,
            "host_query_reset_enabled=%d entry=%d，期望 %d", d.host_query_reset_enabled, d.reset_query_pool != NULL, hqr);
+    // multiview（Vulkan 1.1 核心）：守住 VUID-00580/00581（GS/TS 子位分别依赖 multiview 与对应核心特性）
+    const int want_mv = s->multiview;
+    const int want_mv_gs = want_mv && d.core_features.geometryShader == VK_TRUE && s->multiviewGeometryShader;
+    const int want_mv_ts = want_mv && d.core_features.tessellationShader == VK_TRUE && s->multiviewTessellationShader;
+    EXPECT(d.multiview_enabled == want_mv, "multiview_enabled=%d，期望 %d", d.multiview_enabled, want_mv);
+    EXPECT(d.multiview_geometry_shader_enabled == want_mv_gs,
+           "multiview_geometry_shader_enabled=%d，期望 %d", d.multiview_geometry_shader_enabled, want_mv_gs);
+    EXPECT(d.multiview_tessellation_shader_enabled == want_mv_ts,
+           "multiview_tessellation_shader_enabled=%d，期望 %d", d.multiview_tessellation_shader_enabled, want_mv_ts);
     // BC 路由（C6，#1199）：bit i ↔ NVN 格式 0x41+i，逐格式查原生采样位，缺的走计算解码；两者互补。
     //   期望按 NVN 格式映射（nvn_vk_format.c）逐位由形态档的 optimal 采样位推出，不另抄 vk_device.c 的表；半有半无（拼装档 Xclipse 920 的 BC1–3）也覆盖
     uint32_t bc_want = 0;

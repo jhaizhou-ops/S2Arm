@@ -43,6 +43,9 @@ EXT_FEATURES = (('shaderDrawParameters', 'shaderDrawParameters'), ('timelineSema
                 ('depthClipControl', 'depthClipControl'), ('swapchainMaintenance1', 'swapchainMaintenance1'),
                 ('hostQueryReset', 'hostQueryReset'),
                 ('pipelineCreationCacheControl', 'pipelineCreationCacheControl'),
+                ('multiview', 'multiview'),
+                ('multiviewGeometryShader', 'multiviewGeometryShader'),
+                ('multiviewTessellationShader', 'multiviewTessellationShader'),
                 ('runtimeDescriptorArray', 'diRuntimeArray'), ('descriptorBindingPartiallyBound', 'diPartiallyBound'),
                 ('shaderSampledImageArrayNonUniformIndexing', 'diSampledNonUniform'),
                 ('shaderStorageImageArrayNonUniformIndexing', 'diStorageNonUniform'),
@@ -213,7 +216,10 @@ def compare(name, got_path):
         if k not in g: bad.append('%s：档案 %r / 生成的没有这项' % (k, v)); continue   # null 也算：值不知道，但这项该现查到
         if v is None: skipped += 1; continue
         if g[k] != v: bad.append('%s：档案 %r / 生成 %r' % (k, v, g[k]))
-    EXTRA_FEATURES = {'.vulkan.features.hostQueryReset', '.vulkan.features.pipelineCreationCacheControl'}
+    EXTRA_FEATURES = {'.vulkan.features.hostQueryReset', '.vulkan.features.pipelineCreationCacheControl',
+                     '.vulkan.features.multiview',
+                     '.vulkan.features.multiviewGeometryShader',
+                     '.vulkan.features.multiviewTessellationShader'}
     extra = sorted(k for k in g if k not in w and k not in EXTRA_FEATURES)
     bad += ['%s：生成的多出这项（%r），档案里没有' % (k, g[k]) for k in extra]
     if bad:
@@ -227,7 +233,8 @@ def compare(name, got_path):
 # 版本门槛变体（dev_facts.c：timeline / 描述符索引「列了扩展或 ≥ 1.2」、有效版本 = min(应用申请的 1.1, 设备)：不列扩展时 1.2 / 1.3 转正的都不用、4444 特性位只在列了扩展时记、低于 1.1 整条扩展查询链不挂）：
 #   由 adreno 档派生，去掉这三个已转正扩展再改设备版本；期望只由变体自己的版本号决定
 PROMOTED = ('VK_KHR_timeline_semaphore', 'VK_EXT_descriptor_indexing', 'VK_EXT_4444_formats')
-VARIANTS = {'v-api10': '1.0.0', 'v-api11-noext': '1.1.0', 'v-api12-noext': '1.2.0', 'v-api13-noext': '1.3.0', 'v-khr-alias': '1.3.0', 'v-hqr': '1.3.0', 'v-cache-ctl': '1.3.0', 'v-hqr-cache-ctl': '1.3.0'}
+VARIANTS = {'v-api10': '1.0.0', 'v-api11-noext': '1.1.0', 'v-api12-noext': '1.2.0', 'v-api13-noext': '1.3.0', 'v-khr-alias': '1.3.0', 'v-hqr': '1.3.0', 'v-cache-ctl': '1.3.0', 'v-hqr-cache-ctl': '1.3.0',
+            'v-mv-all': '1.3.0', 'v-mv-base': '1.3.0', 'v-mv-none': '1.3.0', 'v-mv-vuid': '1.3.0', 'v-mv-no-gs': '1.3.0'}
 # KHR 别名正控：只列 KHR 版的 index_type_uint8 / swapchain_maintenance1（同一个特性结构），照样挂、照样记，假驱动不判红
 KHR_ALIAS = {'VK_EXT_index_type_uint8': 'VK_KHR_index_type_uint8', 'VK_EXT_swapchain_maintenance1': 'VK_KHR_swapchain_maintenance1'}
 
@@ -260,6 +267,15 @@ def variants(out):
             p['vulkan']['extensions'] = dict(sorted(p['vulkan']['extensions'].items()))
             p['vulkan']['features']['hostQueryReset'] = 1
             p['vulkan']['features']['pipelineCreationCacheControl'] = 1
+            p['vulkan']['features'] = dict(sorted(p['vulkan']['features'].items()))
+        elif name in ('v-mv-all', 'v-mv-base', 'v-mv-none', 'v-mv-vuid', 'v-mv-no-gs'):
+            # 不依赖 VK_KHR_multiview 扩展名：验证 Vulkan 1.1 核心结构即可协商，并守住 VUID-00580/00581
+            p['vulkan']['extensions'].pop('VK_KHR_multiview', None)
+            p['vulkan']['features']['multiview'] = 1 if name in ('v-mv-all', 'v-mv-base', 'v-mv-no-gs') else 0
+            p['vulkan']['features']['multiviewGeometryShader'] = 1 if name in ('v-mv-all', 'v-mv-vuid', 'v-mv-no-gs') else 0
+            p['vulkan']['features']['multiviewTessellationShader'] = 1 if name in ('v-mv-all', 'v-mv-vuid') else 0
+            if name == 'v-mv-no-gs':
+                p['vulkan']['features']['geometryShader'] = 0
             p['vulkan']['features'] = dict(sorted(p['vulkan']['features'].items()))
         else:
             for e in PROMOTED: p['vulkan']['extensions'].pop(e, None)
@@ -298,6 +314,21 @@ def check_variant(name, got_path):
         if bad:
             print('FAIL: [%s] KHR 别名正控：\n  %s' % (name, '\n  '.join(bad))); return 1
         print('PASS: [%s] 只列 KHR 版 index_type_uint8 / swapchain_maintenance1：照样挂结构、记特性，假驱动放行' % name); return 0
+    if name in ('v-mv-all', 'v-mv-base', 'v-mv-none', 'v-mv-vuid', 'v-mv-no-gs'):
+        want_mv = 1 if name in ('v-mv-all', 'v-mv-base', 'v-mv-no-gs') else 0
+        want_gs = 1 if name in ('v-mv-all', 'v-mv-vuid', 'v-mv-no-gs') else 0
+        want_ts = 1 if name in ('v-mv-all', 'v-mv-vuid') else 0
+        bad = []
+        if f.get('multiview') != want_mv:
+            bad.append('multiview：期望 %d / 生成 %r' % (want_mv, f.get('multiview')))
+        if f.get('multiviewGeometryShader') != want_gs:
+            bad.append('multiviewGeometryShader：期望 %d / 生成 %r' % (want_gs, f.get('multiviewGeometryShader')))
+        if f.get('multiviewTessellationShader') != want_ts:
+            bad.append('multiviewTessellationShader：期望 %d / 生成 %r' % (want_ts, f.get('multiviewTessellationShader')))
+        bad += ['生成的档案不合格：' + b for b in lint.check(got)]
+        if bad:
+            print('FAIL: [%s] multiview 变体：\n  %s' % (name, '\n  '.join(bad))); return 1
+        print('PASS: [%s] Vulkan 1.1 核心 multiview 变体（无扩展名）：mv=%d gs=%d ts=%d 逐值一致' % (name, want_mv, want_gs, want_ts)); return 0
     if name == 'v-hqr':
         bad = []
         if f.get('hostQueryReset') != 1:
@@ -310,11 +341,13 @@ def check_variant(name, got_path):
     #   1.2 / 1.3 转正的东西（timeline、描述符索引、A4B4G4R4 格式）一概不能用，不论设备版本多高；4444 特性结构没转正，更不能挂
     want = {'timelineSemaphore 记了': False, 'runtimeDescriptorArray 记了': False,
             'formatA4B4G4R4 记了': False, 'A4B4G4R4 格式查了': False,
-            'shaderDrawParameters 记了': minor >= 1, 'maxMemoryAllocationSize 记了': minor >= 1,
+            'shaderDrawParameters 记了': minor >= 1, 'multiview 记了': minor >= 1,
+            'maxMemoryAllocationSize 记了': minor >= 1,
             '扩展特性只在 ≥ 1.1 记（swapchainMaintenance1）': minor >= 1}
     have = {'timelineSemaphore 记了': 'timelineSemaphore' in f, 'runtimeDescriptorArray 记了': 'runtimeDescriptorArray' in f,
             'formatA4B4G4R4 记了': 'formatA4B4G4R4' in f, 'A4B4G4R4 格式查了': 'VK_FORMAT_A4B4G4R4_UNORM_PACK16' in fm,
-            'shaderDrawParameters 记了': 'shaderDrawParameters' in f, 'maxMemoryAllocationSize 记了': 'maxMemoryAllocationSize' in pr,
+            'shaderDrawParameters 记了': 'shaderDrawParameters' in f, 'multiview 记了': 'multiview' in f,
+            'maxMemoryAllocationSize 记了': 'maxMemoryAllocationSize' in pr,
             '扩展特性只在 ≥ 1.1 记（swapchainMaintenance1）': 'swapchainMaintenance1' in f}
     bad = ['%s：期望 %s / 实为 %s' % (k, want[k], have[k]) for k in want if want[k] != have[k]]
     bad += ['生成的档案不合格：' + b for b in lint.check(got)]
