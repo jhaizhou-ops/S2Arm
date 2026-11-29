@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import platform
 import re
+import struct
 from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
-import struct
 import zipfile
 import tempfile
 import time
@@ -23,7 +22,18 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from pack import git
 from pack.contracts.validate import validate
+
+
+def cross_platform_lock(file_obj):
+    """Cross-platform file locking: msvcrt on Windows, fcntl on POSIX."""
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(file_obj.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(file_obj.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def sha256(path):
@@ -130,13 +140,18 @@ def verify_game_provider(build_source, start_ns, apk, containerized=True):
 
 
 def build_backend(env):
-    """出包后端自动选（#1131，owner 定）：Docker 只留给 Linux 主机——Linux 走 docker，
-    缺 docker 或 daemon 起不来直接报红；Darwin 走 host 原生，不碰 docker；其它系统报红。
-    Darwin x86_64 宿主路径未实机验证：按 owner 复审口径明确报红「未验证」，
-    不放行半通状态（维护方复审 6546409619 第 6 条）。两个方向都不自动退，也没有手工开关。"""
+    """Select the Android packaging backend without cross-host fallbacks.
+
+    Linux requires a healthy Docker daemon; Darwin and Windows ARM64 use their
+    host-native builders. Unsupported host/architecture pairs fail closed.
+    """
     system = platform.system()
+    machine = platform.machine()
+    if system == 'Windows':
+        if machine.lower() in ('arm64', 'aarch64'):
+            return 'windows'
+        raise ValueError(f'安卓出包不支持 Windows 主机架构：{machine}')
     if system == 'Darwin':
-        machine = platform.machine()
         if machine != 'arm64':
             raise ValueError(f'安卓出包宿主原生路径未在 Darwin {machine}（Intel Mac）上实机验证：'
                              '请在 Apple Silicon Mac 或带 Docker 的 Linux 主机上构建；'
@@ -154,7 +169,7 @@ def build_backend(env):
         if not healthy:
             raise ValueError('Linux 安卓出包需要 Docker：docker info 失败，请启动 Docker daemon。')
         return 'docker'
-    raise ValueError(f'安卓构建不支持该宿主：{system}-{platform.machine()}')
+    raise ValueError(f'安卓出包不支持该宿主：{system} {machine}')
 
 
 def java_runtime_ok(env):
@@ -212,7 +227,7 @@ def verify_native_optimized(build_source, variant, start_ns=0):
             continue
         for entry in json.loads(commands.read_text()):
             command = entry.get('command') or ' '.join(entry.get('arguments', []))
-            source = entry.get('file', '')
+            source = entry.get('file', '').replace('\\', '/')
             if '/android/' not in source or 's2arm_android' not in command:
                 continue
             if not source.endswith(('.c', '.cc', '.cpp', '.cxx')):
@@ -283,14 +298,19 @@ def host_signer_env(build_source, env):
 
 def verify_signature(build_source, apk, env, backend, variant='release'):
     sdk = android_sdk_home(env)
-    pinned = Path(sdk) / 'build-tools' / sdk_pins()['build-tools'] / 'apksigner'
-    local = str(pinned) if pinned.is_file() and os.access(pinned, os.X_OK) else shutil.which('apksigner', path=env.get('PATH', os.defpath))
+    signer_name = 'apksigner.bat' if backend == 'windows' else 'apksigner'
+    pinned = Path(sdk) / 'build-tools' / sdk_pins()['build-tools'] / signer_name
+    local = str(pinned) if pinned.is_file() else shutil.which(signer_name, path=env.get('PATH', os.defpath))
     # Docker 后端（Mac）：本机装了 SDK 却没装 Java 很常见，本机 apksigner 起不来；事先选容器里的 apksigner，
     #   不是本机验签失败后再换 Docker 重试（签名失败不能冒充通过）。host 后端本来就要求 JDK 17，不变。
     if local and backend == 'docker' and not java_runtime_ok(env):
         local = None
     if local:
-        subprocess.run([local, 'verify', str(apk)], env=host_signer_env(build_source, env) if backend == 'host' else env, check=True)
+        if backend == 'windows':
+            from pack.targets.android import windows_build
+            windows_build.run_batch(local, ['verify', str(apk)], cwd=build_source, env=env)
+        else:
+            subprocess.run([local, 'verify', str(apk)], env=host_signer_env(build_source, env) if backend == 'host' else env, check=True)
     elif backend == 'docker':
         image = env.get('S2ARM_ANDROID_IMAGE', 's2arm-android-build:1')
         subprocess.run(['docker', 'run', '--rm', '--network', 'none',
@@ -309,9 +329,13 @@ BUILD_ENV_ALLOWED = frozenset({
     'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'JAVA_HOME', 'DOTNET_ROOT',
     'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT',
     'ANDROID_USER_HOME', 'GRADLE_USER_HOME', 'NUGET_PACKAGES',
+    'SYSTEMROOT', 'WINDIR', 'PROGRAMW6432', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA',
     'S2A_ANDROID_DOTNET', 'S2A_JAVAC', 'S2A_REWRITER_DEPS', 'S2A_RUN_ROOT',
     'S2A_BUILD_CACHE', 'S2ARM_ANDROID_IMAGE', 'S2ARM_ANDROID_CACHE',
-    'S2A_VULKAN_PROFILE', 'S2A_VULKAN_REFS',
+    'S2A_VULKAN_PROFILE', 'S2A_VULKAN_REFS', 'S2A_PYTHON', 'S2A_GIT', 'LOCALAPPDATA',
+    'S2ARM_ANDROID_CODEC_LIBS', 'S2A_ANDROID_SOURCE_COMMIT',
+    'S2A_ANDROID_RUNTIME_DIR',
+    'S2A_ANDROID_SOURCE_DIFF_SHA256', 'S2A_ANDROID_RUNTIME_INPUTS_SHA256',
 })
 
 
@@ -330,6 +354,18 @@ def build_environment(environ):
     # #1207 复审二轮：local.properties 被 gitignore、不进导出树——把解析出的
     #   SDK 路径显式写进构建环境，导出树里的构建与验签用同一条结论。
     env['ANDROID_HOME'] = android_sdk_home(env)
+    if platform.system() == 'Windows':
+        env.update(PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+        java_home = env.get('JAVA_HOME', '').strip()
+        if java_home:
+            env['JAVA_HOME'] = java_home
+        else:
+            env.pop('JAVA_HOME', None)
+        profile = env.get('USERPROFILE') or env.get('HOME') or str(Path.home())
+        env.setdefault('NUGET_PACKAGES', str(Path(profile) / '.nuget/packages'))
+        # DirectClosure.targets cannot rely on the `python3` Store alias on Windows.
+        # Pin it to the interpreter that is running the packager unless explicitly configured.
+        env.setdefault('S2A_PYTHON', sys.executable)
     return env
 
 
@@ -354,21 +390,57 @@ def verify_manifest(root, apk, resources, ledger):
     return computed
 
 
-def export_sources(destination, env):
-    """Build from a committed source export outside the repository checkout."""
-    # 发版快照（根有 engine.json）：工作区和 HEAD 的差异只来自打包时重签名的 Mac 二进制，不是安卓构建输入；
-    # archive HEAD 本来就只导出已提交内容。只在开发树上拦「改了没提交」（与 ipa.sh src_dirty 同一判据）
-    if not (ROOT / 'engine.json').is_file() and subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--'], env=env).returncode:
-        raise ValueError('引擎源码有未提交的修改，无法固定安卓构建输入。')
+def export_sources(destination, env, allow_dirty=False):
+    """Export HEAD plus tracked edits only, when explicitly allowed.
+
+    Untracked files are never copied. The returned commit and diff digest let the
+    artifact ledger identify the exact mutable source snapshot used by a dev build.
+    """
+    git_exe = git.git_executable(env)
+
+    def run(args, **kwargs):
+        return subprocess.run([git_exe, '-C', str(ROOT), *args], env=env, **kwargs)
+
+    status = run(['diff', '--quiet', 'HEAD', '--'], stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL)
+    if status.returncode not in (0, 1):
+        raise ValueError('无法检查 Git 跟踪源码状态，停止安卓出包。')
+    dirty = status.returncode == 1
+    if dirty and not allow_dirty:
+        raise ValueError('引擎源码有未提交的修改；如要使用仅含跟踪文件改动的开发快照，显式传入 allow_dirty。')
+    commit_result = run(['rev-parse', 'HEAD'], capture_output=True, text=True, check=True)
+    diff_result = run(['diff', '--binary', 'HEAD', '--'], capture_output=True, check=True)
+    names_result = run(['diff', '--name-only', '-z', 'HEAD', '--'], capture_output=True, check=True)
     destination.mkdir(mode=0o700)
     archive = destination.parent / 'source.tar'
     try:
         with archive.open('wb') as stream:
-            subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', 'HEAD'],
-                           env=env, stdout=stream, check=True)
+            run(['archive', '--format=tar', 'HEAD'], stdout=stream, check=True)
         subprocess.run(['tar', '-xf', str(archive), '-C', str(destination)], env=env, check=True)
+        if dirty:
+            for raw_name in names_result.stdout.split(b'\0'):
+                if not raw_name:
+                    continue
+                relative = Path(os.fsdecode(raw_name))
+                source = ROOT / relative
+                target = destination / relative
+                if not target.resolve().is_relative_to(destination.resolve()):
+                    raise ValueError('Git 跟踪源码路径越界，停止安卓出包。')
+                if source.is_symlink():
+                    raise ValueError(f'不支持 dirty snapshot 中修改过的软链：{relative}')
+                if not source.exists():
+                    target.unlink(missing_ok=True)
+                    continue
+                if not source.is_file():
+                    raise ValueError(f'Git 跟踪源码不是普通文件：{relative}')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_symlink() or target.is_dir():
+                    raise ValueError(f'源码快照目标类型不匹配：{relative}')
+                shutil.copy2(source, target)
     finally:
         archive.unlink(missing_ok=True)
+    return dict(commit=commit_result.stdout.strip(), dirty=dirty,
+                diffSha256=hashlib.sha256(diff_result.stdout).hexdigest())
 
 
 def direct_vulkan_candidate(root, tools):
@@ -415,7 +487,94 @@ def latest_release(releases):
     return newest[1] if newest else None
 
 
-def package(root, out):
+def host_tool_environment(filtered, source):
+    """Restore only native host compiler inputs for resource-pack tools.
+
+    Keep these separate from the filtered environment used by Android/Gradle.
+    Never forward a preselected rewriter binary or unrelated user variables.
+    """
+    env = dict(filtered)
+    if platform.system() == 'Windows':
+        allowed = ('CC', 'CXX', 'INCLUDE', 'LIB', 'LIBPATH',
+                   'CMAKE_GENERATOR', 'CMAKE_MAKE_PROGRAM', 'VCToolsInstallDir',
+                   'WindowsSdkDir', 'WindowsSDKVersion', 'S2A_REWRITER_CACHE',
+                   'S2A_CLANG', 'S2A_CXX')
+        env.update((key, source[key]) for key in allowed if source.get(key))
+    return env
+
+
+def prepare_category(category, root, directory, profile_path=None):
+    """Validate local, versioned policy data without changing the source game tree."""
+    import re
+    import struct
+    if category not in ('standard', 'D2'):
+        raise ValueError('unknown category')
+    if category == 'standard':
+        return None
+    if profile_path is None:
+        home = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
+        profile_path = os.environ.get('S2A_ANDROID_CATEGORY_PROFILE') or home / 'S2Arm/android-local/category-profiles/D2.json'
+    profile_path = Path(profile_path)
+    if not profile_path.is_file():
+        raise ValueError('D2 版本化适配资料未配置，不能生成默认离线包')
+    profile = json.loads(profile_path.read_text(encoding='utf-8'))
+    if profile.get('schema') != 's2a-category-profile-v1' or profile.get('category') != category:
+        raise ValueError('类别适配资料格式无效')
+    title = profile.get('titleId')
+    if not isinstance(title, str) or not re.fullmatch(r'[0-9A-Fa-f]{16}', title):
+        raise ValueError('类别适配资料的身份格式无效')
+    root, directory = Path(root), Path(directory)
+    npdm = (root / 'exefs/main.npdm').read_bytes()
+    if len(npdm) < 0x74:
+        raise ValueError('类别输入身份不完整')
+    aci = struct.unpack_from('<I', npdm, 0x70)[0]
+    if aci + 0x18 > len(npdm) or npdm[aci:aci + 4] != b'ACI0' or struct.unpack_from('<Q', npdm, aci + 0x10)[0] != int(title, 16):
+        raise ValueError('D2 类别与所选输入不匹配')
+    modules = profile.get('modules')
+    if not isinstance(modules, dict) or 'main' not in modules:
+        raise ValueError('类别适配资料缺少主模块')
+    sections, counts = {'code': [], 'data': []}, {}
+    for module, policy in modules.items():
+        if not re.fullmatch(r'main|sdk|rtld|subsdk[0-9]', module) or not isinstance(policy, dict):
+            raise ValueError('类别模块格式无效')
+        build, digest = policy.get('buildId'), policy.get('sourceSha256')
+        if any(not isinstance(v, str) or not re.fullmatch(r'[0-9a-f]{64}', v) for v in (build, digest)):
+            raise ValueError('类别版本校验格式无效')
+        source = root / 'exefs' / module
+        raw = source.read_bytes()
+        if len(raw) < 0x100 or raw[:4] != b'NSO0' or raw[0x40:0x60].hex() != build or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('D2 适配版本或源文件校验不匹配；不能跨版本套用')
+        spans = [struct.unpack_from('<III', raw, 0x10 + i * 0x10)[1:] for i in range(3)]
+        rows = policy.get('patches')
+        if not isinstance(rows, list) or not rows:
+            raise ValueError('类别适配资料没有实际修改项')
+        used = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('类别修改项格式无效')
+            offset, original, replacement = row.get('offset'), row.get('original'), row.get('replacement')
+            if type(offset) is not int or offset < 0 or any(not isinstance(v, str) or not re.fullmatch(r'(?:[0-9a-fA-F]{2}){1,64}', v) for v in (original, replacement)) or len(original) != len(replacement):
+                raise ValueError('类别修改项的偏移或字节格式无效')
+            length = len(original) // 2
+            segment = next((i for i, (start, size) in enumerate(spans) if start <= offset and offset + length <= start + size), None)
+            if segment is None or any(offset < end and start < offset + length for start, end in used):
+                raise ValueError('类别修改项越界或重叠')
+            used.append((offset, offset + length))
+            if segment == 0 and (offset % 4 or length % 4):
+                raise ValueError('类别代码修改项不是整指令')
+            section = 'code' if segment == 0 else 'data'
+            sections[section].append(f'{module} {offset:x} orig={original} new={replacement}')
+        counts[module] = len(rows)
+    directory.mkdir(parents=True, exist_ok=True)
+    patch = directory / 'patch.tsv'
+    body = f"build {modules['main']['buildId'][:32]}\n"
+    body += ''.join(f'[{section}]\n' + '\n'.join(rows) + '\n' for section, rows in sections.items() if rows)
+    patch.write_text(body, encoding='utf-8', newline='\n')
+    metadata = {'schema': 's2a-game-category-v1', 'category': category, 'defaultMode': 'offline', 'profileSha256': sha256(profile_path), 'patchCounts': counts}
+    return {'metadata': metadata, 'environment': {'S2A_CODE_PATCH': str(patch.resolve()), 'S2A_CODE_BUILD': modules['main']['buildId'][:32], 'S2A_CATEGORY_PATCH_COUNTS': json.dumps(counts, sort_keys=True)}}
+
+
+def package(root, out, allow_dirty_sources=False, category='standard'):
     root, out = Path(root).resolve(), Path(out).resolve()
     releases = out / 'android-releases'
     if out == ROOT.resolve() or out.is_relative_to(ROOT.resolve()) or root == ROOT.resolve() or root.is_relative_to(ROOT.resolve()):
@@ -429,13 +588,20 @@ def package(root, out):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     releases.mkdir(mode=0o700, exist_ok=True)
     env = build_environment(os.environ)
+    if platform.system() == 'Windows':
+        env['S2A_PYTHON'] = sys.executable
     py = sys.executable
     with (out / '.android-oneclick.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        cross_platform_lock(lock)
         with tempfile.TemporaryDirectory(prefix='.android-build-', dir=build_parent(out)) as build_tmp, \
              tempfile.TemporaryDirectory(prefix='.android-release-', dir=releases) as output_tmp:
             build_source = Path(build_tmp) / 'src'
-            export_sources(build_source, env)
+            source_info = export_sources(build_source, env, allow_dirty=allow_dirty_sources)
+            env.update(S2A_ANDROID_SOURCE_COMMIT=source_info['commit'],
+                       S2A_ANDROID_SOURCE_DIFF_SHA256=source_info['diffSha256'])
+            if source_info['dirty']:
+                print('使用显式允许的 dirty 开发快照：tracked-only；HEAD=' + source_info['commit'] +
+                      '；diff.sha256=' + source_info['diffSha256'])
             tool = build_source / 'android/tools'
             game_dir = build_source / 'build/android-game/input'
             game_dir.parent.mkdir(parents=True)
@@ -443,6 +609,9 @@ def package(root, out):
             original_pack = stage / 'source-pack'
             resources = stage / 'resources'
             apk = stage / 'game.apk'
+            category_policy = prepare_category(category, root, stage / 'category-policy')
+            if category_policy:
+                env.update(category_policy['environment'])
             # 两次 make_pack 必须一致：describe 记下的 gameContentRoot 覆盖 direct-vulkan.txt 这一行，只在第二次带会对不上
             vulkan, why_not = direct_vulkan_candidate(root, tool)
             vulkan_flag = ['--direct-vulkan'] if vulkan else []
@@ -451,18 +620,27 @@ def package(root, out):
             elif why_not and not why_not.startswith('ValueError: direct Vulkan requires Vulkan main imports'):
                 print('🟡 不带 direct-vulkan.txt（' + why_not + '）：本包照旧走通用路径。')
             subprocess.run([py, str(tool / 'make_pack.py'), str(original_pack), '--root', str(root), *vulkan_flag],
-                           env=env, check=True)
+                                       env=host_tool_environment(env, os.environ), check=True)
             backend = build_backend(env)
-            builder = build_source / ('android/docker/build.sh' if backend == 'docker' else 'android/host/build.sh')
-            # 描述符的翻译闭包取本源码树编译器的构建身份（与 APK 里的编译器同源同配置）。
-            subprocess.run(['bash', str(builder), '--direct-identity'], env=env, check=True)
-            identity = build_source / 'build/android-direct/identity.json'
+            if backend == 'windows':
+                from pack.targets.android import windows_build
+                windows_native = windows_build
+                runtime_inputs_hash = windows_native.prepare_runtime_inputs(ROOT, build_source, env)
+                env['S2A_ANDROID_RUNTIME_INPUTS_SHA256'] = runtime_inputs_hash
+                identity = windows_native.build_direct_identity(build_source, env)
+                builder = None
+            else:
+                windows_native = None
+                builder = build_source / ('android/docker/build.sh' if backend == 'docker' else 'android/host/build.sh')
+                # 描述符的翻译闭包取本源码树编译器的构建身份（与 APK 里的编译器同源同配置）。
+                subprocess.run(['bash', str(builder), '--direct-identity'], env=env, check=True)
+                identity = build_source / 'build/android-direct/identity.json'
             descriptor = stage / 'graphics.v1.json'
             subprocess.run([py, str(tool / 'direct_library.py'), 'describe', '--pack', str(original_pack),
                             '--identity', str(identity), '--descriptor', str(descriptor)], env=env, check=True)
             direct_pack = stage / 'direct-pack'
             subprocess.run([py, str(tool / 'make_pack.py'), str(direct_pack), '--root', str(root),
-                            '--direct-graphics', str(descriptor), *vulkan_flag], env=env, check=True)
+                            '--direct-graphics', str(descriptor), *vulkan_flag], env=host_tool_environment(env, os.environ), check=True)
             shutil.rmtree(original_pack)
             original_pack = direct_pack
             # 离线 Vulkan 着色器包（target.json「shaders」，#1574）：包 manifest 绑定安装 revision 的
@@ -497,21 +675,27 @@ def package(root, out):
                             *(('--shader-pack', shader_pack) if shader_pack else ())],
                            env=env, check=True)
             app_build = build_source / 'android/app/build'
+            if category_policy:
+                category_text = json.dumps(category_policy['metadata'], sort_keys=True) + '\n'
+                (game_dir / 'category.json').write_text(category_text, encoding='utf-8')
+                (game_dir / 'assets/game/category.json').write_text(category_text, encoding='utf-8')
             if app_build.is_symlink():
                 raise ValueError('安卓构建目录不能是软链。')
             if app_build.exists():
                 if not app_build.is_dir():
                     raise ValueError('安卓构建目录无效。')
                 shutil.rmtree(app_build)
-            # Existing default entry builds NativeAOT and OpenSSL; explicit second
-            # invocation selects the game provider and cleans stale app output.
-            subprocess.run(['bash', str(builder)], env=env, check=True)
             start_ns = time.time_ns()
             variant = build_variant()
-            task = variant.capitalize()
-            subprocess.run(['bash', str(builder), '-Ps2arm.nativeMode=game', ':app:clean',
-                            f':app:assemble{task}', f':app:lint{task}'], env=env, check=True)
-            built = build_source / apk_output(variant)
+            if backend == 'windows':
+                built = windows_native.build_game_apk(build_source, env, variant)
+            else:
+                # Existing host entry builds NativeAOT/OpenSSL, then selects the game provider.
+                subprocess.run(['bash', str(builder)], env=env, check=True)
+                task = variant.capitalize()
+                subprocess.run(['bash', str(builder), '-Ps2arm.nativeMode=game', ':app:clean',
+                                f':app:assemble{task}', f':app:lint{task}'], env=env, check=True)
+                built = build_source / apk_output(variant)
             if built.is_symlink() or not built.is_file():
                 raise ValueError('构建未产生本次 APK。')
             shutil.copyfile(built, apk)
@@ -533,6 +717,8 @@ def package(root, out):
             shutil.rmtree(original_pack)
             descriptor.unlink()
             ledger = manifest(stage, apk, resources, env)
+            if category_policy:
+                ledger['category'] = category_policy['metadata']
             (stage / 'artifact.json').write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + '\n')
             destination = releases / uuid.uuid4().hex
             os.replace(stage, destination)
@@ -544,13 +730,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', required=True)
     parser.add_argument('--out', required=True)
+    parser.add_argument('--category', choices=('standard', 'D2'), default='standard')
+    parser.add_argument('--allow-dirty-sources', action='store_true',
+                        help='explicitly snapshot tracked working-tree changes; untracked files are excluded')
     args = parser.parse_args()
     def interrupt(_signum, _frame):
         raise InterruptedError('安卓出包已取消。')
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     try:
-        result = package(args.root, args.out)
+        result = package(args.root, args.out, allow_dirty_sources=args.allow_dirty_sources,
+                         **({'category': args.category} if args.category != 'standard' else {}))
     except subprocess.CalledProcessError as error:
         print('【红】Android 构建步骤失败，退出码 ' + str(error.returncode), file=sys.stderr)
         return 1

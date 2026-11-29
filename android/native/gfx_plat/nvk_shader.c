@@ -845,8 +845,20 @@ static int depth_clip_cap(void) {   // 1 = 有；能力还没取到时按没有�
     if (c < 0) { nvn_gpu_caps cp; nvn_gpu_caps_get(&cp); c = (cp.caps & NVN_GPU_CAP_DEPTH_CLIP_CTL) != 0; if (!cp.caps) return 0; atomic_store(&v, c); }
     return c;
 }
+// 宿主不支持 scaled 顶点格式时，UI2F/I2F 属性（编译事实 Uscaled/Sscaled）要求着色器声明整数输入并自补
+// int→float、绑定换同宽 UINT/SINT（nvn_vk_vattr_format）。预编库按固定状态翻译、只按着色器键命中，
+// 顶点输入按 Float 声明，与整数绑定不配：有这类属性就不用预编库，退回现编。
+extern int nvn_vk_scaled_vertex_ok(void);
+static int libpack_attrs_ok(const struct s2a_compile_graphics_src *g) {
+    if (nvn_vk_scaled_vertex_ok()) return 1;
+    for (int i = 0; i < 32; i++) {
+        const char *t = g->attribute_types[i];
+        if (t && (!strcmp(t, "Uscaled") || !strcmp(t, "Sscaled"))) return 0;
+    }
+    return 1;
+}
 static int libpack_state_ok(const struct s2a_compile_graphics_src *g) {
-    return (!g->depth_mode || depth_clip_cap()) && !g->y_negate && (!g->alpha_test_compare || !strcmp(g->alpha_test_compare, "Always")) &&
+    return libpack_attrs_ok(g) && (!g->depth_mode || depth_clip_cap()) && !g->y_negate && (!g->alpha_test_compare || !strcmp(g->alpha_test_compare, "Always")) &&
            !g->alpha_to_coverage_enable && !g->dual_source_blend &&
            !(g->has_unaligned_ssbo && g->unaligned_ssbo);   // 预编库按 Metal 翻译、存储缓冲一律当对齐：Vulkan 绑定要往下对齐到 minStorageBufferOffsetAlignment，偏差只有现编（读 c0 的偏移）会补
 }
@@ -963,6 +975,26 @@ static void libpack_mark_bad(const uint8_t identity[32]) {
         identity[0], identity[1], identity[2], identity[3]); nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b); }
 }
 static void libpack_note_hit(void) { atomic_fetch_add(&g_n_libpack, 1); }
+// 出包预编的计算程序按 8 字节控制键取（不看贴图事实），编库时这一槽是不是缓冲贴图未必知道：库里声明成非缓冲（1D 取数按 2D 读）、
+//   现场绑的却是缓冲贴图时，回放只能绑零贴图（rp_res decl_type_mismatch），整槽读 0。11-25 SM-A9080：计算阶段槽 136 绑 65536x1 的
+//   整数缓冲贴图（分块光源表），库里两份程序都按 2D 声明，玩家光照半径内整片发白。这种程序不用库里的那份，按现场事实现编
+//   （事实里这一槽是缓冲 → 编译器出 texel buffer，回放走 tbuf_prepare）。单测 android/tests/libpack_tbuf_conflict_test.py
+static int cs_live_tex_target(uint32_t src_reg) {   // 计算阶段这一贴图项此刻绑的贴图目标（同 rp_draw.c rp_dispatch 取句柄）；-1 = 取不到
+    if (src_reg >= RP_NTEX) return -1;
+    uint64_t h = src_reg >= 32 && src_reg < 40 ? rp_S.img[5][src_reg - 32] : rp_S.tex[5][src_reg];
+    tex_t t; view_t v; int hv = 0;
+    if (!rp_tex_snap_by_id(h ? (int)(h & 0xFFFFF) : rp_S.tex_base, &t, &v, &hv)) return -1;
+    return (int)(hv && v.set_target ? v.target : t.d.target);
+}
+static int cs_libpack_tbuf_conflict(const struct rp_prog *p) {   // 1 = 有贴图项按非缓冲声明、现场绑的是缓冲贴图
+    for (uint32_t i = 0; i < p->nent[0] && i < RP_PROG_ENT_MAX; i++) {
+        const nvn_gpu_layout_ent *e = &p->ent[0][i];
+        const uint8_t dtt = p->dtt[0][i];
+        if (e->src_kind != NVN_RB_TEX || !dtt || dtt == NVN_TEXTURE_TARGET_BUFFER + 1) continue;
+        if (cs_live_tex_target(e->src_reg) == NVN_TEXTURE_TARGET_BUFFER) return 1;
+    }
+    return 0;
+}
 // 程序累计一行：出包预编 / 离线库 / 跨局缓存 / 现场编 合计第 1 个和每 50 个打一次（每发布一份新程序合计正好加 1）
 static void prog_tally_log(void) {
     uint64_t n = atomic_load(&g_n_libpack) + atomic_load(&g_n_offline) + atomic_load(&g_n_cache) + atomic_load(&g_n_compiled) + atomic_load(&g_n_alias_fg);
@@ -1773,7 +1805,11 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
         if (!bytes && libpack_fetch(rq.identity, NULL, 0, rp_S.skey[5], !unaligned, &pc, &bytes, &len)) {
             lpe = build_compute(bytes, len, &rq.source, rq.identity);
             free(bytes); bytes = NULL; len = 0;
-            if (lpe && !lpe->failed) libpack_note_hit();
+            if (lpe && !lpe->failed && cs_libpack_tbuf_conflict(&lpe->prog)) {   // 库里按非缓冲声明、现场是缓冲贴图：不用库里这份
+                static _Atomic int said;
+                if (atomic_fetch_add(&said, 1) < 4) nvn_plat_log(NVN_PLAT_LOG_WARN, "shader", "出包预编计算程序把现场的缓冲贴图声明成非缓冲：不用库里这份，按现场贴图事实现编");
+                entry_free(lpe); lpe = NULL; libpack_mark_bad(rq.identity);
+            } else if (lpe && !lpe->failed) libpack_note_hit();
             else { entry_free(lpe); lpe = NULL; libpack_mark_bad(rq.identity); }
         }
         if (!bytes && !lpe) {

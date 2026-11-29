@@ -63,5 +63,28 @@ class BuildBackendTest(unittest.TestCase):
             self.select('FreeBSD', 'amd64')
 
 
+class BuildEnvironmentTest(unittest.TestCase):
+    def build_env(self, extra=None):
+        source = env()
+        source.update(extra or {})
+        with mock.patch.object(package.platform, 'system', return_value='Windows'), \
+             mock.patch.object(package, 'android_sdk_home', return_value='C:/Android/sdk'):
+            return package.build_environment(source)
+
+    def test_windows_defaults_direct_python_to_current_interpreter(self):
+        built = self.build_env()
+        self.assertEqual(package.sys.executable, built['S2A_PYTHON'])
+
+    def test_windows_children_always_use_utf8_for_non_ascii_game_labels(self):
+        built = self.build_env({'PYTHONUTF8': '0', 'PYTHONIOENCODING': 'cp1252'})
+        self.assertEqual(built.get('PYTHONUTF8'), '1')
+        self.assertEqual(built.get('PYTHONIOENCODING'), 'utf-8')
+
+    def test_windows_preserves_explicit_direct_python(self):
+        configured = 'C:/Tools/python.exe'
+        built = self.build_env({'S2A_PYTHON': configured})
+        self.assertEqual(configured, built['S2A_PYTHON'])
+
+
 if __name__ == '__main__':
     unittest.main()

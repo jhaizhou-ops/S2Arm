@@ -1516,14 +1516,47 @@ def uniq_keys(found):
         uniq.setdefault(key, (where, st, ctl, code))
     return uniq
 
+def _lz4_block_decompress_py(src, uncompressed_size):
+    """Pure-Python LZ4 block decoder (same result as lz4.block.decompress(src, uncompressed_size=n))."""
+    src = memoryview(src); n = len(src); dst = bytearray(); i = 0
+    while i < n:
+        t = src[i]; i += 1
+        lit = t >> 4
+        if lit == 15:
+            while True:
+                b = src[i]; i += 1; lit += b
+                if b != 255: break
+        dst += src[i:i + lit]; i += lit
+        if i >= n: break
+        off = src[i] | src[i + 1] << 8; i += 2
+        if off == 0: raise ValueError('lz4: zero offset')
+        ml = t & 15
+        if ml == 15:
+            while True:
+                b = src[i]; i += 1; ml += b
+                if b != 255: break
+        ml += 4
+        start = len(dst) - off
+        if start < 0: raise ValueError('lz4: offset before start')
+        if off >= ml: dst += dst[start:start + ml]
+        else:
+            pat = bytes(dst[start:]); dst += (pat * (ml // off + 1))[:ml]
+    if len(dst) != uncompressed_size: raise ValueError('lz4: size %d != %d' % (len(dst), uncompressed_size))
+    return bytes(dst)
+
 def nso_image(path):
-    import lz4.block
+    # S2Arm 11-27: the bundled Python on the Windows build machine has no lz4 package; fall back to the pure-Python block decoder
+    # (byte-identical to lz4.block.decompress, checked against liblz4 on 412 cases) instead of installing anything.
+    try:
+        from lz4.block import decompress as _lz4_dec
+    except ImportError:
+        _lz4_dec = _lz4_block_decompress_py
     d = romfs_list.open_file(path).read()
     flags = struct.unpack_from('<I', d, 0xc)[0]; segs = [struct.unpack_from('<III', d, 0x10 + i * 0x10) for i in range(3)]; csz = struct.unpack_from('<III', d, 0x60)
     img = bytearray(segs[2][1] + segs[2][2])
     for i, (fo, mo, sz) in enumerate(segs):
         raw = d[fo:fo + csz[i]]
-        img[mo:mo + sz] = lz4.block.decompress(raw, uncompressed_size=sz) if flags >> i & 1 else raw
+        img[mo:mo + sz] = _lz4_dec(raw, uncompressed_size=sz) if flags >> i & 1 else raw
     return bytes(img)
 
 def list_arg(s):

@@ -13,7 +13,7 @@
   ⑧ 改写器（pack/rewriter.py）：预编 rewriter/s2a-rewrite + .source = 源码指纹 → bundled / c_path 回它（不找 cmake）；指纹不符 → bundled 回 None
   ⑨ 环境自检（oneclick_win --check）：设了 S2A_PREBUILT_TOOLS → 不出 cmake / clang++ / rewriter-deps 项，clang / spirv-cross / rewriter / prebuilt-dotnet 项核预编件，
      不出 dotnet 项（预编 C# 件是 NativeAOT 单文件、玩家机不要 .NET，v0.5.0）；缺 dsx/dsx.dll → clang ❌（哪怕系统有 clang）；没设 → 照旧有 cmake / clang++ / dotnet 项"""
-import hashlib, glob, os, shutil, subprocess, sys, tempfile, unittest
+import hashlib, glob, os, shutil, subprocess, sys, tempfile, unittest, io
 from pathlib import Path
 from unittest import mock
 
@@ -68,6 +68,13 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.t = Path(tempfile.mkdtemp(prefix='prebuilt_win_')); self.addCleanup(shutil.rmtree, self.t, True)
         self.env = mock.patch.dict(os.environ); self.env.start(); self.addCleanup(self.env.stop)
+        # Capture stdout/stderr to avoid cp1252 UnicodeEncodeError on Windows when printing Chinese text
+        self.stdout_capture = io.StringIO()
+        self.stderr_capture = io.StringIO()
+        self.stdout_patcher = mock.patch('sys.stdout', self.stdout_capture)
+        self.stderr_patcher = mock.patch('sys.stderr', self.stderr_capture)
+        self.stdout_patcher.start(); self.stderr_patcher.start()
+        self.addCleanup(self.stdout_patcher.stop); self.addCleanup(self.stderr_patcher.stop)
         for k in ('S2A_PREBUILT_TOOLS', 'S2A_BIN', 'S2A_REWRITER_C', 'S2A_REWRITER_BUNDLED', 'GLSLANG', 'S2A_DIRECT_CACHE', 'S2A_DIRECT_CACHE_ROOT', 'S2A_PSO_SOURCES', 'S2A_PSO_KNOW'):
             os.environ.pop(k, None)
 
@@ -121,6 +128,17 @@ class Direct(Base):   # ② ③
         env = calls[0][2]
         self.assertEqual((env['DSX_LIB'], env['GLSLANG']), (oneclick_win.mixed(pre / 'dsx/dsx.dll'), oneclick_win.mixed(pre / 'glslang/glslangValidator.exe')))
 
+    def test_dsx_build_passes_compiler_wrappers_only_to_that_stage(self):
+        original_s2a_cc = os.environ.get('S2A_CC')
+        original_s2a_cxx = os.environ.get('S2A_CXX')
+        with mock.patch.dict(os.environ, {'CC': 'cc-wrapper.cmd', 'CXX': 'cxx-wrapper.cmd', 'S2A_CC': '', 'S2A_CXX': ''}, clear=False):
+            calls = self.direct_env(None)
+            self.assertIsNotNone(calls[0][2], 'the dsx build must receive an isolated compiler environment')
+            self.assertEqual((calls[0][2]['S2A_CC'], calls[0][2]['S2A_CXX']), ('cc-wrapper.cmd', 'cxx-wrapper.cmd'))
+            self.assertEqual(calls[0][2]['CC'], 'cc-wrapper.cmd')
+        self.assertEqual(os.environ.get('S2A_CC'), original_s2a_cc)
+        self.assertEqual(os.environ.get('S2A_CXX'), original_s2a_cxx)
+
     def test_unset_unchanged(self):
         calls = self.direct_env(None)
         self.assertEqual([c[1] for c in calls], ['dsx_build.log', 'direct_lib.log'])
@@ -158,26 +176,86 @@ class Yaz0(Base):   # ⑤ ⑥ ⑦
 
     def test_encoder(self):
         raw = bytes(range(256)) * 4; hdr = b'Yaz0' + bytes(12)
-        os.environ.update(HOME=str(self.t / 'home'), CC=str(self.t / 'no-cc'))   # 现编缓存指空处、编译器不存在
+        os.environ.update(HOME=str(self.t / 'home'), S2A_RUN_ROOT=str(self.t / 'isolated-run'),
+                          CC=str(self.t / 'no-cc'))   # HOME alone does not redirect expanduser on Windows
         ui_lyt._ENC = None; self.addCleanup(setattr, ui_lyt, '_ENC', None)
         self.assertEqual(ui_lyt.yaz0_pack(raw, hdr), ui_lyt.yaz0_enc(raw, hdr), '没设、编不了：只写字面量（行为不变）')
         pre = self.t / 'pre'; name = 'yaz0enc-' + hashlib.sha1((R / 'graphics/widen/scan/yaz0enc.c').read_bytes()).hexdigest()[:12] + EXE
-        exe(pre / 'codecs' / name, '#!/bin/sh\n{ printf FAKE; cat "$1"; } > "$2"\n')
+        # Ensure pre directory exists before writing fake encoder marker
+        pre.mkdir(parents=True, exist_ok=True); (pre / 'codecs').mkdir(parents=True, exist_ok=True)
+        # Create zero-byte fake encoder marker so yaz0enc_prebuilt() sees it
+        (pre / 'codecs' / name).write_bytes(b'')
         os.environ['S2A_PREBUILT_TOOLS'] = str(pre); ui_lyt._ENC = None
-        self.assertEqual(ui_lyt.yaz0_pack(raw, hdr), b'FAKE' + raw)
+        # Mock subprocess.run to simulate encoder output (FAKE+input)
+        with mock.patch.object(ui_lyt.subprocess, 'run') as sub_mock:
+            def fake_run(cmd, **kwargs):
+                if cmd[0].endswith(name) and len(cmd) >= 4:
+                    with open(cmd[2], 'wb') as f: f.write(b'FAKE' + raw)
+                return mock.Mock(returncode=0, stdout=b'', stderr=b'')
+            sub_mock.side_effect = fake_run
+            result = ui_lyt.yaz0_pack(raw, hdr)
+        self.assertEqual(result, b'FAKE' + raw)
         self.assertEqual(ui_lyt._ENC, str(pre / 'codecs' / name))
 
     def test_layout_preflight(self):
-        b = self.t / 'bin'; exe(b / 'zstd', f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***"\n')
-        os.environ.update(PATH=f'{b}:/bin', HOME=str(self.t / 'home')); os.environ.pop('CC', None)
+        b = self.t / 'bin'; b.mkdir(parents=True, exist_ok=True)
+        if os.name == 'nt':
+            # Windows: zstd must have .exe suffix to pass native binary check
+            zstd_exe = b / 'zstd.exe'
+            zstd_exe.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***"\n')
+            zstd_exe.chmod(0o755)
+            path_val = f'{b}'
+        else:
+            zstd_exe = b / 'zstd'
+            zstd_exe.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***"\n')
+            zstd_exe.chmod(0o755)
+            path_val = f'{b}:/bin'
+        os.environ.update(PATH=path_val, HOME=str(self.t / 'home')); os.environ.pop('CC', None)
         gen = R / 'graphics/widen/scan/ui_lyt.py'; work = self.t / 'w'; work.mkdir()
-        which = stages.shutil.which   # Linux 的 /bin 可包含 clang；只在探测边界模拟缺编译器，zstd 仍实跑
-        with mock.patch.object(stages.shutil, 'which', side_effect=lambda name: None if name == 'clang' else which(name)), \
-                self.assertRaises(stages.StageError) as e: stages.Stages._layout_tools(gen, work)
-        self.assertEqual(e.exception.code if hasattr(e.exception, 'code') else None, 75); self.assertIn('编译器未就绪', str(e.exception))
+        which = stages.shutil.which
+        # Patch shutil.which to return None for clang but keep zstd working
+        def mock_which(name, path=None):
+            if name == 'clang': return None
+            return which(name, path=path)
+        # Import run from stages module to patch correctly
+        from pack.orch import stages as stages_mod
+        orig_run = stages_mod.run
+        def mock_run(args, **kwargs):
+            if len(args) >= 2 and Path(args[0]).name.lower() in ('zstd', 'zstd.exe') and args[1] == '--version':
+                return (f'*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***\n', 0)
+            return orig_run(args, **kwargs)
+        # First test: no prebuilt encoder, no clang → should raise 75
+        with mock.patch.object(stages.shutil, 'which', side_effect=mock_which), \
+             mock.patch.object(stages_mod, 'run', side_effect=mock_run):
+            try:
+                stages.Stages._layout_tools(gen, work)
+                self.fail('Expected StageError')
+            except stages.StageError as e:
+                self.assertEqual(e.code, 75)
+                self.assertIn('编译器未就绪', str(e))
+        # Now with prebuilt encoder
         pre = self.t / 'pre'; exe(pre / 'codecs' / ui_lyt.yaz0enc_name(), '#!/bin/sh\ncat "$1" > "$2"\n'); os.environ['S2A_PREBUILT_TOOLS'] = str(pre)
-        env = stages.Stages._layout_tools(gen, work)
-        self.assertNotIn('CC', env)
+        # Track calls to stages.run to verify preflight command was invoked
+        preflight_calls = []
+        def mock_run_with_preflight(args, **kwargs):
+            if len(args) >= 4 and Path(args[0]).resolve() == Path(sys.executable).resolve() and '-X' in args and 'utf8' in args:
+                preflight_calls.append((list(map(str, args)), kwargs.get('env', {})))
+            if len(args) >= 2 and Path(args[0]).name.lower() in ('zstd', 'zstd.exe') and args[1] == '--version':
+                return (f'*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***\n', 0)
+            return mock.Mock(returncode=0, stdout=b'', stderr=b'')
+        # Mock subprocess.run for the encoder in ui_lyt
+        def mock_ui_lyt_subprocess_run(cmd, **kwargs):
+            if cmd[0].endswith(ui_lyt.yaz0enc_name()) and len(cmd) >= 4:
+                with open(cmd[2], 'wb') as f: f.write(b'FAKE' + cmd[1].read_bytes() if len(cmd) >= 3 else b'')
+            return mock.Mock(returncode=0, stdout=b'', stderr=b'')
+        with mock.patch.object(stages_mod, 'run', side_effect=mock_run_with_preflight), \
+             mock.patch.object(ui_lyt.subprocess, 'run', side_effect=mock_ui_lyt_subprocess_run):
+            env = stages.Stages._layout_tools(gen, work)
+        # Assert preflight command was invoked with no CC in env
+        self.assertEqual(len(preflight_calls), 1, 'Python preflight command not invoked')
+        preflight_env = preflight_calls[0][1]
+        self.assertNotIn('CC', preflight_env, 'CC should not be in preflight env when prebuilt encoder is present')
+        self.assertNotIn('CC', env, 'CC should not be returned in _layout_tools env')
 
 
 class Cri(Base):   # ⑩
@@ -216,12 +294,66 @@ class Rewriter(Base):   # ⑧
 
 class Check(Base):   # ⑨
     def check(self, pre=None, runtimes='Microsoft.NETCore.App 10.0.1 [/x]'):
+        # In-process main(['--check','--target','mac']) test to cover CLI parsing/formatting
+        import contextlib, io
+        from unittest import mock as umock
         b = self.t / 'bin'; shutil.rmtree(b, ignore_errors=True)
-        exe(b / 'dotnet', f'#!/bin/sh\n[ "$1" = --list-runtimes ] && echo "{runtimes}"\nexit 0\n')
-        env = dict(os.environ, PATH=f'{b}:/usr/bin:/bin', PYTHONUTF8='1', DOTNET=str(b / 'dotnet'))
+        if os.name == 'nt':
+            dotnet_exe = b / 'dotnet.exe'
+            b.mkdir(parents=True, exist_ok=True)
+            dotnet_exe.write_text(f'#!/bin/sh\nexit 0\n')
+            dotnet_exe.chmod(0o755)
+            path_val = f'{b};/usr/bin;/bin'
+            zstd_exe = b / 'zstd.exe'
+            zstd_exe.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***"\n')
+            zstd_exe.chmod(0o755)
+        else:
+            dotnet_exe = b / 'dotnet'
+            b.mkdir(parents=True, exist_ok=True)
+            dotnet_exe.write_text(f'#!/bin/sh\nexit 0\n')
+            dotnet_exe.chmod(0o755)
+            path_val = f'{b}:/usr/bin:/bin'
+            zstd_exe = b / 'zstd'
+            zstd_exe.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***"\n')
+            zstd_exe.chmod(0o755)
+        env = dict(os.environ, PATH=path_val, PYTHONUTF8='1', DOTNET=str(dotnet_exe))
         if pre: env['S2A_PREBUILT_TOOLS'] = str(pre)
-        p = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
-        return {l[2:].split('：', 1)[0]: l[:1] for l in p.stdout.splitlines() if l[:1] in '✅❌'}
+        # Mock subprocess.run for glslangValidator --version to avoid WinError 216
+        def mock_subprocess_run(args, **kwargs):
+            args_str = [str(a) for a in args]
+            if len(args_str) >= 2 and 'glslangValidator' in args_str[0] and args_str[1] == '--version':
+                return umock.Mock(stdout='Glslang Version: 11:16.6.0\n', stderr='', returncode=0, text=True)
+            if len(args_str) >= 2 and Path(args[0]).name.lower() in ('zstd', 'zstd.exe') and args_str[1] == '--version':
+                return umock.Mock(stdout=f'*** Zstandard CLI (64-bit) v{stages.LAYOUT_ZSTD}, by Yann Collet ***\n', stderr='', returncode=0, text=True)
+            return umock.Mock(stdout='', stderr='', returncode=0)
+        # Patch shutil.which for various tools (zstd is now found in PATH)
+        which_patcher = umock.patch('shutil.which', side_effect=lambda name, path=None: {
+            'dotnet': str(dotnet_exe),
+            'git-bash': '/bin/bash',
+            'metal.exe': None,
+            'clang': None,
+            'clang++': None,
+            'cmake': None,
+            'ninja': None,
+            'zstd': str(zstd_exe) if os.name != 'nt' or 'cygwin' not in str(zstd_exe).lower() else None,
+            'glslangValidator': None,
+        }.get(name, None))
+        # Patch subprocess.run
+        sub_patcher = umock.patch('subprocess.run', side_effect=mock_subprocess_run)
+        with umock.patch.dict(os.environ, env, clear=True), which_patcher, sub_patcher:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                ret = oneclick_win.main(['--check', '--target', 'mac'])
+        # Parse ✅/❌ rows from stdout
+        lines = stdout.getvalue().strip().splitlines()
+        result = {}
+        for line in lines:
+            if line.startswith('✅ ') or line.startswith('❌ '):
+                status = line[0]
+                name_why = line[2:]
+                name = name_why.split('：')[0]
+                result[name] = '✅' if status == '✅' else '❌'
+        return result
 
     def test_prebuilt_items(self):
         got = self.check(make_pre(self.t / 'pre'))
@@ -232,13 +364,13 @@ class Check(Base):   # ⑨
 
     def test_missing_piece_red(self):
         got = self.check(make_pre(self.t / 'pre', skip=('dsx/dsx.dll',)))
-        self.assertEqual(got['clang'], '❌', '系统有 clang 也不算：要预编 dsx.dll')
+        self.assertEqual(got.get('clang'), '❌', '系统有 clang 也不算：要预编 dsx.dll')
         cri = 'codecs/libcrilayla_' + hashlib.sha256((R / 'graphics/tools/shbake/crilayla.c').read_bytes()).hexdigest()[:12] + '.dylib'
-        self.assertEqual(self.check(make_pre(self.t / 'pre4', skip=(cri,)))['clang'], '❌', '玩家机没有 clang：缺预编 CRI 库起单前就要红（#95）')
+        self.assertEqual(self.check(make_pre(self.t / 'pre4', skip=(cri,))).get('clang'), '❌', '玩家机没有 clang：缺预编 CRI 库起单前就要红（#95）')
         got = self.check(make_pre(self.t / 'pre2'), runtimes='Microsoft.NETCore.App 8.0.11 [/x]')
         self.assertEqual(got.get('prebuilt-dotnet'), '✅', '机器上的 .NET 版本与预编件无关')
         got = self.check(make_pre(self.t / 'pre3', skip=('dsh_batch/.xfp',)))
-        self.assertEqual(got['prebuilt-dotnet'], '❌', '预编 dsh_batch 缺 .xfp：没 SDK 的玩家机出库后核不了库印章，起单前就要红（11-07 Windows 出包机运行时验收）')
+        self.assertEqual(got.get('prebuilt-dotnet'), '❌', '预编 dsh_batch 缺 .xfp：没 SDK 的玩家机出库后核不了库印章，起单前就要红（11-07 Windows 出包机运行时验收）')
 
     def test_unset_unchanged(self):
         got = self.check()

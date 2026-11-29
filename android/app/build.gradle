@@ -42,14 +42,24 @@ abstract class CapProbeJniLibsTask extends DefaultTask {
     @OutputDirectory abstract DirectoryProperty getOutputDirectory()
 
     @TaskAction void generate() {
-        // The NDK path is resolved inside package.sh by ndk_toolchain.sh —
-        // the same pinned-NDK resolver every gate script uses; there is no
-        // readable ndkDirectory property on the decorated AGP extension.
+        // Pass the configured SDK's pinned NDK to the shared shell resolver.
+        // AGP exposes the SDK directory through sdkComponents.
+        def android = project.extensions.getByName('android')
+        def sdkDir = project.extensions.getByName('androidComponents').sdkComponents.sdkDirectory.get().asFile
+        def ndkDir = new File(sdkDir, "ndk/${android.ndkVersion}")
+        // Windows process lookup searches System32 before PATH (which may select WSL bash).
+        def bashExecutable = 'bash'
+        if (File.separatorChar == '\\' as char) {
+            def bashOnPath = (System.getenv('PATH') ?: '').split(File.pathSeparator)
+                .collect { new File(it, 'bash.exe') }.find { it.isFile() }
+            if (bashOnPath != null) bashExecutable = bashOnPath.absolutePath
+        }
         execOps.exec {
-            executable 'bash'
-            args packageScript.get().asFile.absolutePath
-            environment 'OUT', outputDirectory.get().asFile.absolutePath
-            workingDir packageScript.get().asFile.parentFile
+            executable bashExecutable
+            args 'native/capprobe/package.sh'
+            environment 'OUT', outputDirectory.get().asFile.absolutePath.replace('\\', '/')
+            environment 'ANDROID_NDK_HOME', ndkDir.absolutePath.replace('\\', '/')
+            workingDir project.rootDir
         }
         File helper = new File(outputDirectory.get().asFile, 'arm64-v8a/libs2a_capprobe.so')
         if (!helper.isFile() || helper.length() == 0)
@@ -179,7 +189,7 @@ if (testAppIdSuffix != null) {
         throw new GradleException('s2arm.testAppIdSuffix is debug-only; remove it for release builds')
     // Aggregate tasks and Gradle abbreviations are only resolved in the task graph.
     gradle.taskGraph.whenReady { graph ->
-        if (graph.allTasks.any { it.project == project && it.name.toLowerCase(Locale.ROOT).contains('release') })
+        if (graph.allTasks.any { it.project == project && it.name.toLowerCase(Locale.ROOT).contains('release') && !it.name.toLowerCase(Locale.ROOT).contains('clean') })
             throw new GradleException('s2arm.testAppIdSuffix is debug-only; remove it for release builds')
     }
 }
@@ -225,6 +235,8 @@ android {
         externalNativeBuild { cmake {
             arguments "-DS2A_ANDROID_NATIVE_MODE=${nativeMode}"
             arguments "-DS2A_ANDROID_VAMM_LAYOUT=${vammLayout}"
+            def pythonExecutable = System.getenv('S2A_PYTHON')
+            if (pythonExecutable) arguments "-DPython3_EXECUTABLE=${pythonExecutable.replace(File.separator, '/')}"
             arguments "-DS2A_ANDROID_REWRITER=${rewriterEnabled ? 'ON' : 'OFF'}"
             if (rewriterEnabled) {
                 targets 's2arm_android', 's2arm_rewriter', 'adrenotools', 'hook_impl', 'main_hook'
@@ -273,10 +285,12 @@ android {
         outputDirectory.set(layout.buildDirectory.dir('generated/capprobe-assets'))
     }
     def capprobeJniTask = tasks.register('capprobeJniLibs', CapProbeJniLibsTask) {
-        packageScript.set(layout.file(provider { file("${rootDir}/native/capprobe/package.sh") }))
-        probeSource.set(layout.file(provider { file("${rootDir}/native/capprobe/capprobe.c") }))
-        spvHeader.set(layout.file(provider { file("${rootDir}/native/capprobe/capprobe_spv.h") }))
-        ndkToolchain.set(layout.file(provider { file("${rootDir}/tools/ndk_toolchain.sh") }))
+        def capprobeDir = file("${rootDir}/native/capprobe")
+        def toolsDir = file("${rootDir}/tools")
+        packageScript.set(layout.file(provider { new File(capprobeDir, 'package.sh') }))
+        probeSource.set(layout.file(provider { new File(capprobeDir, 'capprobe.c') }))
+        spvHeader.set(layout.file(provider { new File(capprobeDir, 'capprobe_spv.h') }))
+        ndkToolchain.set(layout.file(provider { new File(toolsDir, 'ndk_toolchain.sh') }))
         outputDirectory.set(layout.buildDirectory.dir('generated/capprobe-jnilibs'))
     }
     androidComponents {

@@ -135,6 +135,28 @@ def community_patches(exefs):
     return ([str(d) for d in dirs], selection) if on else None
 
 
+def verify_category_patches(staging, module):
+    """A required category patch must have fresh successful native receipts."""
+    raw = os.environ.get('S2A_CATEGORY_PATCH_COUNTS')
+    if not raw:
+        return
+    counts = json.loads(raw)
+    if not isinstance(counts, dict):
+        raise ValueError('类别补丁回执配置无效')
+    count = counts.get(module, 0)
+    if not count:
+        return
+    if type(count) is not int or count < 1:
+        raise ValueError('类别补丁数量无效')
+    receipt = Path(staging) / (module + '.code_patch.tsv')
+    if not receipt.is_file():
+        raise ValueError('类别补丁没有原生改写回执，不能交付')
+    rows = [line.split('\t') for line in receipt.read_text(encoding='utf-8').splitlines() if line and not line.startswith('#')]
+    results = [row[1] for row in rows if len(row) > 1 and row[0] != '偏移']
+    if len(results) != count or any(result != '已打' for result in results):
+        raise ValueError('类别补丁未完整生效，不能交付')
+
+
 def rewrite(exefs, staging):
     """Rewrite with explicit Android semantics; never fall back after C failure.
     Returns the loader table of community patches (cpatch.tsv next to staging) or None."""
@@ -199,6 +221,8 @@ def rewrite(exefs, staging):
                 src = os.path.join(exefs, m)
                 if not os.path.isfile(src):
                     continue
+                if os.environ.get('S2A_CATEGORY_PATCH_COUNTS'):
+                    Path(staging, m + '.code_patch.tsv').unlink(missing_ok=True)
                 try:
                     r = subprocess.run(command + [src, staging, m] + ([sites] if sites is not None else []), env=run_env, capture_output=True, text=True)
                 except OSError as error:
@@ -214,6 +238,7 @@ def rewrite(exefs, staging):
                         sys.exit(f'【红】rewrite of {m} returned gaps without a gap table')
                     gapped.append(m)
                 else:
+                    verify_category_patches(staging, m)
                     validate_module(staging, m, diagnostics=True)
                     done.append(m)
                 for diag in ('sites.tsv', 'gaps.tsv'):

@@ -77,8 +77,17 @@ class Check(unittest.TestCase):
             for ver, ok in (('16.6.0', True), ('16.5.0', False), (None, False)):
                 b = Path(d, ver or 'none'); b.mkdir()
                 if ver:
-                    f = b / 'glslangValidator'; f.write_text(f'#!/bin/sh\necho "Glslang Version: 11:{ver}"\n'); f.chmod(0o755)
-                env = dict(os.environ, PATH=f'{b}:/usr/bin:/bin', PYTHONUTF8='1')
+                    # On Windows, create .cmd file that echoes; on POSIX create shell script
+                    if os.name == 'nt':
+                        f = b / 'glslangValidator.cmd'
+                        f.write_text(f'@echo Glslang Version: 11:{ver}\n')
+                    else:
+                        f = b / 'glslangValidator'
+                        f.write_text(f'#!/bin/sh\necho "Glslang Version: 11:{ver}"\n')
+                        f.chmod(0o755)
+                # On Windows, PATH uses semicolons; on POSIX, colons
+                sep = ';' if os.name == 'nt' else ':'
+                env = dict(os.environ, PATH=f'{b}{sep}/usr/bin{sep}/bin', PYTHONUTF8='1')
                 p = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
                 line = [l for l in p.stdout.splitlines() if l[2:].startswith('glslang：')]
                 self.assertEqual([l[:1] for l in line], ['✅' if ok else '❌'], f'{ver}：{line}')
@@ -86,9 +95,18 @@ class Check(unittest.TestCase):
     def test_zstd_cli_version(self):   # 布局阶段钉 1.5.7（手写期望，同 Mac Homebrew）：假 zstd 报 1.5.7 → ✅、1.5.6 → ❌（11-05 Windows 出包机 ARMS 轻阶段才报缺）
         with tempfile.TemporaryDirectory() as d:
             for ver, ok in (('1.5.7', True), ('1.5.6', False)):
-                b = Path(d, ver); b.mkdir(); f = b / 'zstd'
-                f.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{ver}, by Yann Collet ***"\n'); f.chmod(0o755)
-                env = dict(os.environ, PATH=f'{b}:/usr/bin:/bin', PYTHONUTF8='1')
+                b = Path(d, ver); b.mkdir()
+                # On Windows, create .cmd file that echoes; on POSIX create shell script
+                if os.name == 'nt':
+                    f = b / 'zstd.cmd'
+                    f.write_text(f'@echo *** Zstandard CLI (64-bit) v{ver}, by Yann Collet ***\n')
+                else:
+                    f = b / 'zstd'
+                    f.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{ver}, by Yann Collet ***"\n')
+                    f.chmod(0o755)
+                # On Windows, PATH uses semicolons; on POSIX, colons
+                sep = ';' if os.name == 'nt' else ':'
+                env = dict(os.environ, PATH=f'{b}{sep}/usr/bin{sep}/bin', PYTHONUTF8='1')
                 p = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
                 line = [l for l in p.stdout.splitlines() if l[2:].startswith('zstd-cli：')]
                 self.assertEqual([l[:1] for l in line], ['✅' if ok else '❌'], f'{ver}：{line}')
@@ -320,7 +338,7 @@ class MultiProgram(unittest.TestCase):   # 多程序合集（11-06 索尼克×�
             return x, f'0100ABCD0000000{program_index}', self.t / 'src'
         oneclick_win.unpack = unpack
         oneclick_win.host_decoder_gate = lambda run, x: None; oneclick_win.glslc_gate = lambda run, x: None
-        def stages(run, game, x, src, own=False): self.calls.append(('stages', game)); return self.t / game
+        def stages(run, game, x, src, own=False, target='ios'): self.calls.append(('stages', game)); return self.t / game
         oneclick_win.stages = stages
         def direct(run, cur, target, jobs, tid=None, name='direct'): self.calls.append(('direct', name)); return self.t / name
         oneclick_win.direct = direct
@@ -377,12 +395,19 @@ class SeedAoc(unittest.TestCase):   # ④ 播种与轻阶段带 S2A_SEED_AOC=1�
             t = Path(t); run = oneclick_win.Run(t / 'out'); seen = {}
             def sh(args, log, env=None, ok=(0,), cwd=None): seen[log] = ((env or {}).get('S2A_SEED_AOC'), (env or {}).get('S2A_NX_UNPACK')); return 0
             run.sh = sh
-            (t / 'out/roots').mkdir(parents=True); (t / 'ver').mkdir(); os.symlink(t / 'ver', t / 'out/roots/tx@现行')
+            (t / 'out/roots').mkdir(parents=True); (t / 'ver').mkdir()
+            # Windows 需要"创建符号链接"特权；跳过 symlink 检查（ fixture 本身不依赖符号链接语义，只要求目录存在）
+            link = t / 'out/roots/tx@现行'
+            if os.name == 'nt':
+                link.mkdir()
+            else:
+                os.symlink(t / 'ver', link)
             tool = t / 'out/bin/nx_unpack_abc/nx_unpack.exe'
             with patch.object(oneclick_win, "nx_unpack", lambda r: tool):
                 oneclick_win.stages(run, 'tx', t / 'x', t / 'src')
             # ⑤ 轻阶段（追加内容解包 stages._nxu）拿本单选定的同一份 nx_unpack（11-09 Windows 出包机：两处各认各的 bin 目录，身份一变轻阶段退 75）
             self.assertEqual(seen.get('seed.log'), ('1', str(tool))); self.assertEqual(seen.get('light.log'), ('1', str(tool)))
+            run.timing.close()
 
 
 class Events(unittest.TestCase):   # ⑥ ⑦ ⑧ 机器读事件流与 --from-extract（满屏补丁线启动器后端 pack/jobs/ipa.py 直接读 result）
@@ -395,8 +420,11 @@ class Events(unittest.TestCase):   # ⑥ ⑦ ⑧ 机器读事件流与 --from-ex
         oneclick_win.unpack = lambda *a: self.fail('--from-extract 不该调解包')
         oneclick_win.host_decoder_gate = lambda run, x: run.step('判游戏解码器', lambda: None)
         self.own = []   # 播种搬不搬 RomFS（11-06）：--from-extract 是别人的目录，必须 own=False
-        oneclick_win.stages = lambda run, game, x, src, own=False: (self.own.append(own), run.step('八个轻阶段', lambda: self.cur))[1]
+        oneclick_win.stages = lambda run, game, x, src, own=False, target='ios': (self.own.append(own), run.step('八个轻阶段', lambda: self.cur))[1]
         oneclick_win.direct = lambda run, cur, target, jobs, tid=None, name='direct': run.step('抽取 + 直连库', lambda: self.t / 'dlib')
+        # Windows: mock glslc_gate 不做任何事，跳过 GLSLC 判定（避免读 exefs/main 导致 struct.error）
+        self.saved_glslc_gate = oneclick_win.glslc_gate
+        oneclick_win.glslc_gate = lambda run, x: None
         def product(run, cur, dlib, w=None):
             w = self.t / 'w'; (w / 'pkg/pack/sub').mkdir(parents=True, exist_ok=True); (w / 'pkg/pack/a.pak').write_bytes(b'1'); (w / 'pkg/pack/sub/b.pak').write_bytes(b'2'); return w
         oneclick_win.product = product
@@ -409,7 +437,11 @@ class Events(unittest.TestCase):   # ⑥ ⑦ ⑧ 机器读事件流与 --from-ex
         oneclick_win.ipa = ipa
     def tearDown(self):
         for n, f in self.saved.items(): setattr(oneclick_win, n, f)
-    def evs(self, f): return [json.loads(l) for l in open(f, encoding='utf-8')]
+        if hasattr(self, 'saved_glslc_gate'):
+            oneclick_win.glslc_gate = self.saved_glslc_gate
+    def evs(self, f):
+        with open(f, encoding='utf-8') as fh:
+            return [json.loads(l) for l in fh]
     def test_events_ok(self):
         ef = self.t / 'ev.jsonl'
         rc = oneclick_win.main(['--from-extract', str(self.x), '--out', str(self.t / 'out'), '--events', str(ef)])
@@ -480,11 +512,13 @@ class Events(unittest.TestCase):   # ⑥ ⑦ ⑧ 机器读事件流与 --from-ex
         oneclick_win.product = self.saved['product']   # setUp 换了桩；早装要真的组根逻辑（不联直连库）
         oneclick_win.subprocess.run = fake_sub; install_win.run = lambda ns, say=None: seen.setdefault('ns', ns) and 'b.T'
         oneclick_win.junction = lambda dst, src: Path(dst).mkdir(parents=True, exist_ok=True)
+        run = oneclick_win.Run(self.t / 'oe2')
         try:
-            run = oneclick_win.Run(self.t / 'oe2')
             a = ap.Namespace(install='U1', name=None, plumesign=None, devpush=None, suffix=None, shell='S', bundle_id=None)
             r, e = oneclick_win.Early(run, a, cur, 't1').start().finish()
-        finally: oneclick_win.subprocess.run, install_win.run, oneclick_win.junction = saved
+        finally:
+            oneclick_win.subprocess.run, install_win.run, oneclick_win.junction = saved
+            run.timing.close()
         self.assertIsNone(e); self.assertEqual((seen['dual'], seen['direct']), (None, False))   # 早装件靠工作根不联直连库，不再借 S2A_DUAL=0（11-07 删）
         self.assertEqual((r['bundle_id'], r['files'], seen['ns'].udid), ('b.T', 1, 'U1'))
 
@@ -523,7 +557,20 @@ class Events(unittest.TestCase):   # ⑥ ⑦ ⑧ 机器读事件流与 --from-ex
 
 class InstallWin(unittest.TestCase):
     def fake(self, d, body):
-        f = Path(d, 'plumesign'); f.write_text('#!/usr/bin/env python3\nimport sys, zipfile\na = sys.argv[1:]\n' + body); f.chmod(0o755); return str(f)
+        # On Windows, create .cmd file that invokes Python; on POSIX create .py script.
+        # .cmd files are valid executables on Windows and can be run via subprocess.
+        if os.name == 'nt':
+            f = Path(d, 'plumesign.cmd')
+            # Write the actual Python script that contains the body
+            script_py = f'{d}/plumesign_inner.py'
+            Path(script_py).write_text(f'import sys, zipfile\na = sys.argv[1:]\n{body}')
+            # Batch file that calls Python
+            f.write_text(f'@echo off\n"{sys.executable}" "{script_py}" %*\n')
+        else:
+            f = Path(d, 'plumesign')
+            f.write_text('#!/usr/bin/env python3\nimport sys, zipfile\na = sys.argv[1:]\n' + body)
+            f.chmod(0o755)
+        return str(f)
 
     def ns(self, d, exe):
         import argparse
@@ -566,10 +613,19 @@ class InstallWin(unittest.TestCase):
             olds = install_win.mux_devices, install_win.push_pack
             install_win.mux_devices = lambda: [('U1', 'USB', 42)]
             install_win.push_pack = lambda udid, bid, pack, devpush=None, full=False, say=None: got.setdefault('push', [udid, bid, pack])   # 推包规则本身在 tests/push_pack_test.py
+            # The fake .cmd is a valid test executable on Windows; keep production discovery unchanged.
+            old_plumesign_path = install_win.plumesign_path
+            def plumesign_path_patched(given=None):
+                if given and os.path.isfile(given) and os.name == 'nt' and given.lower().endswith('.cmd'):
+                    return given
+                return old_plumesign_path(given)
+            install_win.plumesign_path = plumesign_path_patched
             try:
                 try: return install_win.run(self.ns(d, exe), say=lambda m: None), got, Path(d, 'p.log').read_text()
                 except install_win.Fail as e: return e, got, None
-            finally: install_win.mux_devices, install_win.push_pack = olds
+            finally:
+                install_win.mux_devices, install_win.push_pack = olds
+                install_win.plumesign_path = old_plumesign_path
 
     def test_ok(self):
         body = ("print('args', a)\nprint('Installation complete!')\nz = zipfile.ZipFile(a[a.index('-o') + 1], 'w')\n"

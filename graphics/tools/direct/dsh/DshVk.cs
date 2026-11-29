@@ -417,7 +417,7 @@ namespace S2A.Dsh
                         if (rc != 0 || !XIo.Exists(spv)) throw new DshError("translation failed", "integer-input retranslation: " + err.Trim());
                     }
                 }
-                return XIo.ReadAllBytes(spv);
+                return VulkanSpirvCapabilities.PruneUnused(XIo.ReadAllBytes(spv));
             }
             finally { XIo.Mem = mem0; }
         }

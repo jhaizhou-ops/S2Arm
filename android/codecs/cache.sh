@@ -70,11 +70,17 @@ codec_publish() {
     mv "$1" "$2"
 }
 
+# Convert POSIX paths for native Windows tools while retaining paths on Unix hosts.
+s2a_native_path() {
+    if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+}
+
 # codec_shim <name> <archive> <include> <parent> <source.c>...：C 垫片（可多个，按给出顺序进键）与第三方静态库合成 lib<name>.a
 codec_shim() (
     set -euo pipefail
-    local name=$1 archive=$2 include=$3 parent=$4 key target work source
-    local -a objects=()
+    local name=$1 archive=$2 include=$3 parent=$4 key target work source object
+    local native_source native_include native_archive native_output
+    local -a objects=() native_objects=()
     shift 4
     [ "$#" -gt 0 ] || { echo "codec_shim $name: no shim sources" >&2; return 1; }
     key=$({ declare -f codec_shim; printf '%s\n' 'shim-v2 -std=c11 -O2 -fPIC llvm-ar-qcL' "$toolchain_key"; for source in "$@"; do printf '%s\n' "${source##*/}"; cat "$source"; done; s2a_sha256 "$archive"; } | s2a_sha256 | cut -d' ' -f1)
@@ -82,12 +88,18 @@ codec_shim() (
     if ! codec_cached "$target"; then
         work=$(mktemp -d "$cache_root/codecs/shim-build.XXXXXX")
         trap 'rm -rf "$work"' EXIT
+        native_include=$(s2a_native_path "$include")
+        native_archive=$(s2a_native_path "$archive")
+        native_output=$(s2a_native_path "$work/lib$name.a")
         for source in "$@"; do
-            objects+=("$work/$(basename "${source%.c}").o")
-            "$cc" -std=c11 -O2 -fPIC -I"$include" -c "$source" -o "${objects[${#objects[@]}-1]}"
+            object="$work/$(basename "${source%.c}").o"
+            objects+=("$object")
+            native_source=$(s2a_native_path "$source")
+            native_objects+=("$(s2a_native_path "$object")")
+            "$cc" -std=c11 -O2 -fPIC -I"$native_include" -c "$native_source" -o "${native_objects[${#native_objects[@]}-1]}"
         done
-        llvm-ar qcL "$work/lib$name.a" "$archive" "${objects[@]}"
-        llvm-ranlib "$work/lib$name.a"
+        llvm-ar qcL "$native_output" "$native_archive" "${native_objects[@]}"
+        llvm-ranlib "$native_output"
         codec_publish "$work" "$target"
     fi
     printf '%s/lib%s.a\n' "$target" "$name"

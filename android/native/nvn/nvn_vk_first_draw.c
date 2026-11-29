@@ -5341,7 +5341,7 @@ static void fd_preheat_one(struct s2a_vk_device *d) {
     int stream_used[16] = {0};
     for (int loc = 0; loc < 32 && vattr_count < 16; loc++) {
         if (!(pobj->attr_mask & (1u << loc))) continue;
-        VkFormat vf = nvn_vk_format(r.vattr[loc][0]);
+        VkFormat vf = nvn_vk_vattr_format(r.vattr[loc][0]);   // 与真实绘制同一顶点格式换算
         if (vf == VK_FORMAT_UNDEFINED) { atomic_fetch_add(&g_preheat_skip, 1); return; }
         uint32_t stream = r.vattr[loc][2];
         if (stream >= 16) { atomic_fetch_add(&g_preheat_skip, 1); return; }
@@ -6581,7 +6581,7 @@ int nvn_vk_first_draw(struct s2a_vk_device *d, const struct s2a_record_draw_stat
     for (int loc = 0; loc < 32 && vattr_count < 16; loc++) {
         if (!(prog.stage[0].attr_mask & (1u << loc))) continue;
         uint32_t fmt = state->vattr[loc].format;
-        VkFormat vf = nvn_vk_format(fmt);
+        VkFormat vf = nvn_vk_vattr_format(fmt);   // 无 scaled 宿主：UI2F/I2F → 同宽 UINT/SINT（着色器自补换算）
         if (vf == VK_FORMAT_UNDEFINED) {
             char msg[192];
             snprintf(msg, sizeof msg,

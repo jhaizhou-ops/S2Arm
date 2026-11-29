@@ -28,12 +28,18 @@ s2a_ndk_resolve() {
     [ -n "$ndk" ] || ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK:-${ANDROID_NDK_ROOT:-}}}
     [ -n "$ndk" ] || { [ -d /opt/android-ndk ] && ndk=/opt/android-ndk; }
     [ -n "$ndk" ] || return 1
+    # Normalize Windows paths to bash-compatible form (C:\\foo → /c/foo).
+    if command -v cygpath >/dev/null 2>&1; then
+        ndk=$(cygpath -u "$ndk")
+    else
+        ndk=${ndk//\\//}
+    fi
     printf '%s\n' "$ndk"
 }
 
 s2a_ndk_prebuilt_tag() {
     local ndk=$1 tag
-    for tag in darwin-arm64 darwin-x86_64 linux-x86_64; do
+    for tag in darwin-arm64 darwin-x86_64 linux-x86_64 windows-x86_64; do
         [ -d "$ndk/toolchains/llvm/prebuilt/$tag" ] && { printf '%s\n' "$tag"; return 0; }
     done
     return 1

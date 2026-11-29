@@ -24,6 +24,31 @@ static struct nvn_vk_texview_plan plan(uint32_t target, uint32_t depth, uint32_t
 }
 
 int main(void) {
+    // ---- 1D LUT：不能把 sampler1D 的图像视图偷偷建成二维 ----
+    {
+        struct nvn_vk_texview_plan p = plan(NVN_TEXTURE_TARGET_1D, 1, 1, 4, NULL, 0, 0);
+        CHECK(p.ok && p.type == VK_IMAGE_VIEW_TYPE_1D && p.base_layer == 0 && p.nlayers == 1,
+              "1D default sampling view must remain 1D, actual=%d: %s", (int)p.type, p.why);
+    }
+    {
+        view_t v = view_levels_layers(1, 2, 0, 1);
+        v.set_target = 1; v.target = NVN_TEXTURE_TARGET_1D;
+        struct nvn_vk_texview_plan p = plan(NVN_TEXTURE_TARGET_1D, 1, 1, 4, &v, 0, 0);
+        CHECK(p.ok && p.type == VK_IMAGE_VIEW_TYPE_1D && p.base_level == 1 && p.nlevels == 2,
+              "1D explicit view lost its dimension or mip interval: type=%d %s", (int)p.type, p.why);
+    }
+    {
+        view_t v = view_levels_layers(0, 1, 0, 1);
+        v.set_target = 1; v.target = NVN_TEXTURE_TARGET_2D;
+        struct nvn_vk_texview_plan p = plan(NVN_TEXTURE_TARGET_1D, 1, 1, 1, &v, 0, 0);
+        CHECK(!p.ok, "1D image accepted an incompatible 2D sampling view");
+    }
+    {
+        view_t v = view_levels_layers(0, 1, 0, 1);
+        v.set_target = 1; v.target = NVN_TEXTURE_TARGET_1D;
+        struct nvn_vk_texview_plan p = plan(NVN_TEXTURE_TARGET_2D, 1, 1, 1, &v, 0, 0);
+        CHECK(!p.ok, "2D image accepted an incompatible 1D sampling view");
+    }
     // ---- 3D：层号 = 深度切片，附件必须落成 2D 视图 ----
     {
         struct nvn_vk_texview_plan p = plan(NVN_TEXTURE_TARGET_3D, 2, 1, 1, NULL, 1, 1);

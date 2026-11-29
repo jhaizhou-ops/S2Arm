@@ -60,6 +60,33 @@ fi
 host_tag=$(s2a_ndk_prebuilt_tag "$ndk") || { echo "NDK $ndk 没有本宿主可用的 llvm prebuilt 目录" >&2; exit 1; }
 export PATH=$ndk/toolchains/llvm/prebuilt/$host_tag/bin:$PATH
 cc="aarch64-linux-android$api-clang"
+# Windows NDK wrappers launch native clang.exe: translate POSIX /c/... arguments first.
+if command -v cygpath >/dev/null 2>&1; then
+    cc_wrapper="$cache_root/codecs/toolchain/aarch64-linux-android$api-clang"
+    ccxx_wrapper="$cache_root/codecs/toolchain/aarch64-linux-android$api-clang++"
+    mkdir -p "$(dirname "$cc_wrapper")"
+    s2a_write_cc_wrapper() {
+        local real=$1 dest=$2
+        cat > "$dest" <<EOF
+#!/usr/bin/env bash
+args=()
+for arg in "\$@"; do
+    case "\$arg" in
+        /[a-zA-Z]/*) args+=("\$(cygpath -m "\$arg")") ;;
+        -I/[a-zA-Z]/*) args+=("-I\$(cygpath -m "\${arg#-I}")") ;;
+        -L/[a-zA-Z]/*) args+=("-L\$(cygpath -m "\${arg#-L}")") ;;
+        --sysroot=/[a-zA-Z]/*) args+=("--sysroot=\$(cygpath -m "\${arg#--sysroot=}")") ;;
+        *) args+=("\$arg") ;;
+    esac
+done
+exec "$real" "\${args[@]}"
+EOF
+        chmod +x "$dest"
+    }
+    s2a_write_cc_wrapper "$ndk/toolchains/llvm/prebuilt/$host_tag/bin/$cc" "$cc_wrapper"
+    s2a_write_cc_wrapper "$ndk/toolchains/llvm/prebuilt/$host_tag/bin/$cc++" "$ccxx_wrapper"
+    cc=$cc_wrapper
+fi
 codec_jobs=${S2A_CODEC_JOBS:-2}
 mkdir -p "$cache_root/codecs" "$licenses"
 if [ "${1:-}" = --avc-only ]; then build_avc; exit; fi

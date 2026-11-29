@@ -74,7 +74,7 @@ namespace S2A.Dsh
                 c.TranslateFirst(j);
                 byte[] spv = File.ReadAllBytes(Path.Combine(w, key + ".spv"));
                 var res = JsonNode.Parse(File.ReadAllText(Path.Combine(w, key + ".res.json"))).AsObject();
-                return (key, spv, res, c1);
+                return (key, VulkanSpirvCapabilities.PruneUnused(spv), res, c1);
             }
             finally { try { Directory.Delete(w, true); } catch { } }
         }

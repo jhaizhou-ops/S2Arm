@@ -7,26 +7,69 @@
 #                                                    完整指纹 VkLib.Fp 还带翻译器指纹 Xfp（dsh_vklib --fp），那部分的输入都在 direct.tsv「入」里、已由阶段键带进，键里不必再算
 #   python3 dsh_vklib.py build <dsh_vklib 参数…>  → 编好再以这些参数执行（--pkg / --profile / --out / --dsx / [--work]；--spirv-cross 由本启动器补）
 # 本文件在 vklib/ 下，改它 VkFp 就变（VkFp.targets 收 vklib/ 全部文件）。
-import fcntl, hashlib, os, re, subprocess, sys
+import hashlib, os, re, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+sys.path.insert(0, os.path.join(ROOT, 'translator'))
+import xlock
 PROJ = os.path.join(HERE, 'S2A.DshVkLib.csproj'); OUT = os.path.join(ROOT, 'build', 'dsh_vklib')
 LOCK = os.path.join(ROOT, 'build', 'dsh_batch', '.lock')
 XSRC = os.path.join(ROOT, 'graphics', 'third_party', 'spirv_cross')
 UNITS = ['main', 'spirv_cross', 'spirv_cfg', 'spirv_parser', 'spirv_cross_parsed_ir', 'spirv_glsl', 'spirv_msl', 'spirv_hlsl', 'spirv_cpp', 'spirv_reflect', 'spirv_cross_util']
 FLAGS = ['-O2', '-std=c++14']   # 同 spvc_inproc.py FLAGS（它另加 -fPIC 编成库）
+PINNED_DOTNET = '10.0.403'
 
 
 def red(msg):
     sys.exit('[RED] ' + msg)
 
 
-def dotnet():
+def _dotnet_from_build_sh():
+    """Get dotnet path from android/cs/build.sh --print-dotnet (requires S2A_ANDROID_DOTNET on Windows)."""
     r = subprocess.run(['bash', os.path.join(ROOT, 'android', 'cs', 'build.sh'), '--print-dotnet'], capture_output=True, text=True)
     out = r.stdout.strip().splitlines()
     if r.returncode or not out or not os.access(out[-1], os.X_OK):
         red('no .NET SDK from the Android build (android/cs/build.sh --print-dotnet): ' + (r.stdout + r.stderr).strip()[-400:])
-    os.environ.update(DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1', DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1')   # 同 build.sh：安卓构建镜像没有 ICU
     return out[-1]
+
+
+def _validate_dotnet_version(dotnet_path):
+    """Verify dotnet version matches PINNED_DOTNET."""
+    try:
+        r = subprocess.run([dotnet_path, '--version'], capture_output=True, text=True)
+        version = r.stdout.strip()
+        if version != PINNED_DOTNET:
+            red(f'found .NET SDK {version} but pinned version is {PINNED_DOTNET}; set S2A_ANDROID_DOTNET to the correct SDK')
+        return version
+    except Exception as e:
+        red(f'failed to run dotnet --version: {e}')
+
+
+def dotnet():
+    """Locate dotnet SDK 10.0.403:
+    1. If S2A_ANDROID_DOTNET is set and valid, use it (enforces pinned SDK).
+    2. On Windows, fall back to native dotnet discovery via shutil.which().
+    3. Otherwise, use android/cs/build.sh --print-dotnet (requires S2A_ANDROID_DOTNET on Windows).
+    """
+    # First check: S2A_ANDROID_DOTNET (enforces pinned SDK per build.sh semantics)
+    dotnet_path = os.environ.get('S2A_ANDROID_DOTNET')
+    if dotnet_path:
+        if not (os.path.isfile(dotnet_path) and os.access(dotnet_path, os.X_OK)):
+            red(f'S2A_ANDROID_DOTNET is not a valid executable: {dotnet_path}')
+        _validate_dotnet_version(dotnet_path)
+    elif sys.platform == 'win32':
+        # Windows fallback: use shutil.which() like windows_build.py
+        dotnet_path = shutil.which('dotnet.exe', path=os.environ.get('PATH', os.defpath)) or shutil.which('dotnet', path=os.environ.get('PATH', os.defpath))
+        if dotnet_path:
+            _validate_dotnet_version(dotnet_path)
+        else:
+            red(f'no .NET SDK 10.0.403 found; set S2A_ANDROID_DOTNET to the pinned SDK or install it')
+    else:
+        # Unix/Linux: use build.sh (which installs or finds SDK via S2A_ANDROID_DOTNET)
+        dotnet_path = _dotnet_from_build_sh()
+
+    # Set dotnet CLI environment variables (same as build.sh: no ICU, no telemetry, no logo)
+    os.environ.update(DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1', DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1')
+    return dotnet_path
 
 
 def fp():
@@ -45,8 +88,8 @@ def spirv_cross():
     d = os.path.join(ROOT, 'build', 'spirv-cross-cli', h.hexdigest()[:16]); exe = os.path.join(d, 'spirv-cross')
     if os.access(exe, os.X_OK): return exe
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, '.lock'), 'w') as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+    lock_path = os.path.join(d, '.lock')
+    with xlock.held(lock_path):
         if os.access(exe, os.X_OK): return exe
         tmp = exe + '.tmp-%d' % os.getpid()
         r = subprocess.run([os.environ.get('CXX', 'c++'), *FLAGS, '-I' + XSRC, *[os.path.join(XSRC, u + '.cpp') for u in UNITS], '-o', tmp], capture_output=True, text=True)
@@ -57,11 +100,16 @@ def spirv_cross():
 
 def build():
     dn = dotnet(); os.makedirs(os.path.dirname(LOCK), exist_ok=True)
-    with open(LOCK, 'w') as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+    with xlock.held(LOCK):
         r = subprocess.run([dn, 'build', PROJ, '-c', 'Release', '-o', OUT, '-nodeReuse:false', '-v', 'q', '-p:UseSharedCompilation=false'], capture_output=True, text=True)
     if r.returncode: red('dsh_vklib does not build: ' + (r.stdout + r.stderr).strip()[-800:])
     return [dn, os.path.join(OUT, 'dsh_vklib.dll')]
+
+
+def dispatch(cmd):
+    if sys.platform == 'win32':
+        raise SystemExit(subprocess.run(cmd).returncode)
+    os.execv(cmd[0], cmd)
 
 
 if __name__ == '__main__':
@@ -69,6 +117,6 @@ if __name__ == '__main__':
         print(fp())
     elif sys.argv[1:2] == ['build']:
         cmd = build() + sys.argv[2:] + ['--spirv-cross', spirv_cross()]
-        os.execv(cmd[0], cmd)
+        dispatch(cmd)
     else:
         sys.exit('usage: dsh_vklib.py fp | build <dsh_vklib args…>')

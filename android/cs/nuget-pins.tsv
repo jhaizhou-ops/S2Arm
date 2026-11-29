@@ -12,3 +12,4 @@ microsoft.netcore.app.runtime.nativeaot.linux-bionic-arm64	10.0.14	79IcN80PRw9lD
 runtime.linux-arm64.microsoft.dotnet.ilcompiler	10.0.14	isbxZoQqudzmr2SwwjgNE0W/pMa8bQw/6tdL6wxnk+v1/1+aqdLJwrE6RD7wg8pMR07Vz4n1qVSR0AIsM6B1wA==
 runtime.linux-x64.microsoft.dotnet.ilcompiler	10.0.14	RbHp9HXSvTnYCy1X8LUQmL0LcW++jP8Crqvt6ZjSH2MXqJ7w3FBHS9sUf1iFuCD6ztYdAQNd/QgMpDGZE/aRIA==
 runtime.osx-arm64.microsoft.dotnet.ilcompiler	10.0.14	t4T2d4Ye79r1GTjP9JuJHkA874jiKCvdhcsj8HAUD5U2XF8GpjRsT6YSusy67My5V12iydckl0D4qC9iZsmpvQ==
+runtime.win-arm64.microsoft.dotnet.ilcompiler	10.0.14	li01eqqal7zbSBZig7scq5Mr5TiXrgIh+KzRen1un4k1HdzLj44iauWcgdnzNRtxblxgD/r1KJjWzOBjT05wqA==

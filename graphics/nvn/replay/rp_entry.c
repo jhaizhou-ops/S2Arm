@@ -269,13 +269,7 @@ int rp_origin_lower_left(void) { return g_origin_ll; }
 uint64_t rp_frame(void) { return g_frame; }
 
 // ---------- 事件 / 跨队列：GPU 侧等事件未接（OP_SIGNAL_EVENT+WAIT），所以没有停住的队列 ----------
-void nvn_be_event_written(volatile uint32_t *val) { (void)val; }
-void nvn_be_event_gpu_recorded(volatile uint32_t *val) { (void)val; }
-void nvn_be_xq_flush(void *q, const char *why) { (void)q; (void)why; }
-int nvn_be_xq_fence(void *q, void *s) { (void)q; (void)s; return 0; }
-int nvn_be_xq_owed(const void *s, void **q) { (void)s; (void)q; return 0; }
-int nvn_be_xq_owed_wait(const void *s, uint64_t ns) { (void)s; (void)ns; return 1; }
-void nvn_be_xq_wait_queue(void *q, void *owner) { (void)q; (void)owner; }
+// nvn_be_event_written / nvn_be_event_gpu_recorded / nvn_be_xq_*：实现在 rp_exec.c 的跨队列段（照 nvn_xqueue.inc）
 
 // ---------- 等完成 ----------
 void nvn_be_finish(void) { uint64_t f = nvn_be_last_fence(); if (f) nvn_be_wait(f, 5000000000ull); }

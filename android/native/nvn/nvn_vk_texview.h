@@ -59,6 +59,7 @@ static inline void nvn_vk_texview_plan_make(uint32_t target, uint32_t depth, uin
     if (v && v->set_target && !attachment) {
         uint32_t tgt = v->target;
         switch (tgt) {
+        case NVN_TEXTURE_TARGET_1D: type = VK_IMAGE_VIEW_TYPE_1D; break;
         case NVN_TEXTURE_TARGET_3D: type = VK_IMAGE_VIEW_TYPE_3D; break;
         case NVN_TEXTURE_TARGET_1D_ARRAY:
         case NVN_TEXTURE_TARGET_2D_ARRAY:
@@ -74,12 +75,18 @@ static inline void nvn_vk_texview_plan_make(uint32_t target, uint32_t depth, uin
         }
     } else {
         // 默认视图（含 attachment 的默认整幅）：按图像目标给类型。
-        if (image3d) type = VK_IMAGE_VIEW_TYPE_3D;
+        if (target == NVN_TEXTURE_TARGET_1D) type = VK_IMAGE_VIEW_TYPE_1D;
+        else if (image3d) type = VK_IMAGE_VIEW_TYPE_3D;
         else if (target == NVN_TEXTURE_TARGET_CUBEMAP) type = VK_IMAGE_VIEW_TYPE_CUBE;
         else if (target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) type = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
         else if (target == NVN_TEXTURE_TARGET_1D_ARRAY || target == NVN_TEXTURE_TARGET_2D_ARRAY ||
                  target == NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY || ny > 1) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         else type = VK_IMAGE_VIEW_TYPE_2D;
+    }
+    // Vulkan 的一维图像不能通过视图改成二维，二维图像也不能伪装成 sampler1D。
+    if ((target == NVN_TEXTURE_TARGET_1D) != (type == VK_IMAGE_VIEW_TYPE_1D)) {
+        snprintf(p->why, sizeof p->why, "1D texture view dimension mismatch (target=%u view=%d)", target, (int)type);
+        return;
     }
     if (attachment) {
         // 附件只能是 2D/2D_ARRAY：cube 单面、3D 单切片都落成 2D 视图。

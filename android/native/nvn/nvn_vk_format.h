@@ -57,6 +57,19 @@ int nvn_vattr_cpu_decode(uint32_t nvn_format, const uint8_t *src, float out[4]);
 // 表达不了它的取数语义（32 位 UI2F/I2F，无 scaled 等价物）。返回 1 = 顶点路径必须解码；
 // 这些格式在 nvn_vattr_cpu_decode 里都有实现，配套出现。
 int nvn_vattr_must_cpu_decode(uint32_t nvn_format);
+// UI2F / I2F 族（含 32 位与 RGB10A2）：1 = UI2F（翻译器 Uscaled），2 = I2F（Sscaled），0 = 不是。
+// 翻译器在宿主不支持 scaled 顶点格式时把这类输入声明成整数并自补 int→float；支持时声明为 Float、不补。
+int nvn_vattr_scaled_kind(uint32_t nvn_format);
+// scaled 顶点格式的同宽整数替身（USCALED→UINT、SSCALED→SINT），其它原样返回。
+// 仅在宿主不支持 scaled 顶点格式时使用：着色器那侧已按 Uscaled/Sscaled 自补换算。
+VkFormat nvn_vk_vattr_int_substitute(VkFormat f);
+// 本进程宿主是否支持 scaled 顶点格式：与 direct/device_caps.c 的 caps.formats.scaledVertex（即翻译器
+// profile 的 supportsScaledVertexFormats）同一来源、同一判据，由 caps 生成时写入。缺省 1 = 旧行为。
+void nvn_vk_set_scaled_vertex_ok(int ok);
+int nvn_vk_scaled_vertex_ok(void);
+// 顶点取数用的 VkFormat：nvn_vk_format + （宿主不支持 scaled 时）UI2F/I2F 换同宽整数格式。
+// 所有建顶点输入状态的地方都必须经它，否则着色器（按 Uscaled/Sscaled 声明整数输入）与绑定格式不一致。
+VkFormat nvn_vk_vattr_format(uint32_t nvn_format);
 // NVNtextureView::SetFormat 的附件/采样覆盖合法性：只允许同兼容类的 8 位颜色格式互换。
 // 输出 bpp/class；不合法返回 -1 并写 why（不回退 base 格式）。
 int nvn_vk_format_override_class(VkFormat f, uint32_t *bpp, int *cls);

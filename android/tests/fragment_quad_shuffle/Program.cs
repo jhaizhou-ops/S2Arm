@@ -1,0 +1,16 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Collections.Generic;
+using System.Text.Json;
+using S2A.DirectCompiler;
+static class QuadShuffleRegression
+{
+ static readonly Type Fixtures=Assembly.Load("S2A.DirectCompiler.Tests").GetType("Program",true)!;
+ static object Call(string name,params (string name,object value)[] pairs){var m=Fixtures.GetMethod(name,BindingFlags.NonPublic|BindingFlags.Static)!;var map=pairs.ToDictionary(x=>x.name,x=>x.value);try{return m.Invoke(null,m.GetParameters().Select(p=>map.TryGetValue(p.Name!,out var v)?v:p.HasDefaultValue?p.DefaultValue:throw new Exception("missing fixture parameter")).ToArray())!;}catch(TargetInvocationException e){throw e.InnerException!;}}
+ static ulong Shfl(int index,int mask)=>0xef10000000000000UL|(7UL<<48)|((ulong)mask<<34)|(3UL<<30)|(1UL<<29)|(1UL<<28)|((ulong)index<<20)|(7UL<<16);
+ static byte[] Compile(int index,int mask,bool varyingPredicate=false){var profile=(byte[])Call("ProfileJson");var vs=(byte[])Call("Guest",("fragment",false),("ops",new[]{(ulong)Call("Ald",("location",0)),(ulong)Call("Ast",("location",0))}));var fs=(byte[])Call("Guest",("fragment",true),("ops",new[]{(ulong)Call("Ald",("location",0)),Shfl(index,mask),(ulong)Call("Fadd32i",("dest",1),("value",0f)),(ulong)Call("Fadd32i",("dest",2),("value",0f)),(ulong)Call("Fadd32i",("dest",3),("value",1f))}.SelectMany((op,i)=>varyingPredicate&&i==1?new[]{0x38f0000000000000UL|(1UL<<20)|(7UL<<16),op&~(7UL<<16)}:new[]{op}).ToArray()),("reads",new[]{0}));var request=(byte[])Call("RequestJson",("profile",profile),("kind","graphics"),("session",1UL),("generation",1UL),("requestId","neutral-fragment-quad-shuffle"),("vs",vs),("fs",fs));using var envelope=JsonDocument.Parse(DirectShaderCompiler.Compile(request));using var content=JsonDocument.Parse((byte[])Call("Content",("document",envelope)));return content.RootElement.GetProperty("stages").EnumerateArray().Single(s=>s.GetProperty("stage").GetString()=="fs").GetProperty("spirv").GetBytesFromBase64();}
+ static HashSet<uint> Opcodes(byte[] data){var words=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,uint>(data);var ops=new HashSet<uint>();for(int i=5;i<words.Length;){uint n=words[i]>>16;if(n==0||i+n>words.Length)throw new Exception("invalid SPIR-V");ops.Add(words[i]&65535);i+=(int)n;}return ops;}
+ public static int Main(string[] args){var failures=new List<string>();foreach(int index in new[]{1,2}){var code=Compile(index,0x1c03);var ops=Opcodes(code);if(ops.Any(x=>x>=333&&x<=366))failures.Add("quad_xor_"+index+"_still_requires_fragment_subgroup");if(!ops.Contains(210)&&!ops.Contains(211))failures.Add("quad_xor_"+index+"_missing_fine_derivative_lowering");if(args.Length==2&&args[0]=="--output"){System.IO.Directory.CreateDirectory(args[1]);System.IO.File.WriteAllBytes(System.IO.Path.Combine(args[1],"quad-"+index+".spv"),code);}}
+ var general=Opcodes(Compile(4,0x1f));if(!general.Any(x=>x>=333&&x<=366))failures.Add("real_cross_quad_shuffle_was_silently_removed");var divergent=Opcodes(Compile(1,0x1c03,true));if(!divergent.Any(x=>x>=333&&x<=366))failures.Add("varying_predicate_quad_exchange_was_unsafely_lowered");Console.WriteLine(JsonSerializer.Serialize(new{cases=6,failures}));return failures.Count==0?0:1;}
+}

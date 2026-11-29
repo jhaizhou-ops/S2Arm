@@ -17,7 +17,7 @@
 #   ios（缺省）：iPhone / iPad 同一个 IPA，平台段 = ipa.sh；
 #   mac：只出 Mac 能跑的私有产物根（刷新按 S2A_PACK_PLAT=macos，直连库出 Mac 侧；不起宽屏自动出表），跳过 ④ 出包（iOS 编译 / 签名 / 资源包）与 ⑤ 交付；
 #     最后一行打出产物根，Mac 局 S2A_IN=<它>（原 --mac 并进来，不另留入口）；
-#   android / ohos：开发中，出不了能玩的包——开跑前就报红、退出 3，不白跑公共阶段（安卓现有入口 android 只出诊断 APK、运行时还跑不了完整游戏；
+#   android：开发中，出不了能玩的包——开跑前就报红、退出 3，不白跑公共阶段（安卓现有入口 android 只出诊断 APK、运行时还跑不了完整游戏；
 #     鸿蒙只有原生层目标文件 runtime/ohos，没有 HAP 打包）。不认得的目标 → 报红、退出 2
 # --device <UDID|设备名>（ios 目标，10-27 R13）：着色器的管线归档与函数体动态库按「目标 GPU 架构 × 系统大版本」出，对不上的设备整份不命中。
 #   出包缺省按三种模式（pack/jobs/archs.py）：1. 显式 S2A_PSO_ARCHS > 2. S2A_PSO_ARCHS_ALL=1 全机型 > 3. 我方真机集合（pack/our_devices.tsv）。

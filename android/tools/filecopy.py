@@ -8,17 +8,25 @@
     from filecopy import copy_file
     copy_file(src, dst)   # True = 共享了数据块；False = 普通复制。两种情况下内容/权限/时间戳一致。
 """
-import fcntl
 import os
 import shutil
 
 # Linux 的 ioctl 号；macOS 没有 FICLONE（APFS 用 clonefile(2)），下面的 ioctl 会失败并走普通复制。
-_FICLONE = getattr(fcntl, 'FICLONE', 0x40049409)
+# Windows doesn't support FICLONE either, falls back to shutil.copy2
+
+_FICLONE = None
+if os.name != 'nt':
+    import fcntl
+    _FICLONE = getattr(fcntl, 'FICLONE', 0x40049409)
 
 
 def copy_file(src, dst):
     """复制 src 到 dst；成功共享数据块返回 True，普通复制返回 False。"""
     os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
+    if _FICLONE is None:
+        # Windows: no FICLONE support, use normal copy
+        shutil.copy2(src, dst)
+        return False
     try:
         with open(src, 'rb') as a, open(dst, 'wb') as b:
             fcntl.ioctl(b.fileno(), _FICLONE, a.fileno())

@@ -176,11 +176,12 @@ def apk_signer_sha256(apk):
 def apk_identity(apk):
     """Read the final manifest using the SDK tool, never infer it from title metadata."""
     sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
-    tool = os.path.join(sdk, 'build-tools', '36.0.0', 'aapt2') if sdk else shutil.which('aapt2')
+    executable = 'aapt2.exe' if os.name == 'nt' else 'aapt2'
+    tool = os.path.join(sdk, 'build-tools', '36.0.0', executable) if sdk else shutil.which(executable)
     if not tool or not os.path.isfile(tool):
         raise ValueError('APK identity requires SDK build-tools 36.0.0 aapt2 (ANDROID_HOME / ANDROID_SDK_ROOT or PATH)')
     result = subprocess.run([tool, 'dump', 'badging', os.fspath(apk)],
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, encoding='utf-8', timeout=60)
     if result.returncode:
         raise ValueError('Cannot read APK manifest: ' + result.stderr.strip())
     matches = re.findall(r"^package: name='([^']+)' versionCode='([0-9]+)'", result.stdout, re.MULTILINE)

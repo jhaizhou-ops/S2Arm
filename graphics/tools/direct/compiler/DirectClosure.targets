@@ -40,8 +40,10 @@
     <!-- 有效构建选项一起进摘要：只改 DefineConstants 也要让身份失效（v2 规则）。 -->
     <PropertyGroup>
       <DirectClosureOptions>Configuration=$(Configuration)|TargetFramework=$(TargetFramework)|DefineConstants=$(DefineConstants)|LangVersion=$(LangVersion)|Nullable=$(Nullable)|Optimize=$(Optimize)|Deterministic=$(Deterministic)</DirectClosureOptions>
+      <DirectPython Condition="'$(S2A_PYTHON)' != ''">$(S2A_PYTHON)</DirectPython>
+      <DirectPython Condition="'$(DirectPython)' == ''">python3</DirectPython>
     </PropertyGroup>
-    <Exec Command="python3 &quot;$(MSBuildThisFileDirectory)closure.py&quot; --root &quot;$(MSBuildThisFileDirectory)../../../..&quot; --list &quot;$(DirectClosureList)&quot; --cs &quot;$(DirectClosureCs)&quot; --options &quot;$(DirectClosureOptions)&quot;" />
+    <Exec Command="&quot;$(DirectPython)&quot; &quot;$(MSBuildThisFileDirectory)closure.py&quot; --root &quot;$(MSBuildThisFileDirectory)../../../..&quot; --list &quot;$(DirectClosureList)&quot; --cs &quot;$(DirectClosureCs)&quot; --options &quot;$(DirectClosureOptions)&quot;" />
   </Target>
 
   <Target Name="AddDirectClosure" BeforeTargets="CoreCompile" AfterTargets="GenDirectClosure">

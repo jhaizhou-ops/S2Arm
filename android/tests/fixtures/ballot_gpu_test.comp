@@ -1,0 +1,30 @@
+#version 450
+// Ballot semantics test for the arithmetic-reduction rewrite (spv_ballot_reduce.py). Uniform and divergent control flow,
+// dynamic word index (the translator's own pattern, lane >> 5) and constant extracts.
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer Out { uint o[]; };
+layout(std430, set = 0, binding = 1) readonly buffer In { uint v[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint x = v[i];
+    uvec4 b0 = subgroupBallot((x & 1u) != 0u);
+    uint r0 = b0[gl_SubgroupInvocationID >> 5];
+    uint r1 = 0xFFFFFFFFu;
+    if ((x & 2u) != 0u) {
+        uvec4 b1 = subgroupBallot((x & 4u) != 0u);
+        r1 = b1[gl_SubgroupInvocationID >> 5];
+    }
+    uvec4 b2 = subgroupBallot(true);
+    uint r3 = 0u;
+    if ((x & 8u) != 0u) {
+        r3 = subgroupBallot((x & 16u) != 0u).y;
+    }
+    o[i * 6u + 0u] = r0;
+    o[i * 6u + 1u] = r1;
+    o[i * 6u + 2u] = b2.x;
+    o[i * 6u + 3u] = b2.y;
+    o[i * 6u + 4u] = r3;
+    o[i * 6u + 5u] = b0.x ^ b0.y;
+}

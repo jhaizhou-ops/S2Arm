@@ -129,6 +129,15 @@ static const char *nvk_input_topology(uint32_t prim) {
 // 因此 UI→Uint、I→Sint，其余（含 SN、unorm、float、packed）都是 Float（与 Ryujinx
 // SpecializationStateUpdater 对 Snorm/Unorm 的换算一致）。NONE(0)=未绑定的初始状态，同样 Float。
 static const char *nvk_attribute_type(uint32_t fmt) {
+    // UI2F / I2F（8/16/32 位与 RGB10A2）按 Maxwell 语义报 Uscaled / Sscaled：宿主支持 scaled 顶点
+    // 格式时翻译器仍声明 Float、不补换算（产物与报 Float 相同）；不支持时（高通 Adreno 全部不支持）
+    // 声明整数输入并自补 int→float，后端配套把 USCALED/SSCALED 换成同宽 UINT/SINT。
+    // 之前一律报 Float + 后端绑 USCALED：设备不支持该顶点格式，取数是未定义值（场景/角色花色、黑影）。
+    switch (nvn_vattr_scaled_kind(fmt)) {
+        case 1: return "Uscaled";
+        case 2: return "Sscaled";
+        default: break;
+    }
     switch (fmt) {
         // 32 位整数：R32UI/RG32UI（0xB/0x17）与 R32I/RG32I（0xC/0x18）此前漏掉，
         // 导致一槽未映射时整组 attributeTypes 被请求生成器省略。

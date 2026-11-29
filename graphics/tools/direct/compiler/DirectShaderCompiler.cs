@@ -107,8 +107,9 @@ namespace S2A.DirectCompiler
                     }
                     for (int i = contexts.Count - 2; i >= 0; i--)
                     {
-                        if (contexts[i].stage.Stage == "gs") contexts[i].context.S2ASetNextStageActual(contexts[i + 1].context);
-                        else contexts[i].context.SetNextStage(contexts[i + 1].context);
+                        // A runtime program already supplies the actual adjacent stages.
+                        // Do not expand its VS outputs as if the fragment stage were unknown.
+                        contexts[i].context.S2ASetNextStageActual(contexts[i + 1].context);
                     }
                     foreach (var item in contexts) translated.Add((item.stage, item.context.Translate(), item.accessor));
                 }

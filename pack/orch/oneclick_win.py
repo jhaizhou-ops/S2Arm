@@ -185,6 +185,46 @@ def prebuilt(rel, ident=None):
     return p if p.is_file() else None
 
 
+def python_dependencies(interpreter=None):
+    """Probe the actual build Python, including native imports and minimal API use."""
+    requirements = {}
+    for line in (R / 'tools/rewriter-requirements.txt').read_text(encoding='utf-8').splitlines():
+        if line.strip() and not line.lstrip().startswith('#'):
+            name, version = line.strip().split('==', 1)
+            requirements[name] = version
+    code = r'''
+import importlib.metadata, json, sys
+want = json.loads(sys.argv[1]); errors = []
+for name, version in want.items():
+    try:
+        actual = importlib.metadata.version(name)
+        if actual != version: errors.append(name + ': version mismatch (' + actual + ')')
+    except importlib.metadata.PackageNotFoundError:
+        errors.append(name + ': missing')
+if not errors:
+    try:
+        import capstone, lz4.block
+        data = b'local-build-dependency-probe' * 8
+        assert lz4.block.decompress(lz4.block.compress(data)) == data
+        decoder = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+        assert len(list(decoder.disasm(bytes.fromhex('1f2003d5'), 0))) == 1
+    except Exception as error:
+        errors.append(type(error).__name__ + ': ' + str(error))
+print(json.dumps({'ok': not errors, 'errors': errors}))
+'''
+    expected = ', '.join(name + '==' + version for name, version in requirements.items())
+    try:
+        result = subprocess.run([str(interpreter or os.environ.get('S2A_PYTHON') or sys.executable),
+                                 '-I', '-c', code, json.dumps(requirements)],
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+        if result.returncode:
+            return False, expected + ': dependency probe failed'
+        doc = json.loads(result.stdout)
+        return bool(doc['ok']), expected + ('；导入/压缩解压/ARM64 解码通过' if doc['ok'] else '；' + '; '.join(doc['errors']))
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+        return False, expected + ': ' + type(error).__name__
+
+
 def env_items(target, shell):
     """环境自检：(项, 好?, 说明, 状态, 官方下载页)。只读不改、不下载；缺件写清去哪拿。
     状态：ok / missing / mismatch（有、但版本或身份不符，给了 found 为真的）；官方下载页（第 5 项）只给玩家要自己装、不能随包带的件（许可不许再分发），现无（Metal 由 winenv 核，下载页在 winenv.OFFICIAL）"""
@@ -192,6 +232,8 @@ def env_items(target, shell):
     def add(name, ok, why, found=False, url=None): out.append((name, bool(ok), why, 'ok' if ok else 'mismatch' if found else 'missing', url))
     pre = os.environ.get('S2A_PREBUILT_TOOLS')   # 启动器随发版预编（launchers/windows/bundle_prepare_win.py）：编译器 / 构建工具 / .NET SDK 各项改核对应预编件在不在
     add('python', sys.version_info >= (3, 12), f'{sys.version.split()[0]}（要 ≥ 3.12）', found=True)
+    packages_ok, packages_why = python_dependencies()
+    add('python-packages', packages_ok, packages_why)
     if pre:
         sys.path.insert(0, str(R / 'translator')); import dsh_batch
         try: gd = prebuilt('gamedec/' + ('gamedec.exe' if WIN else 'gamedec'), gamedec_id())
@@ -460,14 +502,14 @@ def glslc_gate(run, x):
     os.environ['S2A_GLSLC_RUNTIME_ONLY'] = '1'
 
 
-def stages(run, game, x, src_dir, own=False):
+def stages(run, game, x, src_dir, own=False, target='ios'):
     roots = run.out / 'roots'
     # S2A_SEED_AOC=1：同 Mac 一键出包（pack/oneclick/oneclick.sh 私有产物根）——解包目录里的追加内容播进产物根。Switch 2 导出（ns2_dump）的 DLC 只在解包目录里、
     #   没有原件 NSP 给 aoc 阶段解，不播就整份丢（11-05 Windows 出包机金刚：导出 DLC 1 个 7270 文件 958 MB，产物根 / 资源包里都没有，直连库并集 15150 对 Mac 包 21036）
     # 轻阶段里的追加内容解包（pack/orch/stages.py _nxu）用本单选定的同一份 nx_unpack：原先它自己去 <S2A_RUN_ROOT>/s2arm/bin 找、找不到又只肯 --no-restore 现编，
     #   而本单解包步编在 run.out/bin（11-09 Windows 出包机 GRID 两单：nx_unpack 源码改了、身份变了，解包步现编成功、轻阶段退 75「离线还原资产未就绪」）。
     #   选一次（预编件 → 已编的 → 现编），显式交下去，两处不再各认各的目录
-    env = dict(os.environ, PYTHONUTF8='1', S2A_GAME_SRC=str(src_dir), S2A_SEED_AOC='1', S2A_NX_UNPACK=str(nx_unpack(run)))
+    env = dict(os.environ, PYTHONUTF8='1', S2A_GAME_SRC=str(src_dir), S2A_SEED_AOC='1', S2A_TARGET='android' if target == 'android' else 'apple', S2A_PACK_PLAT=target, S2A_NX_UNPACK=str(nx_unpack(run)))
     run.step('播种', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--from-extract', str(x), *(['--move-romfs'] if own else []), '--stages', ''], 'seed.log', env=env))
     # RomFS 索引阶段按合同 --no-restore 编（不在阶段里悄悄下载）：新检出的代码树（Windows 出包机道按提交新建，11-05 海贼无双4 联调退 75）先在这里还原一次；
     #   包都在本机 NuGet 全局缓存里时不联网，缺包才会去源取
@@ -553,14 +595,18 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
     """直连库。缓存：S2A_DIRECT_CACHE（整条路径）> S2A_DIRECT_CACHE_ROOT/<程序号>（常驻，按款共用，11-06 出包速度线：Windows 出包机原先每单私有、成功即删，同款再出从零翻译 + 编 Metal）
     > <工作目录>/dcache（本单私有）。常驻时同款两单按文件锁串行（日志 logs/、跑局知识快照同目录），出完把本次 logs/ 拷回 <工作目录>/dcache/logs
     （tools/tianyan_lane.py 拉 direct_fail.log / 判红日志的路径不变），再按预算淘汰"""
-    if WIN and not metal_exe().is_file():   # 物理上做得下去：不带着色器库照出包（product 收 dlib=None），游戏里首次遇到的画面现编、前几分钟会卡
+    if WIN and target != 'android' and not metal_exe().is_file():   # Apple targets only; Android builds Vulkan, not Metal.
         run.say(f'【黄】没找到 Metal 开发工具（{metal_exe().parent}）：这次不带着色器库，游戏能玩，首次遇到的画面现编、前几分钟会卡；'
                 f'在「准备这台电脑」装好 Metal 开发工具后重新出包就不卡')
         run.ev('direct_skipped', reason='metal_missing')
         return None
     out = run.out / name   # 多程序合集序号 n：direct_p<n>（sub_programs）
     dsx = (prebuilt('dsx/dsx.dll') or R / 'build/dsx/win/dsx.dll') if WIN else None   # 直连翻译库：启动器随发版预编的在就用（同 Mac pack/stage_direct.sh 内置 dsx/libdsx.dylib）
-    if WIN and not prebuilt('dsx/dsx.dll'): run.step('编 dsx', lambda: run.sh([PY, '-X', 'utf8', str(R / 'graphics/dsx/dsx_win.py'), str(dsx)], 'dsx_build.log'))
+    if WIN and not prebuilt('dsx/dsx.dll'):
+        dsx_env = os.environ.copy()
+        if not dsx_env.get('S2A_CC'): dsx_env['S2A_CC'] = dsx_env.get('CC') or 'clang'
+        if not dsx_env.get('S2A_CXX'): dsx_env['S2A_CXX'] = dsx_env.get('CXX') or 'clang++'
+        run.step('编 dsx', lambda: run.sh([PY, '-X', 'utf8', str(R / 'graphics/dsx/dsx_win.py'), str(dsx)], 'dsx_build.log', env=dsx_env))
     dp = cur / 'direct_profile.json'   # 配置推导阶段写的档（零配置生成的在产物根 direct-profile/<键>/，手写档在仓库 graphics/nvn/games）
     prof = json.loads(dp.read_text(encoding='utf-8')) if dp.is_file() else {}
     games = cur / prof['DM_GAMES_DIR'] if prof.get('DM_GAMES_DIR') else R / 'graphics/nvn/games'
@@ -578,6 +624,21 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
     if src: env['S2A_PSO_SOURCES'] = src
     bash = bash_exe()
     if not bash: raise Fail('没有 Git Bash（直连库脚本要它）', 75)
+    env.pop('S2A_DIRECT_EXTRACT_DIR', None)
+    if target == 'android' and not (cur / 'extract/ok').is_file():
+        selected = prof.get('title_id') or tid
+        if not isinstance(selected, str) or not re.fullmatch(r'[0-9A-Fa-f]{16}', selected):
+            raise Fail('Android 着色器抽取缺少已选择的配置身份；停止直连库构建')
+        env['DM_GAME'] = selected
+        # Native Windows all-light intentionally has no shader extraction stage.
+        # Use the shared producer, but never write into an immutable published root.
+        extracted = Path(tempfile.mkdtemp(prefix='shader-extract-', dir=run.out))
+        run.step('抽取着色器（Android）', lambda: run.sh(
+            [bash, mixed(R / 'graphics/tools/direct/extract.sh'), mixed(cur), mixed(extracted)],
+            'android_extract.log', env=env))
+        if not (extracted / 'ok').is_file() or any(not (extracted / d).is_dir() for d in ('pkg', 'split', 's2x')):
+            raise Fail('着色器抽取未生成完整成功产物；停止直连库构建')
+        env['S2A_DIRECT_EXTRACT_DIR'] = mixed(extracted)
     rmtree_loud(out)
     label = '抽取 + 直连库' if name == 'direct' else f'抽取 + 直连库（{name}）'; dname = 'dcache' if name == 'direct' else f'dcache_{name}'   # 多程序合集各序号的私有缓存 / 日志分开
     croot = os.environ.get('S2A_DIRECT_CACHE_ROOT') if not os.environ.get('S2A_DIRECT_CACHE') and tid else None
@@ -768,13 +829,27 @@ def main(argv=None):
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, 'reconfigure'): s.reconfigure(encoding='utf-8')
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('source', nargs='*'); ap.add_argument('--out'); ap.add_argument('--target', choices=('ios', 'mac'), default='ios')
+    ap.add_argument('source', nargs='*'); ap.add_argument('--out');    ap.add_argument('--target', choices=('ios', 'mac', 'android'), default='ios')
+    ap.add_argument('--category', choices=('standard', 'D2'), default='standard')
     ap.add_argument('--title-id'); ap.add_argument('--bundle-id'); ap.add_argument('--shell'); ap.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     ap.add_argument('--check', action='store_true'); ap.add_argument('--from-extract'); ap.add_argument('--events')
     ap.add_argument('--rt-shaders', metavar='DIR')   # 内部验证包：真机转储的着色器并进解包目录（put_rt）；不给 = 不带（缺省行为不变）
+    ap.add_argument('--keys', type=Path, help='本机 prod.keys 路径；不会读取或输出密钥内容')
+    ap.add_argument('--allow-dirty-sources', action='store_true', help='允许 Android 出包使用 tracked-only dirty source snapshot')
+    ap.add_argument('--install-serial', help='Android ADB serial；仅在 --target android 时安装并启动单游戏包')
     ap.add_argument('--install', metavar='UDID'); ap.add_argument('--name'); ap.add_argument('--suffix'); ap.add_argument('--plumesign'); ap.add_argument('--devpush')
     a = ap.parse_args(argv)
+    if a.category != 'standard' and a.target != 'android':
+        ap.error('--category D2 当前仅用于 Android 独立游戏包')
     if a.install and a.target != 'ios': ap.error('--install 只用于 --target ios')
+    if a.install_serial and a.target != 'android': ap.error('--install-serial 只用于 --target android')
+    if a.keys:
+        try:
+            keys_path = a.keys.expanduser().resolve(strict=True)
+        except OSError as error:
+            ap.error(f'prod.keys 路径无效：{error}')
+        if not keys_path.is_file(): ap.error('--keys 必须指向 prod.keys 文件')
+        os.environ['S2A_KEYS'] = str(keys_path)
     items = env_items(a.target, a.shell)
     bad = [i for i in items if not i[1]]
     if a.check:
@@ -806,7 +881,7 @@ def main(argv=None):
             run.say(f'现编转储 {put_rt(x, a.rt_shaders)} 支并进解包目录 rt_shaders/（内部验证包；转储是游戏内容、不分发）')
         if WIN: host_decoder_gate(run, x); glslc_gate(run, x)
         game = 't' + tid.lower()
-        cur = stages(run, game, x, src_dir, own=not a.from_extract)   # 本单自己解的包（下次解包整目录重建）：播种整目录搬 RomFS；--from-extract 是别人的目录，照旧克隆
+        cur = stages(run, game, x, src_dir, own=not a.from_extract, target=a.target)   # 本单自己解的包（下次解包整目录重建）：播种整目录搬 RomFS；--from-extract 是别人的目录，照旧克隆
         early = Early(run, a, cur, game).start() if a.install and a.target == 'ios' else None
         dlib = direct(run, cur, a.target, a.jobs, tid)
         w = run.step('组工作根', lambda: product(run, cur, dlib))
@@ -823,6 +898,20 @@ def main(argv=None):
                     if ee: run.say(f'【黄】出包期间早装没成（{ee}），正式安装整包推'); run.ev('early', ok=False, msg=f'{type(ee).__name__}: {ee}' if isinstance(ee, Exception) else str(ee))
                     else: run.say(f'出包期间已先装 App、先推 {er["files"]} 个文件（{er.get("seconds", "?")} 秒，与直连库编译并行）'); run.ev('early', ok=True, **er)
                 install(run, a, p, pk)
+        elif a.target == 'android':
+            # Android target: use package.py for per-game APK + resource pack
+            run.say(f'🟢 {tid} Android 出包：调用 package.py 生成 APK + 资源包')
+            # Product contains the refreshed inputs plus the Android direct library.
+            from pack.targets.android.package import package as android_package
+            result = android_package(str(w), str(run.out), allow_dirty_sources=a.allow_dirty_sources,
+                                     **({'category': a.category} if a.category != 'standard' else {}))
+            run.say(f'🟢 Android 单游戏出包完成：{result}')
+            run.ev('result', ok=True, **result, elapsed=int(time.time() - t0))
+            if a.install_serial:
+                deploy = R / 'android/tools/deploy_game.py'
+                argv = [sys.executable, str(deploy), '--resources', result['resources'],
+                        '--apk', result['apk'], '--serial', a.install_serial, '--mode', 'direct']
+                run.step('安装并启动 Android 游戏包', lambda: run.sh(argv, 'android-deploy.log'))
         else:
             run.say(f'🟢 {tid} Mac 目标产物根 → {w}（含 Mac 直连库）；合计 {time.time() - t0:.0f} 秒')
             run.ev('result', ok=True, root=str(w), aoc_missing=aoc_missing(cur), elapsed=int(time.time() - t0))

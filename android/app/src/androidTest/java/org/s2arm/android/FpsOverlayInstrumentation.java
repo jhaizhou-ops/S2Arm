@@ -51,6 +51,26 @@ public final class FpsOverlayInstrumentation extends Instrumentation {
         return value[0];
     }
 
+    private View libraryView(String name) {
+        try {
+            java.lang.reflect.Field field = LibraryActivity.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return (View) field.get(activity);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private void toggleMoreOnMain() {
+        try {
+            java.lang.reflect.Method method = LibraryActivity.class.getDeclaredMethod("toggleMore");
+            method.setAccessible(true);
+            method.invoke(activity);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         SharedPreferences prefs = getTargetContext().getSharedPreferences("display", 0);
@@ -111,6 +131,43 @@ public final class FpsOverlayInstrumentation extends Instrumentation {
                 check(overlay.getVisibility() == View.GONE, "disabled overlay hidden");
                 check(!handler.hasCallbacks(tick), "disabled overlay removes refresh");
             });
+            // Regression: outside dismissal unregisters back handling, and predictive back closes
+            // the panel without finishing the library on API 33+.
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                View panel = libraryView("more");
+                View outside = libraryView("dismissOverlay");
+                boolean[] panelState = new boolean[6];
+                runOnMainSync(() -> {
+                    panelState[0] = panel.getVisibility() == View.GONE;
+                    panelState[1] = outside.getVisibility() == View.GONE;
+                    toggleMoreOnMain();
+                    panelState[2] = panel.getVisibility() == View.VISIBLE;
+                    panelState[3] = outside.getVisibility() == View.VISIBLE;
+                    outside.performClick();
+                    panelState[4] = panel.getVisibility() == View.GONE && outside.getVisibility() == View.GONE;
+                    toggleMoreOnMain();
+                    panelState[5] = panel.getVisibility() == View.VISIBLE && outside.getVisibility() == View.VISIBLE;
+                });
+                check(panelState[0], "panel initially hidden");
+                check(panelState[1], "outside overlay initially hidden");
+                check(panelState[2], "panel opens");
+                check(panelState[3], "outside overlay follows panel");
+                check(panelState[4], "outside click closes panel and overlay");
+                check(panelState[5], "panel reopens after outside click");
+                waitForIdleSync();
+                // Inject through Instrumentation rather than directly invoking the callback.
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                waitForIdleSync();
+                boolean[] afterFirstBack = new boolean[3];
+                runOnMainSync(() -> {
+                    afterFirstBack[0] = panel.getVisibility() == View.GONE;
+                    afterFirstBack[1] = outside.getVisibility() == View.GONE;
+                    afterFirstBack[2] = activity.isFinishing();
+                });
+                check(afterFirstBack[0], "predictive-back hides panel");
+                check(afterFirstBack[1], "predictive-back hides overlay");
+                check(!afterFirstBack[2], "predictive-back does not finish activity");
+            }
             result.putBoolean("passed", true);
             result.putString("stream", "FPS HUD: " + checks + " checks passed; diagnostic UI only; NVN game untested\n");
         } catch (Throwable error) {

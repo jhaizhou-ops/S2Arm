@@ -1,3 +1,4 @@
+#include <time.h>
 #include "rp_res.h"
 #include "rp_exec.h"
 #include "nvn_unimpl.h"
@@ -23,11 +24,13 @@ struct rp_tex {
     uint8_t zero_pending;      // 初始内容该是全零、还没填：等第一个通道用清零载入做掉（rp_view_for_attach / rp_tex_take_zero）
     uint8_t in_alias;
     uint8_t check_dirty;       // 上次核对内容时判过脏、但没能传（没有段 / 上传失败）：下一次必须重查
-    uint8_t _rsv[3];
+    uint8_t pkg_gw;            // 随包贴图：上传之后 GPU 又写过它（拷贝进来的级），存储没变就不重传
+    uint8_t _rsv[2];
     uint64_t uid;              // 创建序号（只增、不回收）：按存储取视图的表（g_vf）用它认存储——存储释放后新分配可能落在同一地址，不能拿指针当身份
     uint64_t seen;             // 共用表里的：最近一次被查到 / 新建时的提交号 + 1（alias_take_over 用）
     uint64_t wrote;            // 最近一次被 GPU 写时的提交号 + 1（0 = 没写过）
     uint64_t stamp;            // 最近一次上传取的脏页代号
+    uint64_t pkg_hash;         // 随包贴图：最近一次从存储上传时存储内容的摘要（nvk_pkg_follow）
     uint64_t up_sub;           // 最近一次上传所在的提交序号
     uint64_t check_epoch;      // 上次核对内容时的全局写代号（nvn_dirty_now）：等于当前值 = 那之后没有任何被跟踪的页被写过
     uint64_t check_seg;        // 上次核对所在的段号：换段（新一次提交）必重核一次
@@ -156,11 +159,63 @@ int rp_tex_cpu_written(uint64_t serial) {
 }
 // iOS 按页记 GPU 写的时刻（gpw_*，nvn_mtl.m:3560 一带）；这里先按整张贴图判，页级账随读回路径一起接
 int nvn_be_tex_gpu_owned_since(uint64_t serial, uint64_t stamp) { (void)stamp; return nvn_be_tex_gpu_owned(serial); }
+// 开关 nvk_gpu_share（缺省 1；0 = 旧行为）：CPU 不可访问的池（NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS）里，存储的内容只能由 GPU 写。
+// GPU 写过的存储（缓冲→贴图 / 贴图→贴图拷贝、渲染、图像写）登记进共用表；之后在同一段存储、同一描述上新建的贴图对象（流式加载换槽时游戏会
+// 在原处重新 Initialize）共用这份已写好的存储，而不是按「随包贴图」从游戏内存重传——GPU 写的字节从不回写到游戏内存，那里只有 0 或更早的旧资源。
+// 11-26 SM-A9080 读回：场景材质 BC 贴图（池 0x21、包 1、态 e）解出来整张为 0；角色全黑、道具贴着别的物体的图、每局不同。
+static int gpu_share_on(void) { static int v = -1; static unsigned k; if (v < 0 || !(++k & 255)) v = nvn_plat_flag("nvk_gpu_share", 1) != 0; return v; }
+static uint64_t g_gpu_share_reg, g_gpu_share_hit;
+// 调试（nvk_drawlog）：GPU 写过的贴图的存储区间。缓冲写（缓冲拷贝 / 清除 / 常量更新）落进这些区间时 rp_buf.c 记一行：
+// 这些写只进游戏内存，GPU 写过的贴图不再从存储重传，写进来的级就丢了（11-26：材质贴图只有 16x16 以下的级有数据）。
+#define DBG_GW_N 4096
+static struct dbg_gw { uint64_t a, b, serial; uint32_t fmt; int w, h, lv; } g_dbg_gw[DBG_GW_N]; static int g_dbg_gw_n;
+static void dbg_gw_note(const tex_t *t) {   // 持 g_rmu
+    if (!t->mem || !t->L.size) return;
+    for (int i = 0; i < g_dbg_gw_n; i++) if (g_dbg_gw[i].serial == t->serial) return;
+    if (g_dbg_gw_n >= DBG_GW_N) return;
+    struct dbg_gw *e = &g_dbg_gw[g_dbg_gw_n++];
+    e->a = (uint64_t)(uintptr_t)t->mem; e->b = e->a + (uint64_t)t->L.size; e->serial = t->serial; e->fmt = (uint32_t)t->d.format; e->w = t->d.width; e->h = t->d.height; e->lv = t->d.levels;
+}
+int rp_dbg_gw_find(uint64_t a, uint64_t n, uint64_t *serial, uint64_t *off, uint64_t *size, uint32_t *fmt, int *w, int *h, int *lv) {
+    int hit = 0;
+    pthread_mutex_lock(&g_rmu);
+    for (int i = 0; i < g_dbg_gw_n; i++) { const struct dbg_gw *e = &g_dbg_gw[i];
+        if (e->a < a + n && a < e->b) { *serial = e->serial; *off = a > e->a ? a - e->a : 0; *size = e->b - e->a; *fmt = e->fmt; *w = e->w; *h = e->h; *lv = e->lv; hit = 1; break; } }
+    pthread_mutex_unlock(&g_rmu);
+    return hit;
+}
+// 开关 nvk_pkg_follow（缺省 1；0 = 旧行为）：随包贴图（has_layout，游戏把文件里的块线性数据放进池再建图）被 GPU 写过（copy_b2t 传了尾部几级）
+// 之后仍按游戏内存跟踪：存储的页被写、内容和上次上传时不同，就从存储整张重传（同 nx2android gfx_vk_tex.c 的随包路径：
+// pkg_upload + 脏页 + FNV 摘要；摘要没变而 GPU 写过的，保留 GPU 的内容）。
+// 11-27 SM-A9080：场景材质 256x256 BC 贴图只有 copy_b2t 传进来的 16x16 以下几级，大的几级是游戏之后写进存储的；
+// 旧行为在第一次 copy_b2t 后把贴图记成 GPU 所有、再不看存储，大的几级永远是 0（道具 / 车 / 墙颜色错）。
+static int pkg_follow_on(void) {
+    static int v = -1; static uint64_t at;
+    const uint64_t now = (uint64_t)time(NULL);
+    if (v < 0 || now - at >= 2) { v = nvn_plat_flag("nvk_pkg_follow", 1) != 0; at = now; }
+    return v;
+}
+static uint64_t pkg_hash_of(const uint8_t *m, uint64_t n) {   // FNV-1a，按 8 字节一取（同 nx2android pkg_hash）
+    uint64_t h = 1469598103934665603ull, i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, m + i, 8); h = (h ^ w) * 1099511628211ull; }
+    for (; i < n; i++) h = (h ^ m[i]) * 1099511628211ull;
+    return h;
+}
 void rp_tex_mark_gpu_written(const tex_t *t) {
     if (!t || !t->serial) return;
     pthread_mutex_lock(&g_rmu);
     struct rp_tex *x = nvn_hm_get(&g_by_serial, &t->serial);
+    if (x && x->cpu && t->has_layout && t->mem && pkg_follow_on()) {   // 随包贴图：仍跟着游戏内存（见 pkg_follow_on 上的说明）
+        x->pkg_gw = 1; x->wrote = rp_sub_serial() + 1;
+        pthread_mutex_unlock(&g_rmu);
+        return;
+    }
     if (x) { x->gpu_written = 1; x->cpu = 0; x->wrote = rp_sub_serial() + 1; }
+    { static int dbg = -1; if (dbg < 0) dbg = nvn_plat_flag("nvk_drawlog", 0) != 0; if (x && dbg) dbg_gw_note(t); }
+    if (x && !x->in_alias && t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && gpu_share_on()) {
+        alias_key k; alias_key_of(&k, t);
+        if (!nvn_hm_get(&g_alias, &k)) { nvn_hm_put(&g_alias, &k, x); x->in_alias = 1; x->seen = rp_sub_serial() + 1; g_gpu_share_reg++; }
+    }
     pthread_mutex_unlock(&g_rmu);
 }
 
@@ -217,6 +272,7 @@ static int cpu_content(const tex_t *t) {
 // ---------- 上传：块线性存储 → 逐级逐层线性 → 后端 ----------
 // track：1 = CPU 贴图（先保护、记代号，之后脏了重传）；0 = 一次性的初始内容，不跟踪写
 static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track) {
+    const int tm_upload_ = rp_tm();
     rp_perf_add(RP_PERF_TEX_UP_N, 1); rp_perf_add(RP_PERF_TEX_UP_KB, t->L.size / 1024);
     { const char *why = NULL; int lc = linear_class(t, &why);   // 线性：走下面 nvn_deswizzle 的逐行拷贝（源行距由公共布局解释）
         if (lc < 0) { nvn_unimpl("tex", why, t); return -1; }
@@ -227,7 +283,11 @@ static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track
     int bw = 1, bh = 1; int bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     if (!bpb) { nvn_unimpl("fmt", "upload_unknown_format", t); return -1; }
     uint64_t st = 0;
-    if (track) { nvn_dirty_protect(t->mem, t->L.size); st = nvn_dirty_now(); x->span = nvn_dirty_span(t->mem, t->L.size); }   // 先保护、取代号、再读：取代号之后的写下次查得到
+    if (track) {
+        uint64_t t0_ = tm_upload_ ? res_now() : 0;
+        nvn_dirty_protect(t->mem, t->L.size); st = nvn_dirty_now(); x->span = nvn_dirty_span(t->mem, t->L.size);
+        if (tm_upload_) rp_perf_add(RP_PERF_TEX_TRACK_NS, res_now() - t0_);
+    }   // 先保护、取代号、再读：取代号之后的写下次查得到
     uint32_t levels = t->d.levels ? t->d.levels : 1, layers = t->L.layers ? t->L.layers : 1;
     int is3d = t->d.target == NVN_TEXTURE_TARGET_3D;
     uint8_t *tmp = NULL; size_t cap = 0; int rc = 0;
@@ -239,13 +299,18 @@ static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track
         size_t pitch = (size_t)((w + (uint32_t)bw - 1) / (uint32_t)bw) * (size_t)bpb, rows = (h + (uint32_t)bh - 1) / (uint32_t)bh, img = pitch * rows * dp;
         if (img > cap) { uint8_t *n = realloc(tmp, img); if (!n) { rc = -1; break; } tmp = n; cap = img; }
         for (uint32_t y = 0; y < layers; y++) {
-            if (nvn_deswizzle(&t->d, l, y, t->mem, tmp, pitch)) { nvn_unimpl("tex", "deswizzle_failed", t); rc = -1; break; }
+            uint64_t deswizzle0_ = tm_upload_ ? res_now() : 0;
+            int deswizzle_rc_ = nvn_deswizzle(&t->d, l, y, t->mem, tmp, pitch);
+            if (tm_upload_) rp_perf_add(RP_PERF_TEX_DESWIZZLE_NS, res_now() - deswizzle0_);
+            if (deswizzle_rc_) { nvn_unimpl("tex", "deswizzle_failed", t); rc = -1; break; }
             NVNcopyRegion r = {0, 0, 0, (int)w, (int)h, (int)dp};
+            uint64_t upload0_ = tm_upload_ ? res_now() : 0;
             nvn_gpu_tex_upload(c, x->g, l, y, &r, tmp, pitch, img);
+            if (tm_upload_) rp_perf_add(RP_PERF_TEX_UPLOAD_NS, res_now() - upload0_);
         }
     }
     free(tmp);
-    if (!rc && track) { x->stamp = st; x->uploaded = 1; g_uploads++; }
+    if (!rc && track) { x->stamp = st; x->uploaded = 1; g_uploads++; if (t->has_layout) { x->pkg_hash = pkg_hash_of(t->mem, t->L.size); x->pkg_gw = 0; } }
     return rc;
 }
 
@@ -343,6 +408,7 @@ static int alias_overwritten(const alias_key *a, const struct rp_tex *self, uint
 }
 static void alias_take_over(const alias_key *nk, uint64_t nsize) {
     if (!nsize) return;
+    const uint64_t alias0_ = rp_tm() ? res_now() : 0;
     const int64_t lo = nk->off, hi = nk->off + (int64_t)nsize;
     const uint64_t now = rp_sub_serial() + 1;
     for (int again = 1; again;) {
@@ -371,6 +437,7 @@ static void alias_take_over(const alias_key *nk, uint64_t nsize) {
             again = 1; break;
         }
     }
+    if (alias0_) rp_perf_add(RP_PERF_RES_ALIAS_NS, res_now() - alias0_);
 }
 
 nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c) {
@@ -386,6 +453,14 @@ nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c) {
         rp_perf_add(RP_PERF_RES_NEW, 1); new_size_note(t->d.width, t->d.height);
         int cpu = cpu_content(t);
         alias_key k; alias_key_of(&k, t);
+        if (cpu && t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && gpu_share_on()) {   // 见 rp_tex_mark_gpu_written 上的说明
+            const struct rp_tex *gx = nvn_hm_get(&g_alias, &k);
+            if (gx && gx->gpu_written) {
+                cpu = 0; uint64_t n = ++g_gpu_share_hit;
+                if (n <= 4 || !(n & (n - 1))) { char b[200]; snprintf(b, sizeof b, "GPU 写过的存储被新贴图对象共用 %llu 次（登记 %llu 份）：#%llu 格式 %#x %dx%d 不再从游戏内存重传",
+                    (unsigned long long)n, (unsigned long long)g_gpu_share_reg, (unsigned long long)t->serial, (unsigned)t->d.format, t->d.width, t->d.height); nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b); }
+            }
+        }
         if (!cpu && t->pool) { x = nvn_hm_get(&g_alias, &k); if (x) x->seen = rp_sub_serial() + 1; }   // 同存储同描述的另一个对象已经建过：共用
         if (!x) {
             nvn_gpu_tex_desc d = {0}; d.d = t->d; d.usage = usage_of(t, cpu); d.swz = t->set_swz && t->swz != SWZ_IDENTITY ? t->swz : 0; d.stencil_view = t->stencil;
@@ -419,7 +494,9 @@ nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c) {
         nvn_gpu_cmd xc = rp_xfer_cmd(&x->up_sub);
         if (xc) { x->zero_pending = 0; if (!x->gpu_written) { zero_fill(t, x, xc); rp_perf_add(RP_PERF_RES_ZERON, 1); } }
     }
+    uint64_t cpu0_ = 0;
     if (x->cpu && !x->gpu_written && c && t->mem) {
+        if (tm_) cpu0_ = res_now();
         // 内容核对按「全局写代号」只做一次（同 rp_buf.c 的页核对快路）：代号没动 = 上次核对之后游戏没写过任何被跟踪的页。
         // 段号进键：换段（新一次提交）必重核一次——「一次提交里游戏不能改 GPU 正在读的贴图」只对一次提交成立。
         // 映射代际进键：换底 / 重新登记后旧句柄与保护状态都不作数（同 rp_buf 的 seen_map）。
@@ -429,13 +506,21 @@ nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c) {
             rp_perf_add(RP_PERF_TEX_EPOCH, 1);
         } else {
             x->span = nvn_dirty_span(t->mem, t->L.size);   // 换底 / 重新登记后重取句柄（NULL = 不再被跟踪，照旧每次都查）
-            if (!x->uploaded || x->check_dirty || nvn_dirty_since(t->mem, t->L.size, x->stamp)) {
+            if (x->uploaded && x->pkg_gw && t->has_layout && (x->check_dirty || nvn_dirty_since(t->mem, t->L.size, x->stamp))
+                && pkg_hash_of(t->mem, t->L.size) == x->pkg_hash) {   // 页被写过但字节和上次上传一样、之后 GPU 又写过：保留 GPU 的（同 nx2android）
+                nvn_dirty_protect(t->mem, t->L.size); x->stamp = nvn_dirty_now(); x->span = nvn_dirty_span(t->mem, t->L.size);
+                x->check_epoch = now0; x->check_seg = seg0; x->check_map = map0; x->check_dirty = 0;
+            } else if (!x->uploaded || x->check_dirty || nvn_dirty_since(t->mem, t->L.size, x->stamp)) {
+                { static int said; if (x->pkg_gw && x->uploaded && said < 40) { said++; char b[200];
+                    snprintf(b, sizeof b, "随包贴图 #%llu 格式 %#x %dx%d（%d 级）GPU 写过之后存储变了：从游戏内存整张重传", (unsigned long long)t->serial, (unsigned)t->d.format, t->d.width, t->d.height, t->d.levels);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b); } }
                 nvn_gpu_cmd xc = rp_xfer_cmd(&x->up_sub);   // 上传是传输：录进前置段（本次提交里第二次上传才回主段）
                 if (xc && upload_all(t, x, xc, 1) == 0) { x->check_epoch = now0; x->check_seg = seg0; x->check_map = map0; x->check_dirty = 0; }
                 else x->check_dirty = 1;
             } else { x->check_epoch = now0; x->check_seg = seg0; x->check_map = map0; x->check_dirty = 0; }
         }
     }
+    if (cpu0_) rp_perf_add(RP_PERF_RES_CPU_NS, res_now() - cpu0_);
     nvn_gpu_tex g = x->g;
     if (tm_) rp_perf_add(RP_PERF_RES_INIT, res_now() - r1_);   // 持锁做的全部事（查表 / 新建 / 初始化 / 上传）
     pthread_mutex_unlock(&g_rmu);
@@ -814,6 +899,14 @@ static int samp_linear(const samp_par *p) {
 }
 // 采样器配上这张贴图：贴图的有效格式不能线性过滤（G710 的 RGBA16 UNORM、Adreno 830 的 D32S8 等）而采样器要线性过滤 / 级间插值 / 各向异性时，
 // 照常绑是未定义行为。改用同参数的最近点采样器（级间也取最近、关各向异性），按格式具名记 tex / filter_unsupported_fmt_0x..。整数格式本来就走最近点，不管。
+// 调试读数（nvk_drawlog）：采样器号 → 登记时的参数。1 = 有
+int rp_samp_snap_by_id(int id, samp_par *out) {
+    int ok = 0;
+    pthread_mutex_lock(&g_rmu);
+    if (id >= 0 && id < g_nsreg && g_sreg[id].ok) { if (out) *out = g_sreg[id].p; ok = 1; }
+    pthread_mutex_unlock(&g_rmu);
+    return ok;
+}
 nvn_gpu_samp rp_samp_for_tex(int sid, int tid) {
     nvn_gpu_samp s = rp_samp_by_id(sid);
     if (!s) return s;

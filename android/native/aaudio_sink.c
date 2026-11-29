@@ -19,8 +19,10 @@ struct s2a_aaudio {
     int running;                  // the C# session asked to play
     int output_started;           // a start request has been accepted for this stream
     struct s2a_aaudio *next;
-    _Atomic int disconnected;     // set by the error callback, handled by s2a_aaudio_service
+    _Atomic int disconnected;     // set by the error callback or a refused start, handled by s2a_aaudio_service
     uint32_t reopens;
+    int shared_only;              // an exclusive (MMAP) stream died: reopen as shared from now on
+    uint32_t start_failures;      // log throttle
     int wake_fd;                  // eventfd the managed thread sleeps on
     _Atomic uint64_t notify_at;   // frames_out that wakes it; UINT64_MAX = disarmed
 };
@@ -87,7 +89,9 @@ static int open_stream_impl(void *arg) {
     AAudioStreamBuilder_setSampleRate(b, a->sample_rate);
     AAudioStreamBuilder_setChannelCount(b, a->channels);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_EXCLUSIVE);   // AAudio falls back to shared
+    // AAudio falls back to shared when exclusive is refused at open; an exclusive stream that dies after
+    // open (S918B: the MMAP HAL fails get_mmap_position, the stream is "stolen" on its first start) goes shared.
+    AAudioStreamBuilder_setSharingMode(b, a->shared_only ? AAUDIO_SHARING_MODE_SHARED : AAUDIO_SHARING_MODE_EXCLUSIVE);
     AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_SONIFICATION);
     AAudioStreamBuilder_setDataCallback(b, on_data, a);
@@ -142,12 +146,25 @@ int s2a_aaudio_open(int format, int sample_rate, int channels, int ring_ms, s2a_
     return AAUDIO_OK;
 }
 
+/* A refused start leaves a stream that no later start can revive (a disconnected stream answers
+ * INVALID_STATE, and its error callback may never fire when it dies before running): close it and
+ * reopen on the owner thread, shared if it was exclusive. Without this the callback never runs,
+ * no played frames reach the guest, and its audio-clocked work (the intro movie) waits forever. */
+static void start_refused(s2a_aaudio *a, int r) {
+    if (a->start_failures++ < 8)
+        __android_log_print(ANDROID_LOG_WARN, "S2Arm", "AAudio start refused (%d, state %d, sharing %d): reopening the stream",
+            r, AAudioStream_getState(a->stream), AAudioStream_getSharingMode(a->stream));
+    atomic_store(&a->disconnected, 1);
+    wake(a);
+}
+
 int s2a_aaudio_start(s2a_aaudio *a) {
     a->running = 1;
     if (!a->stream) return AAUDIO_ERROR_DISCONNECTED;
     if (!atomic_load(&app_foreground)) return AAUDIO_OK; /* deferred until foreground */
     int r = AAudioStream_requestStart(a->stream);
     if (r == AAUDIO_OK) a->output_started = 1;
+    else start_refused(a, r);
     return r;
 }
 
@@ -161,18 +178,23 @@ int s2a_aaudio_pause(s2a_aaudio *a) {
 
 void s2a_aaudio_service(s2a_aaudio *a) {
     if (atomic_exchange(&a->disconnected, 0) || !a->stream) {
-        if (a->stream) { AAudioStream_close(a->stream); a->stream = NULL; }
+        if (a->stream) {
+            if (AAudioStream_getSharingMode(a->stream) == AAUDIO_SHARING_MODE_EXCLUSIVE) a->shared_only = 1;
+            AAudioStream_close(a->stream); a->stream = NULL;
+        }
         a->output_started = 0;
         if (!atomic_load(&app_foreground) || open_stream(a) != AAUDIO_OK) {
             atomic_store(&a->disconnected, 1); return;
         }
         a->reopens++;
-        __android_log_print(ANDROID_LOG_INFO, "S2Arm", "AAudio stream reopened after a disconnect (%u)", a->reopens);
+        __android_log_print(ANDROID_LOG_INFO, "S2Arm", "AAudio stream reopened after a disconnect (%u, sharing %d)",
+            a->reopens, AAudioStream_getSharingMode(a->stream));
     }
     const int want = a->running && atomic_load(&app_foreground);
     if (want != a->output_started) {
         int r = want ? AAudioStream_requestStart(a->stream) : AAudioStream_requestPause(a->stream);
-        if (r == AAUDIO_OK) a->output_started = want;
+        if (r == AAUDIO_OK) { a->output_started = want; if (want) a->start_failures = 0; }
+        else if (want) start_refused(a, r);
         else __android_log_print(ANDROID_LOG_ERROR, "S2Arm", "AAudio focus transition failed: %d", r);
     }
 }

@@ -335,7 +335,7 @@ def rewrite_plan(game, current, deps):
     vt = Path(env.get('S2A_WIDEN_DIR', REPO / 'graphics/widen/tables')) / 'verified.tsv'
     verified = next((line for line in read(vt).splitlines() if not line.startswith('#')
                      and len(line.split('\t')) >= 4 and line.split('\t')[0].upper() == pid
-                     and line.split('\t')[1].lower() == bid and line.split('\t')[3].lower() == 'apple'), '')   # F7 #1574：苹果路线只取 apple 行
+                     and line.split('\t')[1].lower() == bid and line.split('\t')[3].lower() == (env.get('S2A_TARGET') or 'apple')), '')   # F7 #1574：苹果路线只取 apple 行
     fps = REPO / f'runtime/fps/{bid[:16]}.tsv'
     fix = REPO / f'runtime/fix/{bid[:16]}.tsv'   # 游戏缺陷修补表（改写器 fix_rows）：仓库源表，改写器直接读，不进产物根
     dirs, selection, on = community_selection(env, pid, bid)
@@ -528,10 +528,15 @@ class Stages:
             output = Path(temporary) / 'build'
             # --no-restore avoids implicit NuGet/network downloads; missing
             # restored inputs are an explicit environment failure.
+            # vcvarsall arm64 exports Platform=ARM64. The referenced C# projects
+            # condition unsafe compilation on Release|AnyCPU; do not leak the
+            # native host target into this managed build.
+            build_env = dict(deps.env)
+            build_env['Platform'] = 'AnyCPU'
             try:
                 run([dotnet, 'build', project, '-c', 'Release', '-o', output,
                      '-nologo', '-v', 'q', '--no-restore', '-m:2', '-nr:false',
-                     '-p:UseSharedCompilation=false'], env=deps.env, log=log, timeout=300)
+                     '-p:UseSharedCompilation=false'], env=build_env, log=log, timeout=300)
             except StageError as error:
                 raise StageError('winenv：RomFS 索引构建/已还原依赖未就绪；未运行旧 DLL', 75) from error
             if not (output / 'romfs_index.dll').is_file():
@@ -738,6 +743,7 @@ class Stages:
 
     @staticmethod
     def _caps_plan(current, deps):
+        target = 'android' if deps.env.get('S2A_PACK_PLAT', deps.env.get('S2A_TARGET')) == 'android' else 'apple'
         rewrite = read(current / '.stage_rewrite')
         if not rewrite:
             raise StageError('能力清单需要已完成的改写阶段')
@@ -749,22 +755,23 @@ class Stages:
                 pid = f'{struct.unpack_from("<Q", npdm, aci + 0x10)[0]:016X}'
         except (OSError, ValueError, struct.error):
             pass  # The bash key also uses '-' when metadata cannot identify a PID.
-        signals, _ = deps.python('tools/caps_policy.py', 'signal-files', '--target', 'apple')
+        signals, _ = deps.python('tools/caps_policy.py', 'signal-files', '--target', target)
         signals = signals.strip()
         if not signals:
             raise StageError('取不到能力实现文件清单')
         deps.env['S2A_DEPS_KEYED'] = os.pathsep.join(['docs/名单_验证账.tsv', *signals.split(':')])
-        signal_hash, _ = deps.python('tools/caps_policy.py', 'signal-hash', '--target', 'apple')
+        signal_hash, _ = deps.python('tools/caps_policy.py', 'signal-hash', '--target', target)
         # Like grep -i '^<PID>\t': keep exact matching row bytes and order.
         rows = ''.join(line + '\n' for line in read(REPO / 'docs/名单_验证账.tsv').splitlines()
                        if line.split('\t', 1)[0].upper() == pid.upper())
         deps.record('pack/gen_caps.sh')
-        return digest(rows + 'rewrite=' + rewrite + '\n' + signal_hash), None
+        return digest('target=' + target + '\n' + rows + 'rewrite=' + rewrite + '\n' + signal_hash), None
 
     @staticmethod
     def _caps(output, deps):
+        target = 'android' if deps.env.get('S2A_PACK_PLAT', deps.env.get('S2A_TARGET')) == 'android' else 'apple'
         lines, _ = deps.python('tools/caps_policy.py', 'decide',
-                               deps.env.get('S2A_CAPS_REPO') or REPO, output, '--both', '--target', 'apple',
+                               deps.env.get('S2A_CAPS_REPO') or REPO, output, '--both', '--target', target,
                                log=output / 'caps.log')
         Stages._light_log(output / 'caps.log')
         rows = [line.split('\t') for line in lines.splitlines()]
@@ -776,7 +783,7 @@ class Stages:
                  '--all-caps 出包：有来源即开、不看强信号')
         for filename, head, row in zip(('s2a_caps.tsv', 's2a_caps.all.tsv'), heads, rows):
             fps, fps_reason, widen, widen_reason, display = row
-            content = ('plat\tapple\n'   # F7 #1574：清单首行标平台，安卓打包只收 plat android 头
+            content = (f'plat\t{target}\n'   # F7 #1574：清单首行标平台，安卓打包只收 plat android 头
                        f'# 包内能力清单（{head}）\n'
                        '# 格式：<能力>\\t<值>\\t# <原因>（1 = 开，0 = 显式关）；优先级：启动环境 > Settings.bundle（用户改过的设置）> 本文件\n'
                        f'widen\t{widen}\t# {widen_reason}\nfps60\t{fps}\t# {fps_reason}\n'

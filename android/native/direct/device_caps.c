@@ -133,6 +133,13 @@ static const VkFormat k_r4g4b4a4[] = { VK_FORMAT_A4B4G4R4_UNORM_PACK16 };
 int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap, size_t *len) {
     if (!d || !out || cap < 1024) return -1;
     size_t used = 0;
+    // 翻译器 profile 的 supportsScaledVertexFormats 由这一位合成；顶点绑定（nvn_vk_vattr_format）必须
+    // 用同一个值，否则着色器按整数声明输入而绑定仍是 USCALED（或反之）。宿主测试无此符号 ⇒ 弱引用为空。
+    const int svo = scaled_vertex_ok(d);
+    {
+        extern void nvn_vk_set_scaled_vertex_ok(int ok) __attribute__((weak));
+        if (nvn_vk_set_scaled_vertex_ok) nvn_vk_set_scaled_vertex_ok(svo);
+    }
     const VkPhysicalDeviceProperties *p = &d->properties;
     const VkPhysicalDeviceLimits *l = &p->limits;
     const VkPhysicalDeviceFeatures *f = &d->core_features;
@@ -212,7 +219,7 @@ int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap
         js_bool(optimal_all(d, k_astc, sizeof k_astc / sizeof k_astc[0])),
         js_bool(optimal_all(d, k_five_bit, sizeof k_five_bit / sizeof k_five_bit[0])),
         js_bool(optimal_all(d, k_r4g4b4a4, sizeof k_r4g4b4a4 / sizeof k_r4g4b4a4[0])),
-        js_bool(scaled_vertex_ok(d)));
+        js_bool(svo));
 
     PUT("\"memory\":{\"deviceLocalBytes\":%llu,\"heapCount\":%u,\"memoryTypeCount\":%u,"
         "\"deviceLocalHostVisible\":%s},",

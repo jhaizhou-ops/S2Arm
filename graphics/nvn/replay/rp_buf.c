@@ -314,22 +314,34 @@ int rp_write_touched(uint64_t mark, uint64_t a, uint64_t n) {
     }
     return 0;
 }
+int rp_dbg_gw_find(uint64_t a, uint64_t n, uint64_t *serial, uint64_t *off, uint64_t *size, uint32_t *fmt, int *w, int *h, int *lv);   // rp_res.c
+// 调试（nvk_drawlog）：缓冲写落进 GPU 写过的贴图存储时记一行（前 300 条）
+static void dbg_gw_write(const char *what, uint64_t src, uint64_t d, uint64_t n) {
+    static int on = -1, said; if (on < 0) on = nvn_plat_flag("nvk_drawlog", 0) != 0;
+    if (!on || said >= 300) return;
+    uint64_t ser, off, size; uint32_t fmt; int w, h, lv;
+    if (!rp_dbg_gw_find(d, n, &ser, &off, &size, &fmt, &w, &h, &lv)) return;
+    said++; char b[240];
+    snprintf(b, sizeof b, "缓冲写进 GPU 写过的贴图存储（%s）#%llu 格式 %#x %dx%d 级数 %d 存储 %llu 字节：写 +%llu 长 %llu 源 %#llx", what, (unsigned long long)ser, (unsigned)fmt, w, h, lv,
+             (unsigned long long)size, (unsigned long long)off, (unsigned long long)n, (unsigned long long)src);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b);
+}
 void rp_op_update_ub(const void *a, const void *rec) {
     uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8);
     if (!n) return;
     if (!in_pool(d, n)) { nvn_unimpl("buf", "update_outside_pools", rec); return; }
-    memcpy((void *)(uintptr_t)d, (const uint8_t *)a + 16, (size_t)n); rp_cpu_write_gen++; rp_write_note(d, n);
+    memcpy((void *)(uintptr_t)d, (const uint8_t *)a + 16, (size_t)n); rp_cpu_write_gen++; rp_write_note(d, n); dbg_gw_write("常量更新", 0, d, n);
 }
 void rp_op_copy_b2b(const void *a, const void *rec) {
     uint64_t s, d, n; memcpy(&s, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8);
     if (!n) return;
     if (!in_pool(s, n) || !in_pool(d, n)) { nvn_unimpl("buf", "copy_outside_pools", rec); return; }
-    memmove((void *)(uintptr_t)d, (const void *)(uintptr_t)s, (size_t)n); rp_cpu_write_gen++; rp_write_note(d, n);
+    memmove((void *)(uintptr_t)d, (const void *)(uintptr_t)s, (size_t)n); rp_cpu_write_gen++; rp_write_note(d, n); dbg_gw_write("缓冲拷贝", s, d, n);
 }
 void rp_op_clear_buf(const p_clear_buf *cb, const void *rec) {   // 32 位样式填充（不是按字节）
     if (!cb->size) return;
     if (!in_pool(cb->addr, cb->size)) { nvn_unimpl("buf", "clear_outside_pools", rec); return; }
-    uint8_t *p = (uint8_t *)(uintptr_t)cb->addr; uint64_t n = cb->size, i = 0; rp_cpu_write_gen++; rp_write_note(cb->addr, cb->size);
+    uint8_t *p = (uint8_t *)(uintptr_t)cb->addr; uint64_t n = cb->size, i = 0; rp_cpu_write_gen++; rp_write_note(cb->addr, cb->size); dbg_gw_write("缓冲清除", cb->value, cb->addr, cb->size);
     for (; i + 4 <= n; i += 4) memcpy(p + i, &cb->value, 4);
     if (i < n) memcpy(p + i, &cb->value, (size_t)(n - i));
 }
@@ -353,12 +365,27 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
                              (unsigned long long)row, (unsigned long long)img, (unsigned long long)o->row_stride, (unsigned long long)o->image_stride, bw, bh, bpb);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b);
     }
+    // 块压缩目标（BC）：源按 GPU 顺序从池镜像取（同 iOS 从池的 MTLBuffer 拷），不在回放这一刻从游戏内存读。
+    //   回放时读游戏内存只对「CPU 早已写好」的源成立；源若是本次 / 之前提交里 GPU 写进池的（缓冲拷贝、计算写），那些字节要等 GPU 做完、
+    //   回写落地后才进游戏内存——回放这一刻读到的是 0 或上一轮留下的旧内容，上传进贴图后又因 rp_tex_mark_gpu_written 不再从存储重传，
+    //   定格成错图（11-26 SM-A9080 读回：场景材质 BC 贴图解出来整张为 0；道具贴着别的物体的图、每局不同）。
+    //   镜像在使用点按页同步 CPU 写、并已带着 GPU 写；后端 copy_buf_tex 对 BC 现解贴图走段内解码（#697 同一条路）。开关 nvk_b2t_mirror（缺省 1；0 = 旧行为）。
+    nvn_gpu_buf mb = NULL; uint64_t moff = 0;
+    const int use_mirror = bw > 1 && nvn_plat_flag("nvk_b2t_mirror", 1) != 0 && rp_buf_resolve(c, o->src, img * nz, &mb, &moff) && mb;
+    { static int said, said2, said3; const int dl_ = bw > 1 && t->d.width >= 128 && said2 < 400 && nvn_plat_flag("nvk_drawlog", 0); if (dl_) said2++;
+      const int fine_ = !dl_ && bw > 1 && t->d.width >= 256 && level < 4 && said3 < 300 && nvn_plat_flag("nvk_drawlog", 0); if (fine_) said3++;   // 细级上传另计，不受前 400 条的限
+      if ((said < 12 && bw > 1) || dl_ || fine_) { said++; uint32_t w0[2] = {0, 0}; memcpy(w0, (const void *)(uintptr_t)o->src, img * nz >= 8 ? 8 : 0);
+        char b[260]; snprintf(b, sizeof b, "块压缩贴图上传 #%llu 格式 %#x %dx%d 级 %u 层 %u 片 %u：源 %#llx+%llu 行距 %llu 首字 %08x%08x，%s",
+                             (unsigned long long)t->serial, (unsigned)t->d.format, t->d.width, t->d.height, level, layer0, nz,
+                             (unsigned long long)o->src, (unsigned long long)(img * nz), (unsigned long long)row, w0[0], w0[1], use_mirror ? "按 GPU 顺序从池镜像拷" : "回放时从游戏内存读");
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b); } }
     for (uint32_t z = 0; z < nz; z++) {
         NVNcopyRegion r = o->r; r.depth = 1;
         // 第几层 / 第几片都经 layer 交给后端（三维贴图的 layer 就是深度方向的片号；视图的起始层只对分层贴图有意义）
         uint32_t layer = (uint32_t)o->r.zoffset + z + (t->d.target == NVN_TEXTURE_TARGET_3D ? 0 : layer0);
         r.zoffset = 0;
-        nvn_gpu_tex_upload(c, g, level, layer, &r, (const void *)(uintptr_t)(o->src + z * img), row, img);
+        if (use_mirror) nvn_gpu_copy_buf_tex(c, mb, moff + (uint64_t)z * img, row, img, g, level, layer, &r);
+        else nvn_gpu_tex_upload(c, g, level, layer, &r, (const void *)(uintptr_t)(o->src + z * img), row, img);
     }
     rp_tex_mark_gpu_written(t);   // 这张贴图的内容从此不再从它自己的存储重传
 }
@@ -372,7 +399,8 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
     int sfmt = o->has_sv && o->sv.set_format ? o->sv.format : s->d.format, dfmt = o->has_dv && o->dv.set_format ? o->dv.format : d->d.format;
     int s3 = s->d.target == NVN_TEXTURE_TARGET_3D, d3 = d->d.target == NVN_TEXTURE_TARGET_3D;
     NVNcopyRegion sr = o->sr, dr = o->dr;
-    if (nvn_plat_flag("nvk_drawlog", 0)) { static int said; if (said < 8) { said++; char b[260];
+    if (nvn_plat_flag("nvk_drawlog", 0)) { static int said, said2; const int bcd_ = d->d.format >= 0x41 && d->d.format <= 0x50 && said2 < 300; if (bcd_) said2++;
+      if (said < 8 || bcd_) { said++; char b[260];
         snprintf(b, sizeof b, "贴图拷贝 #%llu(%#x %dx%d 采样 %d 级 %u 层 %u) %d,%d %dx%dx%d → #%llu(%#x %dx%d 采样 %d 级 %u 层 %u) %d,%d %dx%dx%d 标志 %#x", (unsigned long long)s->serial, (unsigned)sfmt, s->d.width, s->d.height, s->d.samples, sl, sz0,
                  sr.xoffset, sr.yoffset, sr.width, sr.height, sr.depth, (unsigned long long)d->serial, (unsigned)dfmt, d->d.width, d->d.height, d->d.samples, dl, dz0, dr.xoffset, dr.yoffset, dr.width, dr.height, dr.depth, (unsigned)o->flags);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "copy", b); } }

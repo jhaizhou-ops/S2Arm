@@ -132,6 +132,7 @@ enum { SUB_STEP = 64 };       // 一次提交在时间线上占 64 个值：最�
 static uint32_t g_mid;         // 这次提交已经用掉几个中间值
 static uint64_t g_split_base;  // 上次中途交段时的累计绘制笔数
 static int g_ret_n;            // OP_CALL 嵌套深度
+static const uint8_t *g_ret_stk[16];   // 各层 OP_CALL 之后的续点（跨队列停靠的环判用）
 int nvn_cmd_call_resolve(uint64_t h, uint64_t *to);   // hle_nvn.c：CALL 目标解析（0 照执行，2 跳到同设备地址的新录制，1 隔离中，-1 块已复用）
 
 static void red(const char *fmt, const char *why) { char b[256]; snprintf(b, sizeof b, fmt, why); nvn_plat_log(NVN_PLAT_LOG_RED, "replay", b); }
@@ -166,6 +167,7 @@ static void ts_free(struct sub *s) { struct ts_segment *t = s->ts_head;
 }
 
 static void sub_release(struct sub *s);
+static void evq_landed(volatile uint32_t *val);   // GPU 等事件段：完成回调落地了一笔 GPU 侧事件写
 static void sub_done(void *user, const nvn_gpu_done *d) {
     struct sub *s = user;
     ts_capture(s->ts_current, d);
@@ -197,8 +199,9 @@ static void sub_done(void *user, const nvn_gpu_done *d) {
             }
             if (s->p[i].mode & 1) __atomic_fetch_add((uint32_t *)s->p[i].val, s->p[i].v, __ATOMIC_SEQ_CST);
             else __atomic_store_n((uint32_t *)s->p[i].val, s->p[i].v, __ATOMIC_SEQ_CST);
+            evq_landed(s->p[i].val);
         }
-    else red("提交段失败，本段的事件 / 计数器不回写：%s", d->why ? d->why : "?");
+    else { red("提交段失败，本段的事件 / 计数器不回写：%s", d->why ? d->why : "?"); for (int i = 0; i < s->n; i++) if (!s->p[i].report && s->p[i].val) evq_landed(s->p[i].val); }
     // 遮挡计数：自上次复位以来通过的样本数是队列上的累计值。按槽号顺序把本段各槽加进累计；复位 / 报告事件落在「它发生时已经开过的槽」之后。
     // 段按提交顺序完成，累计值只在这里（完成回调）动。失败的段：槽值当 0，报告不写。
     { uint64_t acc = g_occ_acc; uint32_t n = d->status != NVN_GPU_DONE_FAILED && d->occlusion ? d->nocclusion : 0; int e = 0;
@@ -228,6 +231,7 @@ static void sub_release(struct sub *s) {
 static void light_done(void *user, const nvn_gpu_done *d) { (void)user; (void)d; }   // 补点亮栅栏的空段：没有副作用要写回
 static void sub_orphan(struct sub *s) {
     for (int i = 0; i < s->ngw; i++) rp_buf_gpu_write_land(s->gw[i].pool_key, s->gw[i].id, 0);
+    for (int i = 0; i < s->n; i++) if (!s->p[i].report && s->p[i].val) evq_landed(s->p[i].val);
     sub_release(s);
 }
 
@@ -419,9 +423,9 @@ int rp_fence_done(uint64_t f) { return __atomic_load_n(&g_done_fence, __ATOMIC_A
 // 游戏调 QueueFinish 时要等到哪个栅栏值（前端在提交锁里取值，出了锁再等）。
 // 真机上 Finish 等的是「显卡把已提交的都做完」。游戏能观察到的只有两样：做完时写回它内存的东西，和它之后再提交的活排在后面。
 // 有的游戏每帧呈现前都调一次：回放完一帧之后在这里再等显卡把这一帧做完，显卡这一帧的活和下一帧的回放完全串着。
-// 开关 nvk_finish_lag（缺省 1；0 = 照旧等到最后一次提交）：
-//   缺省开的依据：一款每帧都调 Finish 的 3D 游戏真机同局对照，稳定场景 28.2 → 29.2–29.6 帧，画面一致、别的回写一样不少；
-//   项目定的顺序是先把目标帧率做到、再压能耗。哪一款因为时间戳晚一帧出问题，用这个开关关掉来确认。
+// 开关 nvk_finish_lag（缺省 0：等到最后一次提交；重叠档显式启用）：
+//   重叠档会为用到的池保留两份完整镜像；大池时显存代价不可忽略，因此默认保留真实等待。
+//   原重叠档的单款稳定场景曾有 28.2 → 29.2–29.6 帧读数，不代表所有池尺寸都有内存余量。
 //   1 = 只等到「上一次 Finish 时的最后一次提交」和「最近一次有东西要写回的提交」里靠后的那个，显卡上最多压着一帧的活，
 //       下一帧的回放与这一帧的显卡工作重叠。「有东西要写回」不算时间戳报告：它是测量值，游戏 Finish 之后读到的是上一帧的时间戳
 //       （用它调动态分辨率的游戏晚一帧得到反馈）；事件、遮挡结果、别的计数器、显卡写的缓冲照等，一样不少；
@@ -429,7 +433,7 @@ int rp_fence_done(uint64_t f) { return __atomic_load_n(&g_done_fence, __ATOMIC_A
 // 配套在 rp_buf.c：每次这样放行一帧，池镜像换到另一份（rp_buf_frame_flip），这一帧直接写的那份显卡已经不读了。
 void rp_buf_frame_flip(void);
 uint64_t nvn_be_finish_publish(void) {
-    uint64_t last = g_fence; int lag = nvn_plat_flag("nvk_finish_lag", 1);
+    uint64_t last = g_fence; int lag = nvn_plat_flag("nvk_finish_lag", 0);
     if (!lag) { g_finish_prev = last; return last; }
     uint64_t t = lag == 2 || g_finish_prev > g_effect_fence ? g_finish_prev : g_effect_fence;
     g_finish_prev = last;
@@ -458,9 +462,9 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
         //       下一次提交前换一份池镜像（照 nvk_finish_lag 的做法，见 rp_buf_frame_flip），让 CPU 回放与显卡执行重叠。
         //       代价：游戏在这之后读 GPU 回写的内存最多晚一次提交看到。两份镜像决定了这里只能放行一格。
         //   2 = 诊断档：一律不等（量重叠上限；池镜像只有两份，可能读错内容，不用于出货）。
-        // 缺省 1 只允许没有待落地副作用的提交重叠。不能以“只晚一帧”为由放行缓冲写：
+        // 显式重叠档也只允许没有待落地副作用的提交重叠。不能以“只晚一帧”为由放行缓冲写：
         // CPU 在等待成功后复用池时，完成回调仍会把旧镜像写回这个地址（见坑记录 SyncWait 回写覆盖）。
-        static int lag = -1; if (lag < 0) lag = nvn_plat_flag("nvk_sync_lag", 1);
+        static int lag = -1; if (lag < 0) lag = nvn_plat_flag("nvk_sync_lag", 0);
         if (lag > 0) {
             uint64_t done = __atomic_load_n(&g_done_fence, __ATOMIC_ACQUIRE);
             uint64_t ahead = fence > done ? (fence - done + SUB_STEP - 1) / SUB_STEP : 0;
@@ -485,19 +489,100 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
     return nvn_gpu_ok(r) || r.code == NVN_GPU_E_FAILED || r.code == NVN_GPU_E_DEVICE;
 }
 
+// ---------- 诊断：GPU 等事件（OP_SIGNAL_EVENT + NVN_EV_WAIT）在回放到它时满足没有（不改行为，只记数） ----------
+// 本层把游戏所有 NVN 队列按提交顺序回放进同一条 Vulkan 队列，等事件未接（直接往下执行）。若等待回放时事件既没满足、
+// 也没有已回放未完成的 GPU 侧信号能让它满足，说明写它的信号还在别的队列后面的提交里：等待方跑到了它所等的工作前面
+// （nvn_xqueue.inc 头注释里的同一类错）。A9080 上道具每局随机错色，这里给出「是否真有越序」的读数。
+#define EVQ_MAX 512
+static pthread_mutex_t g_evq_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { volatile uint32_t *val; uint32_t mode, v; } g_evq[EVQ_MAX];   // 已回放、完成回调还没落地的 GPU 侧事件写，按回放顺序
+static int g_nevq, g_evq_over;
+static uint64_t g_evw_n, g_evw_met, g_evw_inflight, g_evw_unmet;
+static void evq_add(volatile uint32_t *val, uint32_t mode, uint32_t v) {
+    pthread_mutex_lock(&g_evq_mu);
+    if (g_nevq < EVQ_MAX) { g_evq[g_nevq].val = val; g_evq[g_nevq].mode = mode; g_evq[g_nevq].v = v; g_nevq++; } else g_evq_over = 1;
+    pthread_mutex_unlock(&g_evq_mu);
+}
+static void evq_landed(volatile uint32_t *val) {
+    pthread_mutex_lock(&g_evq_mu);
+    for (int i = 0; i < g_nevq; i++) if (g_evq[i].val == val) { memmove(&g_evq[i], &g_evq[i + 1], (size_t)(g_nevq - i - 1) * sizeof g_evq[0]); g_nevq--; break; }
+    if (!g_nevq) g_evq_over = 0;
+    pthread_mutex_unlock(&g_evq_mu);
+}
+static int ev_cond(uint32_t cur, uint32_t mode, uint32_t v) { return mode == 1 ? (int32_t)(cur - v) >= 0 : cur == v; }   // NVN_EVENT_WAIT_MODE_EQUAL 0 / GEQUAL_WRAP 1
+// 见过的事件：录过 GPU 侧信号（hle 录制时 nvn_be_event_gpu_recorded）/ CPU 写过（nvnEventSignal → nvn_be_event_written）。照 nvn_mtl.m g_eva：
+// 只由 GPU 侧信号写的事件，等待没满足 = 写它的信号还在别的队列后面的提交里 → 停住这条队列（跨队列段）；CPU 写过的不停（CPU 之后才写，停住只会白等）。
+#define EVA_MAX 256
+static struct { volatile uint32_t *val; uint8_t gpu, cpu; } g_eva[EVA_MAX]; static int g_neva;
+static int eva_at(volatile uint32_t *val) {   // 持 g_evq_mu；表满 -1
+    for (int i = 0; i < g_neva; i++) if (g_eva[i].val == val) return i;
+    if (g_neva == EVA_MAX) return -1;
+    g_eva[g_neva].val = val; g_eva[g_neva].gpu = g_eva[g_neva].cpu = 0; return g_neva++;
+}
+void nvn_be_event_gpu_recorded(volatile uint32_t *val) { if (!val) return; pthread_mutex_lock(&g_evq_mu); int a = eva_at(val); if (a >= 0) g_eva[a].gpu = 1; pthread_mutex_unlock(&g_evq_mu); }
+void nvn_be_event_written(volatile uint32_t *val) { if (!val) return; pthread_mutex_lock(&g_evq_mu); int a = eva_at(val); if (a >= 0) g_eva[a].cpu = 1; pthread_mutex_unlock(&g_evq_mu); }
+// 叠上已回放、还没落地的 GPU 侧信号之后的事件值（这些信号在 GPU 上排在之后回放的等待前面）
+static uint32_t ev_now_locked(volatile uint32_t *val) { uint32_t cur = *val; for (int i = 0; i < g_nevq; i++) if (g_evq[i].val == val) cur = (g_evq[i].mode & 1) ? cur + g_evq[i].v : g_evq[i].v; return cur; }
+static uint32_t ev_now(volatile uint32_t *val) { pthread_mutex_lock(&g_evq_mu); uint32_t c = ev_now_locked(val); pthread_mutex_unlock(&g_evq_mu); return c; }
+static int xq_may_park(const uint8_t *next, volatile uint32_t *val);   // 跨队列段
+enum { XQ_MAX = 16, XQ_UNWIND_MAX = 64, XQ_WATCHDOG = 256 };
+static int g_xq_unwind;                                   // 1 = 当前回放停在一个等待上，正在往外收续点
+static volatile uint32_t *g_xq_pval;                      // 停住的那个等待（ev_wait 设）
+static uint32_t g_xq_pmode, g_xq_pv;
+static const uint8_t *g_xq_uc[XQ_UNWIND_MAX]; static int g_xq_nuc, g_xq_ucover;   // 往外收的续点，最里层在前
+static void xq_unwind_push(const uint8_t *p) { if (g_xq_nuc < XQ_UNWIND_MAX) g_xq_uc[g_xq_nuc++] = p; else g_xq_ucover = 1; }
+static uint64_t g_evw_cpu_skip;
+// 回放 OP_SIGNAL_EVENT + NVN_EV_WAIT。返回 1 = 停住当前队列（调用方收住回放、往外收集续点）；0 = 照旧往下执行
+static int ev_wait(volatile uint32_t *val, uint32_t mode, uint32_t v, const uint8_t *next) {
+    if (!val) return 0;
+    pthread_mutex_lock(&g_evq_mu);
+    uint32_t mem = *val, cur = ev_now_locked(val); int over = g_evq_over;
+    int a = eva_at(val), gpu_only = a >= 0 && g_eva[a].gpu && !g_eva[a].cpu;
+    pthread_mutex_unlock(&g_evq_mu);
+    uint64_t n = ++g_evw_n; int park = 0;
+    if (ev_cond(mem, mode, v)) g_evw_met++;
+    else if (ev_cond(cur, mode, v) || over) g_evw_inflight++;
+    else {
+        uint64_t u = ++g_evw_unmet;
+        if (u <= 6) { char m[240]; snprintf(m, sizeof m, "GPU 等事件越序：事件 %p 方式 %u 等 %u，内存值 %u、叠上在途信号 %u，回放到等待时没有已回放的信号能满足它（第 %llu 次；%s）",
+                                         (void *)val, mode, v, mem, cur, (unsigned long long)u, gpu_only ? "只由 GPU 侧信号写" : "CPU 写过或未见信号录制");
+                      nvn_plat_log(NVN_PLAT_LOG_INFO, "replay", m); }
+        if (gpu_only) { park = xq_may_park(next, val); if (park) { g_xq_pval = val; g_xq_pmode = mode; g_xq_pv = v; g_xq_unwind = 1; } }
+        else g_evw_cpu_skip++;
+    }
+    if (n == 64 || !(n % 4096)) { char m[240]; snprintf(m, sizeof m, "GPU 等事件统计：共 %llu 次；回放时已满足 %llu，靠在途信号满足 %llu，越序（无信号）%llu，其中 CPU 写过不停 %llu",
+                                                       (unsigned long long)n, (unsigned long long)g_evw_met, (unsigned long long)g_evw_inflight, (unsigned long long)g_evw_unmet, (unsigned long long)g_evw_cpu_skip);
+                                  nvn_plat_log(NVN_PLAT_LOG_INFO, "replay", m); }
+    return park;
+}
 static uint64_t g_fx_types;
 uint64_t rp_fx_report_types(void) { return __atomic_exchange_n(&g_fx_types, 0, __ATOMIC_RELAXED); }
 static void post_event(volatile uint32_t *val, uint32_t mode, uint32_t v) {
     struct sub *s = g_sub; if (!s || !val) return;
     if (s->n == s->cap) { int cap = s->cap ? s->cap * 2 : 8; struct post *np = realloc(s->p, (size_t)cap * sizeof *np); if (!np) { red("%s", "回写表扩不了，这条事件 / 计数器回写丢了"); return; } s->p = np; s->cap = cap; }
     s->p[s->n++] = (struct post){.val=val, .mode=mode, .v=v}; s->nfx++; pf_add(RP_PERF_FX_EVENT, 1);
+    evq_add(val, mode, v);
 }
 // 一笔读回可有多行与多个层：先全登记，再交给后端；失败撤销本笔全部登记。
 // 仅登记真正写到的行，不把行间 / 片间填充覆盖回游戏内存。
 // 数据相关重叠（nvk_sync_lag=4）：这一栅栏之后是否有「显卡会写游戏缓冲」的活。有 → 真等（游戏接下来要读它）；
 // 没有（只画不写）→ 放行，让 CPU 回放与显卡执行重叠。计算派发写存储缓冲 / 存储图像时走 rp_post_gpu_write* 登记，这里就是信号源。
+int rp_dbg_gw_find(uint64_t a, uint64_t n, uint64_t *serial, uint64_t *off, uint64_t *size, uint32_t *fmt, int *w, int *h, int *lv);   // rp_res.c（调试）
 int rp_post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t row, uint64_t image, uint32_t rows, uint32_t images) {
     __atomic_store_n(&g_wrote_since_wait, 1, __ATOMIC_RELEASE);
+    {   // 调试（nvk_drawlog）：显卡写游戏缓冲（存储缓冲 / 存储图像 / 拷贝）落进「GPU 写过的贴图」存储时记一行（前 300 条）。
+        // 11-27：场景材质 256x256 BC 贴图只有第 4..8 级有数据、细级从没经上传或贴图拷贝写入——查是不是计算着色器把细级直接写进贴图内存
+        static int on = -1, said; if (on < 0) on = nvn_plat_flag("nvk_drawlog", 0) != 0;
+        uint64_t ser, off, size; uint32_t fmt; int w, h, lv;
+        const uint64_t span = rows && images ? (images - 1) * image + (rows - 1) * row + (bytes < row || rows == 1 ? bytes : row) : bytes;
+        if (on && said < 300 && rp_dbg_gw_find(addr, span ? span : bytes, &ser, &off, &size, &fmt, &w, &h, &lv)) {
+            said++; char b[240];
+            snprintf(b, sizeof b, "显卡写缓冲落进 GPU 写过的贴图存储 #%llu 格式 %#x %dx%d 级数 %d 存储 %llu 字节：写 +%llu 长 %llu（行 %llu×%u 片 %llu×%u）",
+                     (unsigned long long)ser, (unsigned)fmt, w, h, lv, (unsigned long long)size, (unsigned long long)off, (unsigned long long)bytes,
+                     (unsigned long long)row, rows, (unsigned long long)image, images);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b);
+        }
+    }
     struct sub *s = g_sub; uint64_t count = (uint64_t)rows * images;
     if (!s || !bytes || !count || count > (uint64_t)(INT_MAX - s->ngw)) return 0;
     int start = s->ngw, need = start + (int)count;
@@ -631,7 +716,9 @@ static uint64_t exec_list(const uint8_t *p) {
                     if (ck < 0) { static unsigned n; if (n++ < 8) { char m[200]; snprintf(m, sizeof m, "command-list call into reused host blocks: target %#llx is no recording's handle, call skipped (depth %d)", (unsigned long long)t, g_ret_n);
                         nvn_plat_log(NVN_PLAT_LOG_RED, "replay", m); } break; }
                 }
+                if (g_ret_n < 16) g_ret_stk[g_ret_n] = p + h.size;   // 环判：各层 CALL 之后余下的命令
                 g_ret_n++; uint64_t sub = exec_list((const uint8_t *)(uintptr_t)t); g_ret_n--;
+                if (g_xq_unwind) { xq_unwind_push(p + h.size); goto out; }   // 子列表里停住了：本层从 CALL 之后接着回放
                 // 逐命令账：OP_CALL 只记这个记录自身的递归开销（取参数、压 / 弹一层），子列表里每条命令已经在子层各自记过；
                 // 记整段会把同一批命令算两遍（与帧级账那条是同一个毛病的两半）。t_cmd 在子列表开始前取、now 在它返回后取，
                 // 单调钟下 now - t_cmd 一定大于 sub，不会回绕。
@@ -639,7 +726,9 @@ static uint64_t exec_list(const uint8_t *p) {
                     pf_add(RP_PERF_EXEC_OTHER_NS, dns); if (h.op < 64) __atomic_fetch_add(&g_op_ns[h.op], dns, __ATOMIC_RELAXED); }
                 break; }
             case OP_SIGNAL_EVENT: { volatile uint32_t *val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4);
-                if (m & NVN_EV_WAIT) nvn_unimpl("op", "OP_SIGNAL_EVENT+WAIT", p);   // GPU 侧等事件：跨队列顺序接上时做
+                if (m & NVN_EV_WAIT) {   // GPU 侧等事件：等的信号还没回放（别的队列后面的提交）→ 停住这条队列，续点从等待之后开始（跨队列段）
+                    if (ev_wait(val, m & ~NVN_EV_WAIT, v, p + h.size)) { xq_unwind_push(p + h.size); goto out; }
+                }
                 else post_event(val, m, v);
                 break; }
             case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8);
@@ -707,21 +796,205 @@ out:
 // 前端（hle_nvn.c → nvn_be_submit）的唯一入口：每次提交的每条命令列表调一次，g_ret_n 为 0，也就是「最外层」。
 void nvn_be_exec(const uint8_t *p) { (void)exec_list(p); }
 
-// 一次 NVN 队列提交（hle_nvn.c nvnQueueSubmitCommands）。跨队列停靠（等别的队列还没回放的信号）未接：见 OP_SIGNAL_EVENT+WAIT。
-void nvn_be_submit(void *q, const uint64_t *h, int n) {
-    __atomic_fetch_add(&g_fr_subs, 1, __ATOMIC_RELAXED);   // 帧级账：这一帧提交了几次
+// ---------- 跨队列事件顺序（照 graphics/nvn/gfx/nvn/nvn_xqueue.inc 移到 Vulkan 回放；开关 debug.s2a.nvk_xq，缺省 1） ----------
+// 游戏的几条 NVN 队列并行跑：一条用 WaitEvent 排在别的队列的 SignalEvent 之后，而那笔信号可能在之后的提交里才交上来。本层把所有队列按游戏的提交顺序
+// 回放进同一条 Vulkan 队列：等的信号还没回放时，原地放行就是让等待方跑到它所等的工作前面（读到上一帧 / 还没写好的数据）。
+// 11-26 SM-A9080：道具、角色每局随机错贴图 / 黑影，地面过渡生硬；28b 之后日志里唯一未接的就是 OP_SIGNAL_EVENT+WAIT。
+// 做法同 iOS：这样的等待停住这条队列——已回放的部分照常交段，余下的命令流（最里层的续点在前，然后各层 CALL 之后，然后本次提交余下的句柄）和回放状态
+//（rp_S、rp_R、逻辑目标、条件渲染的时间戳表）按队列留着，这条队列之后的提交排在后面。每次提交结束，等待已满足的停住队列按序接着回放（各成一段），直到没有可放的。
+// 保险：会成环的停靠（停住的队列发这条在等的信号、又等这条之后才发的信号）当场放行并报红；停在 256 次提交之后，或 CPU 要它的结果（SyncWait 欠着的栅栏、
+// QueueFinish、在它上面上屏）时强制放行。停住期间在这条队列上取的栅栏（QueueFenceSync）欠着，接着回放那段提交时以它的栅栏发布。
+typedef struct { struct rp_state s; struct rp_target r; struct rp_pass_rt_saved pass; int rc_skip; uint32_t nrc; uint64_t rc[]; } xq_state;
+typedef struct {
+    void *q;                          // NVN 队列（这里不透明）
+    uint64_t *cont; int ncont, ccap;  // 还要回放的命令流，按序（各自回放到自己的 OP_END）
+    xq_state *state;                  // 停住那一刻的回放状态
+    int parked;                       // 1 = 等 (val, mode, v)；2 = 等 dep 队列停住的工作放完（QueueWaitSync 等它欠着的栅栏）；0 = 可跑
+    volatile uint32_t *val; uint32_t mode, v; void *dep;
+    uint64_t since;                   // 停住时的 g_xq_subs
+    sync_t **owed; int nowed, ocap;   // 停住期间在这条队列上取的栅栏
+    volatile uint32_t *sig[64]; int nsig, sigall;   // 停住的命令流里 GPU 侧发的事件（sigall：装不下，按「什么都发」算）——环判读这里
+} xq_t;
+static xq_t g_xq[XQ_MAX]; static int g_nxq;
+static void *g_xq_cur;                                    // 正在回放的队列（只有 nvn_be_submit 这条路会停）
+static const uint64_t *g_xq_ph; static int g_xq_pi, g_xq_pn;   // 本段的句柄表与当前下标（环判要看本段余下的句柄）
+static uint64_t g_xq_subs, g_xq_parks, g_xq_resumes, g_xq_busy, g_xq_cycles, g_xq_forced, g_xq_owed_n, g_xq_deps, g_xq_pieces;
+static pthread_mutex_t g_xq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_xq_cv = PTHREAD_COND_INITIALIZER;   // 欠着的栅栏：hle SyncWait 线程读
+static int xq_on(void) { static int v = -1; static unsigned k; if (v < 0 || !(++k & 255)) v = nvn_plat_flag("nvk_xq", 1) != 0; return v; }
+
+static xq_t *xq_find(void *q) { for (int i = 0; i < g_nxq; i++) if (g_xq[i].q == q) return &g_xq[i]; return NULL; }
+static int xq_busy_q(void *q) { xq_t *e = xq_find(q); return e && (e->ncont || e->parked); }
+static void xq_drop(xq_t *e) { pthread_mutex_lock(&g_xq_mu); free(e->cont); free(e->state); free(e->owed); *e = g_xq[--g_nxq]; pthread_mutex_unlock(&g_xq_mu); }
+static xq_t *xq_new(void *q) {
+    if (g_nxq == XQ_MAX) return NULL;
+    pthread_mutex_lock(&g_xq_mu); xq_t *e = &g_xq[g_nxq++]; memset(e, 0, sizeof *e); e->q = q; pthread_mutex_unlock(&g_xq_mu); return e;
+}
+// 从 p 起的命令流（到它的 END，穿过 CALL / JUMP）在 GPU 侧发不发 val
+static int xq_signals(const uint8_t *p, volatile uint32_t *val, int depth) {
+    for (int steps = 0; p && steps < 1000000; steps++) {
+        op_hdr h; memcpy(&h, p, sizeof h); if (rec_bad(h)) return 0;
+        const uint8_t *a = p + 8;
+        switch (h.op) {
+            case OP_END: return 0;
+            case OP_JUMP: memcpy(&p, a, 8); continue;
+            case OP_CALL: { const uint8_t *t; memcpy(&t, a, 8); if (depth < 8 && xq_signals(t, val, depth + 1)) return 1; break; }
+            case OP_SIGNAL_EVENT: { volatile uint32_t *x; uint32_t m; memcpy(&x, a, 8); memcpy(&m, a + 8, 4); if (x == val && !(m & NVN_EV_WAIT)) return 1; break; }
+            default: break;
+        }
+        p += h.size;
+    }
+    return 0;
+}
+static void xq_sig_walk(xq_t *e, const uint8_t *p, int depth) {
+    for (int steps = 0; p && steps < 1000000 && !e->sigall; steps++) {
+        op_hdr h; memcpy(&h, p, sizeof h); if (rec_bad(h)) return;
+        const uint8_t *a = p + 8;
+        if (h.op == OP_END) return;
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
+        if (h.op == OP_CALL) { const uint8_t *t; memcpy(&t, a, 8); if (depth < 8) xq_sig_walk(e, t, depth + 1); else e->sigall = 1; }
+        if (h.op == OP_SIGNAL_EVENT) { volatile uint32_t *x; uint32_t m; memcpy(&x, a, 8); memcpy(&m, a + 8, 4);
+            if (!(m & NVN_EV_WAIT)) { int k = 0; while (k < e->nsig && e->sig[k] != x) k++; if (k == e->nsig) { if (e->nsig == 64) e->sigall = 1; else e->sig[e->nsig++] = x; } } }
+        p += h.size;
+    }
+}
+static int xq_sig_has(const xq_t *e, volatile uint32_t *val) { if (e->sigall) return 1; for (int k = 0; k < e->nsig; k++) if (e->sig[k] == val) return 1; return 0; }
+static int xq_push(xq_t *e, uint64_t h) {
+    if (e->ncont == e->ccap) { int c = e->ccap ? e->ccap * 2 : 16; uint64_t *n = realloc(e->cont, sizeof *n * (size_t)c); if (!n) return 0; e->cont = n; e->ccap = c; }
+    e->cont[e->ncont++] = h; xq_sig_walk(e, (const uint8_t *)(uintptr_t)h, 0); return 1;
+}
+static xq_state *xq_state_save(void) {
+    uint32_t k = g_rc_npend; xq_state *x = calloc(1, sizeof *x + (size_t)k * sizeof(uint64_t)); if (!x) return NULL;
+    x->s = rp_S; x->r = rp_R; rp_pass_rt_save(&x->pass); x->rc_skip = g_rc_skip; x->nrc = k; if (k) memcpy(x->rc, g_rc_pend, (size_t)k * sizeof(uint64_t));
+    return x;
+}
+static void xq_state_load(const xq_state *x) {
+    rp_S = x->s; rp_R = x->r; rp_pass_rt_load(g_cmd, &x->pass); g_rc_skip = x->rc_skip;
+    for (uint32_t i = 0; i < x->nrc; i++) rc_note(x->rc[i], 1);
+    rp_dirty_all(); for (int i = 0; i < 6; i++) rp_tex_sep_gen[i]++;   // 分离贴图槽整份换了（同 rp_state_reset）
+}
+// 这个没满足的等待能不能停住当前队列。next = 等待之后的那条命令
+static int xq_may_park(const uint8_t *next, volatile uint32_t *val) {
+    if (!g_xq_cur || !xq_on()) return 0;
+    if (g_ret_n > XQ_UNWIND_MAX - 2) { g_xq_busy++; return 0; }
+    for (int i = 0; i < g_nxq; i++) {   // 环：停住的队列发这条在等的信号，又在等这条之后才发的信号
+        const xq_t *e = &g_xq[i];
+        if (e->q == g_xq_cur || e->parked != 1 || !xq_sig_has(e, val) || ev_cond(ev_now(e->val), e->mode, e->v)) continue;
+        int mine = xq_signals(next, e->val, 0);
+        for (int k = g_xq_pi + 1; !mine && g_xq_ph && k < g_xq_pn; k++) mine = xq_signals((const uint8_t *)(uintptr_t)g_xq_ph[k], e->val, 0);
+        for (int k = g_ret_n - 1; !mine && k >= 0 && k < 16; k--) mine = xq_signals(g_ret_stk[k], e->val, 0);
+        if (mine) { g_xq_cycles++; static int n; if (n++ < 4) { char m[220]; snprintf(m, sizeof m, "跨队列等事件 %p：队列 %p 停着等 %p，而那只由本队列之后才发、又发本队列在等的：成环，当场放行", (void *)val, e->q, (void *)e->val); nvn_plat_log(NVN_PLAT_LOG_RED, "replay", m); } return 0; }
+    }
+    return 1;
+}
+static void xq_publish_owed(xq_t *e, uint64_t fence) {
+    if (!e->nowed) return;
+    pthread_mutex_lock(&g_xq_mu); for (int i = 0; i < e->nowed; i++) sync_publish(e->owed[i], fence); e->nowed = 0; pthread_cond_broadcast(&g_xq_cv); pthread_mutex_unlock(&g_xq_mu);
+}
+// 一段：把队列 q 的命令流 h[0..n) 当一次提交回放；停住返回 1（余下的进 q 的表项）
+static int xq_piece(void *q, const uint64_t *h, int n, xq_state *state) {
+    __atomic_fetch_add(&g_fr_subs, 1, __ATOMIC_RELAXED);
     nvn_hle_queue_enter(q);
     uint64_t t0 = now_ns();
-    // 一次提交拆三段记账（SUBMIT_NS 仍是含三段的整段）：开段（cmd_begin + 状态重发） / 主回放循环 / 收尾交后端
-    // （收尾里含 rp_pass_flush、前置段与主段的 nvn_gpu_cmd_commit）。三段加起来与 SUBMIT_NS 的差额是取时刻本身的开销。
-    nvn_be_sub_begin(); nvn_hle_piece_begun();
+    nvn_be_sub_begin(); nvn_hle_piece_begun(); if (state) xq_state_load(state);
     uint64_t t1 = now_ns();
     nvn_be_sub_index(h, n);
-    for (int i = 0; i < n; i++) { nvn_be_exec_rest(h + i + 1, n - i - 1); nvn_be_exec((const uint8_t *)(uintptr_t)h[i]); }
-    nvn_be_exec_rest(NULL, 0);
+    g_xq_cur = xq_on() ? q : NULL; g_xq_unwind = 0; g_xq_nuc = 0; g_xq_ucover = 0; g_xq_ph = h; g_xq_pn = n;
+    int i = 0;
+    for (; i < n; i++) { g_xq_pi = i; nvn_be_exec_rest(h + i + 1, n - i - 1); nvn_be_exec((const uint8_t *)(uintptr_t)h[i]); if (g_xq_unwind) break; }
+    nvn_be_exec_rest(NULL, 0); g_xq_cur = NULL; g_xq_ph = NULL;
     uint64_t t2 = now_ns();
-    nvn_be_sub_commit();
+    xq_state *st = g_xq_unwind ? xq_state_save() : NULL;
+    uint64_t fence = nvn_be_sub_commit();
     uint64_t t3 = now_ns();
-    pf_add(RP_PERF_SUB_PRE_NS, t1 - t0); pf_add(RP_PERF_SUB_EXEC_NS, t2 - t1); pf_add(RP_PERF_SUB_POST_NS, t3 - t2);
-    pf_add(RP_PERF_SUBMIT_NS, t3 - t0);
+    pf_add(RP_PERF_SUB_PRE_NS, t1 - t0); pf_add(RP_PERF_SUB_EXEC_NS, t2 - t1); pf_add(RP_PERF_SUB_POST_NS, t3 - t2); pf_add(RP_PERF_SUBMIT_NS, t3 - t0);
+    xq_t *e = xq_find(q);
+    if (!g_xq_unwind) { if (e) { xq_publish_owed(e, fence); if (!e->ncont && !e->parked) xq_drop(e); } return 0; }
+    g_xq_unwind = 0;
+    // 停不住（续点超深 / 存不下状态 / 队列表满）：续点照样要回放——状态还没被别的队列动过，马上接着回放（同改前的放行）
+    if (g_xq_ucover || !st || (!e && !(e = xq_new(q)))) {
+        static int nr; if (nr++ < 4) nvn_plat_log(NVN_PLAT_LOG_RED, "replay", g_xq_ucover ? "跨队列停靠：CALL 嵌套过深，续点放不下，当场放行" : "跨队列停靠：状态 / 队列表放不下，当场放行");
+        free(st); g_xq_forced++;
+        uint64_t *c = malloc(sizeof *c * (size_t)(g_xq_nuc + n)); int nc = 0;
+        if (c) { for (int k = 0; k < g_xq_nuc; k++) c[nc++] = (uint64_t)(uintptr_t)g_xq_uc[k]; for (int k = i + 1; k < n; k++) c[nc++] = h[k]; }
+        if (c && nc) xq_piece(q, c, nc, NULL);
+        free(c); return 0;
+    }
+    uint64_t *rest = e->cont; int nrest = e->ncont; e->cont = NULL; e->ncont = e->ccap = 0; e->nsig = e->sigall = 0;   // 排在后面的（第一次停住时没有）
+    int ok = 1;
+    for (int k = 0; ok && k < g_xq_nuc; k++) ok = xq_push(e, (uint64_t)(uintptr_t)g_xq_uc[k]);
+    for (int k = i + 1; ok && k < n; k++) ok = xq_push(e, h[k]);
+    for (int k = 0; ok && k < nrest; k++) ok = xq_push(e, rest[k]);
+    free(rest);
+    if (!ok) nvn_plat_log(NVN_PLAT_LOG_RED, "replay", "跨队列停靠：续点表扩不了，后面的命令流丢了");
+    free(e->state); e->state = st;
+    e->parked = 1; e->val = g_xq_pval; e->mode = g_xq_pmode; e->v = g_xq_pv; e->since = g_xq_subs; g_xq_parks++;
+    { static int n_; if (!n_++) { char m[240]; snprintf(m, sizeof m, "跨队列等事件：队列 %p 停在等 %p（方式 %u、值 %u、现 %u）上，等别的队列的信号回放后接着回放（首例）", q, (void *)g_xq_pval, g_xq_pmode, g_xq_pv, ev_now(g_xq_pval)); nvn_plat_log(NVN_PLAT_LOG_INFO, "replay", m); } }
+    return 1;
+}
+static int xq_ready(const xq_t *e) {
+    if (e->parked == 1) return ev_cond(ev_now(e->val), e->mode, e->v);
+    if (e->parked == 2) return !xq_busy_q(e->dep);
+    return e->ncont > 0;
+}
+// 放一条队列停住的工作（可能又停住）；force = 等待没满足就放
+static void xq_run(xq_t *e, int force) {
+    void *q = e->q; uint64_t *c = e->cont; int nc = e->ncont; xq_state *st = e->state;
+    e->cont = NULL; e->ncont = e->ccap = 0; e->state = NULL; e->parked = 0; e->nsig = e->sigall = 0;
+    if (force) g_xq_forced++; else g_xq_resumes++;
+    if (nc) { g_xq_pieces++; xq_piece(q, c, nc, st); }
+    else if ((e = xq_find(q)) && !e->parked) { xq_publish_owed(e, nvn_be_last_fence()); xq_drop(e); }
+    free(c); free(st);
+}
+static void xq_drain_ready(void) {
+    for (int again = 1; again;) { again = 0;
+        for (int i = 0; i < g_nxq; i++) if (xq_ready(&g_xq[i])) { xq_run(&g_xq[i], 0); again = 1; break; } }
+}
+static void xq_stats(void) {
+    if (g_xq_subs % 3000 || !(g_xq_parks | g_xq_busy | g_xq_cycles | g_xq_forced)) return;
+    char m[400]; snprintf(m, sizeof m, "跨队列等事件到第 %llu 次提交：停住 %llu、接着回放 %llu、嵌套过深不停 %llu、成环 %llu、强制放行 %llu、欠着的栅栏 %llu、排在停住队列后面的队列等待 %llu、现停着 %d、多出的段 %llu",
+        (unsigned long long)g_xq_subs, (unsigned long long)g_xq_parks, (unsigned long long)g_xq_resumes, (unsigned long long)g_xq_busy, (unsigned long long)g_xq_cycles, (unsigned long long)g_xq_forced,
+        (unsigned long long)g_xq_owed_n, (unsigned long long)g_xq_deps, g_nxq, (unsigned long long)g_xq_pieces);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "replay", m);
+}
+// CPU 要它的结果（或看门狗）：现在放。调用方持提交锁
+static void xq_force(xq_t *e, const char *why) {
+    static int n; if (n++ < 8) { char m[260]; snprintf(m, sizeof m, "【红】跨队列等事件：队列 %p 没等到（%p，值 %u，现 %u）就放行：%s", e->q, (void *)e->val, e->v, e->val ? ev_now(e->val) : 0, why); nvn_plat_log(NVN_PLAT_LOG_INFO, "replay", m); }
+    xq_run(e, 1); xq_drain_ready();
+}
+// 一次 NVN 队列提交（hle_nvn.c nvnQueueSubmitCommands，持提交锁）
+void nvn_be_submit(void *q, const uint64_t *h, int n) {
+    g_xq_subs++;
+    xq_t *e = xq_find(q);
+    if (e && (e->ncont || e->parked)) { for (int i = 0; i < n; i++) if (!xq_push(e, h[i])) { nvn_plat_log(NVN_PLAT_LOG_RED, "replay", "跨队列停靠：续点表扩不了，强制放行"); xq_force(e, "out of memory"); xq_piece(q, h + i, n - i, NULL); break; } }   // 排在它停住的工作后面，按序
+    else xq_piece(q, h, n, NULL);
+    xq_drain_ready();
+    for (int i = 0; i < g_nxq; i++) if (g_xq[i].parked && g_xq_subs - g_xq[i].since > XQ_WATCHDOG) { xq_force(&g_xq[i], "停了 256 次提交还没等到"); i = -1; }
+    xq_stats();
+}
+// QueueFinish / 在 q 上上屏：它停住的工作现在放
+void nvn_be_xq_flush(void *q, const char *why) { xq_t *e = xq_find(q); if (e && (e->ncont || e->parked)) xq_force(e, why); }
+// QueueFenceSync：q 有停住的工作 → 1，这个栅栏欠着（那部分回放时发布）
+int nvn_be_xq_fence(void *q, void *sv) {
+    sync_t *s = sv; xq_t *e = xq_find(q); if (!e || !(e->ncont || e->parked)) return 0;
+    pthread_mutex_lock(&g_xq_mu);
+    if (e->nowed == e->ocap) { int c = e->ocap ? e->ocap * 2 : 8; sync_t **o = realloc(e->owed, sizeof *o * (size_t)c); if (!o) { pthread_mutex_unlock(&g_xq_mu); xq_force(e, "欠着的栅栏表扩不了"); return 0; } e->owed = o; e->ocap = c; }
+    s->fenced = 0; s->ext_ev = NULL; e->owed[e->nowed++] = s; pthread_mutex_unlock(&g_xq_mu); g_xq_owed_n++;
+    return 1;
+}
+static int xq_owed_locked(const void *s, void **q) { for (int i = 0; i < g_nxq; i++) for (int k = 0; k < g_xq[i].nowed; k++) if ((const void *)g_xq[i].owed[k] == s) { if (q) *q = g_xq[i].q; return 1; } return 0; }
+int nvn_be_xq_owed(const void *s, void **q) { pthread_mutex_lock(&g_xq_mu); int r = xq_owed_locked(s, q); pthread_mutex_unlock(&g_xq_mu); return r; }
+// SyncWait 等一个欠着的栅栏：最多 ns 纳秒等它发布；1 = 已发布
+int nvn_be_xq_owed_wait(const void *s, uint64_t ns) {
+    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); uint64_t t = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + ns; ts.tv_sec = (time_t)(t / 1000000000ull); ts.tv_nsec = (long)(t % 1000000000ull);
+    pthread_mutex_lock(&g_xq_mu); int r = 0;
+    while ((r = !xq_owed_locked(s, NULL)) == 0) if (pthread_cond_timedwait(&g_xq_cv, &g_xq_mu, &ts)) { r = !xq_owed_locked(s, NULL); break; }
+    pthread_mutex_unlock(&g_xq_mu); return r;
+}
+// QueueWaitSync(q, s)，s 欠在 owner 上：q 之后的提交排在 owner 停住的工作后面
+void nvn_be_xq_wait_queue(void *q, void *owner) {
+    if (q == owner || !xq_busy_q(owner)) return;
+    xq_t *e = xq_find(q);
+    if (e && (e->ncont || e->parked)) return;
+    if (!e && !(e = xq_new(q))) return;
+    e->parked = 2; e->dep = owner; e->since = g_xq_subs; g_xq_deps++;
 }

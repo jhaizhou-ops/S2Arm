@@ -35,7 +35,7 @@ class Adb:
 
     def call(self, *args, timeout=600):
         result = subprocess.run([*self.argv, *map(str, args)],
-                                capture_output=True, text=True, timeout=timeout)
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)   # logcat 会在行长上限处截断多字节字符
         if result.returncode:
             raise RuntimeError(f'adb {args[0]} failed: {result.stdout.strip()} {result.stderr.strip()}')
         return result.stdout.strip()

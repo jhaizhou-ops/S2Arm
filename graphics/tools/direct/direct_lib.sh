@@ -158,8 +158,10 @@ VK=0; case "${S2A_DIRECT_TARGETS:-}" in '') NOMAC=0 NOIOS=0 CK=;; ios) NOMAC=1 N
 PUB=${S2A_DIRECT_PUBLISH:-ios}
 case "$PUB" in ios) [ "$NOIOS" = 0 ] || { say "🔴 发布 iOS 库却没出 iOS 那份（S2A_DIRECT_TARGETS=${S2A_DIRECT_TARGETS}）"; exit 1; };; mac) [ "$NOMAC" = 0 ] || { say "🔴 发布 Mac 库却没出 Mac 那份（S2A_DIRECT_TARGETS=${S2A_DIRECT_TARGETS}）"; exit 1; };;
   android) [ "$VK" = 1 ] || { say "🔴 发布安卓库却没出安卓那份（S2A_DIRECT_TARGETS=${S2A_DIRECT_TARGETS:-}）"; exit 1; };; *) say "🔴 S2A_DIRECT_PUBLISH=${PUB} 不认识（ios / mac / android）"; exit 1;; esac
-[ "$VK" = 0 ] || [ "$PUB" = android ] || { say "🔴 只出安卓 Vulkan 库（S2A_DIRECT_TARGETS=android）却要发布 ${PUB}"; exit 1; }
+[ "$VK" = 0 ] || [ "$PUB" = android ] || { say "🔴 只出安卓 Vulkan 库（S2A_DIRECT_TARGETS=android）却要发布 ${PUB}" ; exit 1; }
 C=${S2A_DIRECT_CACHE:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/cache/direct/$TID}; OUT=$(mkdir -p "$OUT" && cd "$OUT" && pwd -P) || exit 1
+# Keep the physical directory, but pass native Python a Windows-compatible path.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) OUT=$(cygpath -m "$OUT") || exit 1;; esac
 V=$(cd "$NX/../../translator" && "$PY" -c 'import dmsh_chain; print(dmsh_chain.version())') || { say "🔴 取不到链版本"; exit 1; }
 # 缓存只剩内容寻址仓 $C/store（dmsh_store.py 分片文件，10-31 出包线深修：按键小文件马车8 一款 66 万个）与上次的日志 $C/logs/；
 #   旧布局（$C/mac/b-<链>/、$C/mac/cas/{shader,index,variant,unity,metallib}/、$C/ios/b-<链>/、$C/work/）第一次碰到整个删掉（旧链号整代不留）
@@ -230,7 +232,10 @@ T0=$SECONDS; s=$SECONDS
 # ① 抽取的表写临时目录，不盖配置档：配置档的答案表 / 配对表是维护过的（同上游 build_ipa_from_nsp.py split_shaders：已有配置档时以它为准、抽取只核对）。
 #   取用：着色器表用抽取的（序号对得上本次出的包目录）；答案表 = 配置档 + 抽取里配置档没有的键；配对表 = 两边并集。
 #   配置档里有、本次抽不到的行（如动森配置档带「快乐家乐园」追加内容的 12 个，本产物根没解追加内容）只报 🟡 计数：游戏没挂那份数据就用不到这些着色器。
-if [ -f "$ROOT/extract/ok" ]; then X=$ROOT/extract; prog "抽取着色器：用抽取阶段的（$(tr '\t\n' '= ' < "$X/ok")）"
+# Windows native orchestration may supply a freshly produced, separate extraction
+# tree so the immutable input root is never edited. It uses the same extract.sh.
+X=${S2A_DIRECT_EXTRACT_DIR:-$ROOT/extract}
+if [ -f "$X/ok" ]; then prog "抽取着色器：用抽取阶段的（$(tr '\t\n' '= ' < "$X/ok")）"
 elif [ "$VK" = 1 ]; then say "🟡 直连缺口：产物根里没有抽取阶段的 extract/（安卓刷新在直连库之前跑抽取阶段），这里不另抽着色器"; exit 3   # 文案里不写脚本路径：阶段输入闭包扫描（tools/stage_inputs.py）按字面路径认依赖
 else X=$W/x; prog "抽取着色器（${J} 路）"; bash "$R/graphics/tools/direct/extract.sh" "$ROOT" "$X" 2>&1 | tee "$W/extract.log" | sed 's/^/  /'; xrc=${PIPESTATUS[0]}
   # 退 3 = 只有直连用的那两份抽不出（extract.sh 头注：运行时现编的 GLSL 没抓到输出、认不出着色器容器……）：同 Mac 链抽取阶段（pack/stage_extract.sh 写 direct_gap.txt、

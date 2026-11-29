@@ -465,6 +465,59 @@ int nvn_vattr_must_cpu_decode(uint32_t nvn_format) {
     }
 }
 
+int nvn_vattr_scaled_kind(uint32_t nvn_format) {
+    switch (nvn_format) {
+    case NVN_FORMAT_R8_UI2F: case NVN_FORMAT_R16_UI2F: case NVN_FORMAT_R32_UI2F:
+    case NVN_FORMAT_RG8_UI2F: case NVN_FORMAT_RG16_UI2F: case NVN_FORMAT_RG32_UI2F:
+    case NVN_FORMAT_RGB8_UI2F: case NVN_FORMAT_RGB16_UI2F: case NVN_FORMAT_RGB32_UI2F:
+    case NVN_FORMAT_RGBA8_UI2F: case NVN_FORMAT_RGBA16_UI2F: case NVN_FORMAT_RGBA32_UI2F:
+    case NVN_FORMAT_RGB10A2_UI2F:
+        return 1;
+    case NVN_FORMAT_R8_I2F: case NVN_FORMAT_R16_I2F: case NVN_FORMAT_R32_I2F:
+    case NVN_FORMAT_RG8_I2F: case NVN_FORMAT_RG16_I2F: case NVN_FORMAT_RG32_I2F:
+    case NVN_FORMAT_RGB8_I2F: case NVN_FORMAT_RGB16_I2F: case NVN_FORMAT_RGB32_I2F:
+    case NVN_FORMAT_RGBA8_I2F: case NVN_FORMAT_RGBA16_I2F: case NVN_FORMAT_RGBA32_I2F:
+    case NVN_FORMAT_RGB10A2_I2F:
+        return 2;
+    default: return 0;
+    }
+}
+
+VkFormat nvn_vk_vattr_int_substitute(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_USCALED: return VK_FORMAT_R8_UINT;
+    case VK_FORMAT_R8_SSCALED: return VK_FORMAT_R8_SINT;
+    case VK_FORMAT_R8G8_USCALED: return VK_FORMAT_R8G8_UINT;
+    case VK_FORMAT_R8G8_SSCALED: return VK_FORMAT_R8G8_SINT;
+    case VK_FORMAT_R8G8B8_USCALED: return VK_FORMAT_R8G8B8_UINT;
+    case VK_FORMAT_R8G8B8_SSCALED: return VK_FORMAT_R8G8B8_SINT;
+    case VK_FORMAT_R8G8B8A8_USCALED: return VK_FORMAT_R8G8B8A8_UINT;
+    case VK_FORMAT_R8G8B8A8_SSCALED: return VK_FORMAT_R8G8B8A8_SINT;
+    case VK_FORMAT_R16_USCALED: return VK_FORMAT_R16_UINT;
+    case VK_FORMAT_R16_SSCALED: return VK_FORMAT_R16_SINT;
+    case VK_FORMAT_R16G16_USCALED: return VK_FORMAT_R16G16_UINT;
+    case VK_FORMAT_R16G16_SSCALED: return VK_FORMAT_R16G16_SINT;
+    case VK_FORMAT_R16G16B16_USCALED: return VK_FORMAT_R16G16B16_UINT;
+    case VK_FORMAT_R16G16B16_SSCALED: return VK_FORMAT_R16G16B16_SINT;
+    case VK_FORMAT_R16G16B16A16_USCALED: return VK_FORMAT_R16G16B16A16_UINT;
+    case VK_FORMAT_R16G16B16A16_SSCALED: return VK_FORMAT_R16G16B16A16_SINT;
+    case VK_FORMAT_A2B10G10R10_USCALED_PACK32: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    case VK_FORMAT_A2B10G10R10_SSCALED_PACK32: return VK_FORMAT_A2B10G10R10_SINT_PACK32;
+    default: return f;
+    }
+}
+
+static _Atomic int g_scaled_vertex_ok = 1;
+void nvn_vk_set_scaled_vertex_ok(int ok) { g_scaled_vertex_ok = ok ? 1 : 0; }
+int nvn_vk_scaled_vertex_ok(void) { return g_scaled_vertex_ok; }
+
+VkFormat nvn_vk_vattr_format(uint32_t nvn_format) {
+    VkFormat f = nvn_vk_format(nvn_format);
+    if (f != VK_FORMAT_UNDEFINED && !nvn_vk_scaled_vertex_ok() && nvn_vattr_scaled_kind(nvn_format))
+        f = nvn_vk_vattr_int_substitute(f);   // 32 位本来就是 UINT/SINT
+    return f;
+}
+
 int nvn_vattr_cpu_decode(uint32_t nvn_format, const uint8_t *src, float out[4]) {
     uint16_t v;
     uint32_t p;

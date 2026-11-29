@@ -137,6 +137,50 @@ class StageTest(unittest.TestCase):
             self.assertEqual(p.returncode, 2)
             self.assertFalse(target.exists())
 
+    def test_dotnet_index_build_uses_anycpu_when_vcvars_sets_arm64(self):
+        current = refresh.seed(self.store, 'test', self.source)
+        tx = self.store.begin('test', 'index-platform')
+        deps = stages.Dependencies('romfsidx', current)
+        fake_repo = self.home / 'fake-engine'
+        # Copy romfs_list.py to fake_repo so module() can import it from stages.REPO
+        romfs_list_src = stages.REPO / 'graphics/nvn/tools/romfs_list.py'
+        romfs_list_dst = fake_repo / 'graphics/nvn/tools/romfs_list.py'
+        romfs_list_dst.parent.mkdir(parents=True, exist_ok=True)
+        romfs_list_dst.write_bytes(romfs_list_src.read_bytes())
+        deps.env['Platform'] = 'ARM64'
+
+        captured_platform = {}
+        dll_written = []
+
+        def fake_run(args, **kwargs):
+            command = [str(arg) for arg in args]
+            if len(command) > 3 and command[3].endswith('romfs_list.py'):
+                Path(command[6]).write_text('8\tsub/resource\n', encoding='utf-8')
+            elif len(command) > 1 and command[1] == 'build':
+                # Capture Platform from the actual build_env passed to run
+                captured_platform['value'] = kwargs['env'].get('Platform')
+                output = Path(command[command.index('-o') + 1])
+                output.mkdir(parents=True, exist_ok=True)
+                dll = output / 'romfs_index.dll'
+                dll.write_bytes(b'dll')
+                dll_written.append(str(dll))
+            elif dll_written and len(command) > 1 and Path(command[1]).name == 'romfs_index.dll':
+                (tx.path / 'romfs.s2aidx').write_bytes(b'IDX')
+            return '', 0
+
+        try:
+            with patch.dict(os.environ, {'DOTNET': 'dotnet', 'S2A_PREBUILT_TOOLS': ''}), \
+                 patch.object(stages, 'REPO', fake_repo), \
+                 patch.object(stages, 'build_identity', return_value='000000000000'), \
+                 patch.object(stages.Stages, '_run_root', return_value=self.home / 'run'), \
+                 patch.object(stages, 'run', side_effect=fake_run):
+                stages.Stages(self.store)._romfsidx(tx, deps)
+            self.assertEqual(captured_platform.get('value'), 'AnyCPU')
+            self.assertEqual(deps.env['Platform'], 'ARM64')
+        finally:
+            tx.abort()
+            deps.close()
+
     def test_missing_prebuilt_index_is_75_without_running_old_dll(self):
         current = refresh.seed(self.store, '原创', self.source)
         tx = self.store.begin('原创', 'index')

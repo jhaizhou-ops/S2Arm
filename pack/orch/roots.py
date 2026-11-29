@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 
+from pack import git as git_module
 from pack.jobs import filelock
 from graphics.nvn.tools import romfs_list
 
@@ -405,18 +406,17 @@ def repair_git_skeleton(git_dir):
     return made
 
 
+def _run_git(*args, repo=REPO, check=True):
+    # 钉死仓库：用自己的 git 模块解析可执行的 Git 路径，避免 Windows 上 subprocess.run(['git', ...]) 的 WinError 5
+    #   不重复 probe git --version（共享模块内部有缓存逻辑），不 import Android package 避免循环依赖
+    return git_module.git(*args, repo=repo, check=check)
+
+
 def git(*args, repo=REPO, check=True):
-    # 钉死仓库：有自己的 .git 目录（发出去的引擎快照、普通检出）就显式 --git-dir / --work-tree，并设 GIT_CEILING_DIRECTORIES，
-    #   绝不往上认到玩家自己的仓库（11-11：Engine\\.git 缺 refs 时 git 一路往上，认到玩家主目录下的空仓库，报 HEAD 不存在）。
-    #   .git 是文件（工作树）照旧 -C
-    repo = Path(repo)
-    pin = []
-    if (repo / '.git').is_dir():
-        repair_git_skeleton(repo / '.git')
-        pin = ['--git-dir', str((repo / '.git').resolve()), '--work-tree', str(repo.resolve())]
-    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.resolve().parent))
-    result = subprocess.run(['git', '-C', str(repo), *pin, *args], capture_output=True, check=check, env=env)
-    return result.stdout.decode('utf-8').strip() if check else result.returncode == 0
+    # 钉死仓库：用自己的 git 模块解析可执行的 Git 路径，避免 Windows 上 subprocess.run(['git', ...]) 的 WinError 5
+    #   不重复 probe git --version（共享模块内部有缓存逻辑），不 import Android package 避免循环依赖
+    #   此函数保留为向后兼容（stages.py 等模块导入 roots.git 而非模块）
+    return _run_git(*args, repo=repo, check=check)
 
 
 def snapshot(key, repo=REPO):
@@ -431,7 +431,7 @@ def snapshot(key, repo=REPO):
 
 def head(repo=REPO):
     """本树提交号（.root_src）"""
-    return snapshot('commit', repo) or git('rev-parse', 'HEAD', repo=repo)
+    return snapshot('commit', repo) or _run_git('rev-parse', 'HEAD', repo=repo)
 
 
 def is_ancestor(a, b, repo=REPO):
@@ -439,7 +439,7 @@ def is_ancestor(a, b, repo=REPO):
     h = snapshot('commit', repo)
     if h:
         return a == b == h
-    return git('merge-base', '--is-ancestor', a, b, repo=repo, check=False)
+    return _run_git('merge-base', '--is-ancestor', a, b, repo=repo, check=False)
 
 
 def process_start(pid):
@@ -508,12 +508,12 @@ class Roots:
     def _guard(self, game):
         if not self.shared:
             return
-        if not git('merge-base', '--is-ancestor', 'HEAD', 'origin/main', repo=self.repo, check=False):
+        if not _run_git('merge-base', '--is-ancestor', 'HEAD', 'origin/main', repo=self.repo, check=False):
             raise Conflict('共享根只代表 main；分支使用 roots_priv')
-        if git('status', '--porcelain', '--', 'runtime', 'ios', 'graphics', 'translator', 'services', 'compat', 'pack', repo=self.repo):
+        if _run_git('status', '--porcelain', '--', 'runtime', 'ios', 'graphics', 'translator', 'services', 'compat', 'pack', repo=self.repo):
             raise Conflict('共享根拒绝未提交的阶段源码')
         cur = self.cur(game, pin=False)
-        if cur and read(cur / '.root_src') and not git('merge-base', '--is-ancestor', read(cur / '.root_src'), 'HEAD', repo=self.repo, check=False):
+        if cur and read(cur / '.root_src') and not _run_git('merge-base', '--is-ancestor', read(cur / '.root_src'), 'HEAD', repo=self.repo, check=False):
             raise Conflict('共享现行来源更晚，只许往前')
 
     def _romfs(self, version, game):
@@ -929,7 +929,7 @@ class Transaction:
                     stages = read(self.path / '.root_base_stages').splitlines()
                     old = dict(line.split('\t', 1) for line in stages if '\t' in line)
                     touched = any(p.startswith('.stage_') and read(current / p) != old.get(p, '') for p in replay)
-                    if roots.shared and touched and ns and ms and not git('merge-base', '--is-ancestor', ns, ms, repo=roots.repo, check=False):
+                    if roots.shared and touched and ns and ms and not _run_git('merge-base', '--is-ancestor', ns, ms, repo=roots.repo, check=False):
                         raise Conflict('更新 main 已改过本阶段；共享现行不回退')
                     self._replay(current, tuple(replay))
                 roots._validate(self.path, self.game)

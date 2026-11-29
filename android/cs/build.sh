@@ -22,6 +22,9 @@ Linux-x86_64)  sdk_rid=linux-x64
     sdk_sha512=b7b3d8461cf98b07d2552ce9199702fa3ad010ac2671a5f8cd5136f7534e50f6855ba7bbb02b11494563f1d04156276a31cda1103b900e5eecd0d9473dc7b9c5 ;;
 Darwin-arm64)  sdk_rid=osx-arm64
     sdk_sha512=5893c66b48ea3674c7da18501059d606e96f3672fabe4d5e41762e692c7c83df3ee0b2b9dc5a0786191da2dc413d7335158101c14c935ab217f31ac2529770f3 ;;
+MINGW64_NT-*-x86_64|MSYS_NT-*-x86_64)
+    [ -n "${S2A_ANDROID_DOTNET:-}" ] || { echo "Windows host requires the installed pinned $sdk_version SDK via S2A_ANDROID_DOTNET" >&2; exit 1; }
+    sdk_rid=win-arm64; sdk_sha512= ;;
 *) echo "【红】.NET SDK 引导不支持宿主 $(uname -s)-$(uname -m)（可用 S2A_ANDROID_DOTNET 指定已有 $sdk_version SDK）" >&2; exit 1 ;;
 esac
 if [ -n "${S2A_ANDROID_DOTNET:-}" ]; then
@@ -170,15 +173,25 @@ static)
     unw_syms=$out/static/unwind.syms
     rt=$(grep 'libRuntime.WorkstationGC.a$' "$out/static/link.txt")
     llvm-nm -A --defined-only --extern-only "$rt" \
-        | awk -F: '$2 ~ /^(libunwind\.cpp|Unwind[A-Za-z0-9_-]*\.(S|c|cpp))\.o$/ {split($3, f, " "); print f[3]}' \
+        | awk -F: '$(NF-1) ~ /^(libunwind\.cpp|Unwind[A-Za-z0-9_-]*\.(S|c|cpp))\.o$/ {split($NF, f, " "); print f[3]}' \
         | sort -u | awk '{print $1, "s2a_rt_" $1}' > "$unw_syms"
     [ -s "$unw_syms" ] || { echo "no libunwind symbols found in $rt" >&2; exit 1; }
     while read -r input; do
         case $input in
         -*) echo "$input" ;;
-        *) copy=$out/static/$(basename "$input")
-           llvm-objcopy --redefine-syms="$unw_syms" "$input" "$copy"
-           echo "$copy" ;;
+        *) input_posix=$input
+           if command -v cygpath >/dev/null 2>&1; then input_posix=$(cygpath -u "$input"); fi
+           copy=$out/static/$(basename "$input_posix")
+           input_native=$input
+           copy_native=$copy
+           symbols_native=$unw_syms
+           if command -v cygpath >/dev/null 2>&1; then
+               input_native=$(cygpath -m "$input_posix")
+               copy_native=$(cygpath -m "$copy")
+               symbols_native=$(cygpath -m "$unw_syms")
+           fi
+           llvm-objcopy --redefine-syms="$symbols_native" "$input_native" "$copy_native"
+           echo "$copy_native" ;;
         esac
     done < "$out/static/link.txt" > "$out/static/link.private.txt"
     mv "$out/static/link.private.txt" "$out/static/link.txt"
@@ -189,6 +202,6 @@ static)
             || echo "[s2a] C# 静态库缓存存不进（下次冷编）" >&2
     fi
     # Opus / VP8 decoding (DirectPInvoke s2a_opus / s2a_vpx); also copies their licenses into assets.
-    codecs_link ;;
+codecs_link ;;
 *) echo "S2ARM_ANDROID_CS_SERVICES must be 0, 1 or static" >&2; exit 1 ;;
 esac

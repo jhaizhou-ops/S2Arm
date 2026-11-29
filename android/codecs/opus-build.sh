@@ -14,7 +14,7 @@ build_opus() (
             CFLAGS="-O2 -fPIC -ffile-prefix-map=$work=opus -fmacro-prefix-map=$work=opus" "$work/src/configure" \
             --host=aarch64-linux-android --enable-static --disable-shared --disable-doc --disable-extra-programs \
             --disable-rtcd --disable-dependency-tracking > "$work/configure.log" 2>&1 \
-            && make -j"$codec_jobs" > "$work/make.log" 2>&1) || { tail -20 "$work"/*.log >&2; exit 1; }
+            && make -j"$codec_jobs" > "$work/make.log" 2>&1) || { tail -n 20 "$work"/*.log >&2; exit 1; }
         cp "$work/obj/.libs/libopus.a" "$work/result/"
         cp "$work/src/include/"*.h "$work/result/include/"
         cp "$work/src/COPYING" "$work/result/"

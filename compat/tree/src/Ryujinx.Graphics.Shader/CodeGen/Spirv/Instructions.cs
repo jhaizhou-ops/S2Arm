@@ -508,12 +508,16 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateDdx(CodeGenContext context, AstOperation operation)
         {
-            return GenerateUnaryFP32(context, operation, context.Delegates.DPdx);
+            // DPdx permits either granularity; fine is required when its result
+            // reconstructs each row's own quad neighbour (SHFL lowering).
+            context.AddCapability(Capability.DerivativeControl);
+            return GenerateUnaryFP32(context, operation, context.DPdxFine);
         }
 
         private static OperationResult GenerateDdy(CodeGenContext context, AstOperation operation)
         {
-            return GenerateUnaryFP32(context, operation, context.Delegates.DPdy);
+            context.AddCapability(Capability.DerivativeControl);
+            return GenerateUnaryFP32(context, operation, context.DPdyFine);
         }
 
         private static OperationResult GenerateDiscard(CodeGenContext context, AstOperation operation)

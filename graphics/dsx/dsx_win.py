@@ -13,6 +13,7 @@ COFF 不认 dsx_abi.h 的 visibility("default")，导出表按 C 源码里标 NX
 import concurrent.futures
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,26 @@ def exports():
     return sorted(set(names))
 
 
+def run_compiler(command, **kwargs):
+    """Run compiler commands, routing Windows .cmd/.bat wrappers through cmd.exe."""
+    argv = [str(arg) for arg in command]
+    if not argv:
+        raise ValueError('compiler command must not be empty')
+    executable = shutil.which(argv[0]) or argv[0]
+    if os.name == 'nt' and os.path.splitext(executable)[1].lower() in ('.cmd', '.bat'):
+        def cmd_quote(value):
+            value = str(value)
+            if not value or any(ch.isspace() for ch in value) or any(ch in value for ch in '&|<>^()'):
+                return '"' + value.replace('"', '""') + '"'
+            return value
+
+        comspec = os.environ.get('COMSPEC') or 'cmd.exe'
+        line = 'call ' + ' '.join(cmd_quote(arg) for arg in [executable, *argv[1:]])
+        raw_command = subprocess.list2cmdline([comspec]) + ' /d /s /c "' + line + '"'
+        return subprocess.run(raw_command, executable=comspec, **kwargs)
+    return subprocess.run([executable, *argv[1:]], **kwargs)
+
+
 def link_cmd(cxx, lib, objs, names):
     """链接命令：/Brepro = 文件头 / 导出表时间戳取内容哈希（字节可复现，见头注）"""
     return [cxx, '-shared', '-o', lib, *objs, '-Wl,/Brepro', *['-Wl,/EXPORT:' + n for n in names]]
@@ -53,7 +74,7 @@ def build(out):
         jobs = [[cc, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Werror', PMAP, *DEFS, '-include', COMPAT, '-I' + SPVC_DIR,
                  '-c', os.path.join(HERE, s), '-o', os.path.join(od, s + '.o')] for s in SRCS]
         jobs += [[cxx, '-std=c++17', '-O2', PMAP, *SPVC_DEF, '-c', os.path.join(SPVC_DIR, u + '.cpp'), '-o', os.path.join(od, u + '.o')] for u in SPVC_UNITS]
-        with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as ex: rcs = list(ex.map(lambda c: subprocess.run(c).returncode, jobs))
+        with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as ex: rcs = list(ex.map(lambda c: run_compiler(c).returncode, jobs))
         bad = [os.path.basename(c[c.index('-c') + 1]) for c, r in zip(jobs, rcs) if r]
         if bad: print(f'【红】dsx.dll 编不出：{" ".join(bad)}', file=sys.stderr); return 1
         lib = os.path.join(od, os.path.basename(out))   # 链接器顺带出的导入库 .lib / .exp 也落在临时子目录，随它删

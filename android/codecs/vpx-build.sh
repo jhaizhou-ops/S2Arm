@@ -16,7 +16,7 @@ build_vpx() (
             --target=arm64-android-gcc \
             --disable-vp8-encoder --enable-vp8-decoder --disable-vp9-encoder --enable-vp9-decoder --disable-examples --disable-tools --disable-docs \
             --disable-unit-tests --disable-webm-io --disable-libyuv --enable-pic --enable-static --disable-shared --size-limit=8192x8192 \
-            > "$work/configure.log" 2>&1 && make -j"$codec_jobs" > "$work/make.log" 2>&1) || { tail -20 "$work"/*.log >&2; exit 1; }
+            > "$work/configure.log" 2>&1 && make -j"$codec_jobs" > "$work/make.log" 2>&1) || { tail -n 20 "$work"/*.log >&2; exit 1; }
         cp "$work/obj/libvpx.a" "$work/result/"
         cp -R "$work/src/vpx" "$work/result/include/"
         cp "$work/src/LICENSE" "$work/src/PATENTS" "$work/result/"

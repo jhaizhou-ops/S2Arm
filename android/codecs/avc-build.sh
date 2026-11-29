@@ -51,7 +51,8 @@ avc_cache_key() {
 
 # Sourced by build.sh. Compilation consumes verified local source only.
 build_avc() {
-    local cmake_bin=${CMAKE:-$ANDROID_HOME/cmake/$S2A_ANDROID_CMAKE/bin/cmake} jobs=${S2A_CODEC_JOBS:-2} key target work archive
+    local cmake_bin=${CMAKE:-$ANDROID_HOME/cmake/$S2A_ANDROID_CMAKE/bin/cmake} jobs=${S2A_CODEC_JOBS:-2} key target work archive cmake_source cmake_build toolchain_file native_archive native_obj native_shim ninja_bin
+    local -a cmake_generator_args=()
     local cmake_version
     local shim=$repo_dir/android/codecs/s2a_avc.c
     # The shim is mandatory: a bare libavcdec.a would silently lose every
@@ -86,17 +87,27 @@ build_avc() {
         cp "$archive" "$work/source.tar.gz"
         avc_verify "$work/source.tar.gz" || return 1
         tar -xzf "$work/source.tar.gz" -C "$work/src"
-        "$cmake_bin" -S "$work/src" -B "$work/obj" \
-            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+        cmake_source=$(s2a_native_path "$work/src")
+        cmake_build=$(s2a_native_path "$work/obj")
+        toolchain_file=$(s2a_native_path "$ndk/build/cmake/android.toolchain.cmake")
+        ninja_bin="${cmake_bin%/*}/ninja.exe"
+        if [ -f "$ninja_bin" ]; then
+            cmake_generator_args=(-G Ninja -DCMAKE_MAKE_PROGRAM="$(s2a_native_path "$ninja_bin")")
+        fi
+        "$cmake_bin" "${cmake_generator_args[@]}" -S "$cmake_source" -B "$cmake_build" \
+            -DCMAKE_TOOLCHAIN_FILE="$toolchain_file" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
             -DSYSTEM_NAME=Android -DSYSTEM_PROCESSOR=aarch64 \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DENABLE_TESTS=OFF -DENABLE_MVC=OFF -DENABLE_SVC=OFF >&2
-        "$cmake_bin" --build "$work/obj" --target libavcdec --parallel "$jobs" >&2
-        "$cc" -std=c11 -O2 -fPIC -I"$work/src/common" -I"$work/src/decoder" \
-            -c "$shim" -o "$work/shim.o" || return 1
-        llvm-ar qcL "$work/result/libs2a_avc.a" "$work/obj/libavcdec.a" "$work/shim.o" || return 1
-        llvm-ranlib "$work/result/libs2a_avc.a"
+        "$cmake_bin" --build "$cmake_build" --target libavcdec --parallel "$jobs" >&2
+        native_shim=$(s2a_native_path "$shim")
+        native_obj=$(s2a_native_path "$work/shim.o")
+        native_archive=$(s2a_native_path "$work/result/libs2a_avc.a")
+        "$cc" -std=c11 -O2 -fPIC -I"$(s2a_native_path "$work/src/common")" -I"$(s2a_native_path "$work/src/decoder")" \
+            -c "$native_shim" -o "$native_obj" || return 1
+        llvm-ar qcL "$native_archive" "$(s2a_native_path "$work/obj/libavcdec.a")" "$native_obj" || return 1
+        llvm-ranlib "$native_archive"
         cp "$work/src/LICENSE" "$work/src/NOTICE" "$work/result/"
         printf 'AOSP libavc %s\ncommit=%s\ncontent_sha256=%s\narchive_sha256=%s\nbuild_key=%s\n' \
             "$avc_tag" "$avc_commit" "$avc_content_sha" "$(s2a_sha256 "$work/source.tar.gz" | cut -d' ' -f1)" "$key" > "$work/result/SOURCE.txt"

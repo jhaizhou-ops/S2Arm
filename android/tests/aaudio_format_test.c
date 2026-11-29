@@ -13,6 +13,7 @@ int s2a_capacity_call_wide(int (*operation)(void *), void *argument, int *result
 static AAudioStream stream;
 static AAudioStreamBuilder builder;
 static int actual_format, actual_rate = 48000, actual_channels = 2, closed, starts, pauses;
+static int start_result, sharing_now = AAUDIO_SHARING_MODE_EXCLUSIVE, sharing_requested = -1;
 static void (*error_callback)(AAudioStream *, void *, aaudio_result_t);
 static void *error_user;
 static aaudio_data_callback_result_t (*data_callback)(AAudioStream *, void *, void *, int32_t);
@@ -21,16 +22,17 @@ int eventfd(unsigned int v, int flags) { (void)v; (void)flags; return open("/dev
 int __android_log_print(int level, const char *tag, const char *fmt, ...) { (void)level; (void)tag; (void)fmt; return 0; }
 aaudio_result_t AAudio_createStreamBuilder(AAudioStreamBuilder **b) { *b=&builder; return 0; }
 #define SETTER(name) void AAudioStreamBuilder_set##name(AAudioStreamBuilder *b, int v) { (void)b; (void)v; }
-SETTER(Direction) SETTER(Format) SETTER(SampleRate) SETTER(ChannelCount) SETTER(PerformanceMode) SETTER(SharingMode) SETTER(Usage) SETTER(ContentType)
+SETTER(Direction) SETTER(Format) SETTER(SampleRate) SETTER(ChannelCount) SETTER(PerformanceMode) SETTER(Usage) SETTER(ContentType)
+void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder *b, int v) { (void)b; sharing_requested = v; }
 void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder *b, aaudio_data_callback_result_t (*cb)(AAudioStream *, void *, void *, int32_t), void *u) { (void)b; data_callback=cb; data_user=u; }
 void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder *b, void (*cb)(AAudioStream *, void *, aaudio_result_t), void *u) { (void)b; error_callback=cb; error_user=u; }
-int AAudioStreamBuilder_openStream(AAudioStreamBuilder *b, AAudioStream **s) { (void)b; *s=&stream; return 0; }
+int AAudioStreamBuilder_openStream(AAudioStreamBuilder *b, AAudioStream **s) { (void)b; *s=&stream; sharing_now=sharing_requested; return 0; }
 void AAudioStreamBuilder_delete(AAudioStreamBuilder *b) { (void)b; }
 #define GETTER(name, value) int AAudioStream_get##name(AAudioStream *s) { (void)s; return (value); }
-GETTER(Format, actual_format) GETTER(SampleRate, actual_rate) GETTER(ChannelCount, actual_channels) GETTER(FramesPerBurst, 128) GETTER(XRunCount, 0) GETTER(BufferSizeInFrames, 256) GETTER(SharingMode, 0)
+GETTER(Format, actual_format) GETTER(SampleRate, actual_rate) GETTER(ChannelCount, actual_channels) GETTER(FramesPerBurst, 128) GETTER(XRunCount, 0) GETTER(BufferSizeInFrames, 256) GETTER(SharingMode, sharing_now) GETTER(State, start_result ? AAUDIO_STREAM_STATE_DISCONNECTED : AAUDIO_STREAM_STATE_OPEN)
 int AAudioStream_close(AAudioStream *s) { (void)s; closed++; return 0; }
 int AAudioStream_setBufferSizeInFrames(AAudioStream *s, int n) { (void)s; return n; }
-int AAudioStream_requestStart(AAudioStream *s) { (void)s; starts++; return 0; }
+int AAudioStream_requestStart(AAudioStream *s) { (void)s; starts++; return start_result; }
 int AAudioStream_requestPause(AAudioStream *s) { (void)s; pauses++; return 0; }
 int AAudioStream_requestStop(AAudioStream *s) { (void)s; return 0; }
 int main(void) {
@@ -83,5 +85,23 @@ int main(void) {
     actual_format=AAUDIO_FORMAT_PCM_FLOAT;
     assert(s2a_aaudio_open(S2A_PCM_F32, 48000, 2, 10, &a)==0);
     s2a_aaudio_close(a);
-    puts("AAudio format: mismatch rejected and closed on open/reopen; matching i16/f32 accepted");
+    /* An exclusive stream that dies on its first start (no error callback) is reopened shared. */
+    starts=0; closed=0; start_result=AAUDIO_ERROR_INVALID_STATE;
+    assert(s2a_aaudio_open(S2A_PCM_F32, 48000, 2, 10, &a)==0 && sharing_now==AAUDIO_SHARING_MODE_EXCLUSIVE);
+    assert(s2a_aaudio_start(a)==AAUDIO_ERROR_INVALID_STATE && starts==1);
+    start_result=0;
+    s2a_aaudio_service(a);
+    assert(closed==1 && sharing_now==AAUDIO_SHARING_MODE_SHARED && starts==2);
+    struct s2a_aaudio_stats st; s2a_aaudio_stats(a,&st);
+    assert(st.reopens==1);
+    /* A refused start inside service is also reopened, and stays shared. */
+    s2a_aaudio_set_foreground(0); s2a_aaudio_service(a);
+    start_result=AAUDIO_ERROR_INVALID_STATE;
+    s2a_aaudio_set_foreground(1); s2a_aaudio_service(a);
+    assert(starts==3);
+    start_result=0;
+    s2a_aaudio_service(a);
+    assert(closed==2 && sharing_now==AAUDIO_SHARING_MODE_SHARED && starts==4);
+    s2a_aaudio_close(a);
+    puts("AAudio format: mismatch rejected and closed on open/reopen; matching i16/f32 accepted; refused start reopens shared");
 }

@@ -252,7 +252,7 @@ static void pipe_shape(uint32_t cf[8], uint32_t *dfmt, uint32_t *sfmt, uint32_t 
     *samples = c0 ? (uint32_t)c0->d.samples : P.rt.depth ? (uint32_t)P.rt.depth->d.samples : 0;
 }
 
-// ---------- 待折清除的挂起（开关 debug.s2a.nvk_clear_park，缺省 1；0 = 旧行为）----------
+// ---------- 待折清除的挂起（开关 debug.s2a.nvk_clear_park；缺省见 park_default：高通 Vulkan 0，其余 1；0 = 旧行为）----------
 // 整屏清除不编码任何东西，只表示「这个附件下一次被当附件时载入成这个值」。旧做法是换目标 / 提交收尾时为它开一个只做清除的通道
 //（真机每帧 159 个通道里 132.7 个是 0–1 笔，换目标结束 135.4 次）。现在把清除挂起，等下一个把它当附件的通道吃掉（load = CLEAR）：
 // 一个通道可以同时吃掉好几个目标的清除，纯清除通道就没了。
@@ -270,7 +270,20 @@ static struct {                        // 目标组：附件表 + 快照（照 P
     uint8_t used; uint64_t seq; p_set_rt rt; tex_t kept[9];
 } g_pkg[PK_GRP];
 static uint64_t g_pk_seq;
-static int park_on(void) { return nvn_plat_flag("nvk_clear_park", 1) != 0; }
+// 缺省值按设备定：高通 Vulkan（厂商号 0x5143）缺省关（11-25 SM-A9080 / Adreno 640 私有驱动：整屏清除挂起、折进同一通道带绘制的
+//   load = CLEAR 后，透明遍第二颜色目标（RGBA8）的颜色分量没按清除值起步，场景合成把它整片加上 → 玩家周围整片白；
+//   同一局运行中把开关切成 0（清除先单开一个只做清除的通道落地）画面立即正常、切回 1 立即复现。对照 iOS 回放语义表 E.1 / E.6）。
+//   其余设备缺省照旧开。后端没开（取不到能力）时按开处理且不缓存。显式设了开关以开关为准。
+static int park_default(void) {
+    static int d = -1;
+    if (d >= 0) return d;
+    nvn_gpu_caps cp; nvn_gpu_caps_get(&cp);
+    if (!cp.api) return 1;
+    d = cp.api == NVN_GPU_API_VULKAN && cp.vendor_id == 0x5143u ? 0 : 1;
+    if (!d) nvn_plat_log(NVN_PLAT_LOG_INFO, "pass", "高通 Vulkan：待折清除缺省关（整屏清除先单开清除通道落地；debug.s2a.nvk_clear_park=1 可强开）");
+    return d;
+}
+static int park_on(void) { return nvn_plat_flag("nvk_clear_park", park_default()) != 0; }
 
 // 槽的子资源身份：贴图序号 + 级 + 层
 static void slot_id(const tex_t *t, int has_v, const view_t *v, uint64_t *ser, uint32_t *lv, uint32_t *ly) {
@@ -665,4 +678,11 @@ void rp_pass_reset(void) {
     memset(g_sh, 0, sizeof g_sh);
 }
 int rp_pass_is_open(void) { return P.open; }
+void rp_pass_rt_save(struct rp_pass_rt_saved *o) { o->rt = P.rt; memcpy(o->kept, P.kept, sizeof o->kept); o->has_rt = P.has_rt; }
+void rp_pass_rt_load(nvn_gpu_cmd c, const struct rp_pass_rt_saved *o) {
+    if (P.open) rp_pass_end(c);
+    P.rt = o->rt; memcpy(P.kept, o->kept, sizeof P.kept); P.has_rt = o->has_rt;
+    for (int i = 0; i < 8; i++) if (P.rt.color[i]) P.rt.color[i] = &P.kept[i];   // 快照指针指回自己这份（同 rp_pass_set_rt）
+    if (P.rt.depth) P.rt.depth = &P.kept[8];
+}
 const p_set_rt *rp_pass_target(void) { return P.has_rt ? &P.rt : NULL; }

@@ -2,7 +2,9 @@ package org.s2arm.android;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -26,6 +28,7 @@ public final class LibraryActivity extends Activity {
     private android.widget.ScrollView moreScroll;
     private LibraryShelf shelf;
     private CheckBox fpsOverlay;
+    private View dismissOverlay;
     private final Set<String> listed = new HashSet<>();
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -42,6 +45,9 @@ public final class LibraryActivity extends Activity {
     // Bundle name waiting for the system file picker (kept across activity recreation).
     private String pendingSave;
     private static final String STATE_PENDING_SAVE = "pendingDiagnosticSave";
+    private android.window.OnBackInvokedCallback libraryBackCallback;
+    private boolean libraryBackRegistered;
+    // A caller opts in to consuming one direct child of files/import/.
     // A caller opts in to consuming one direct child of files/import/.
     public static final String EXTRA_IMPORT_STAGING = "org.s2arm.android.IMPORT_STAGING";
     /** 电脑直传资源包（ImportReceiver）：开本地套接字 s2arm-import.&lt;包名&gt;，只收 adb（shell uid）连进来的一次传输。 */
@@ -145,6 +151,12 @@ public final class LibraryActivity extends Activity {
         modsNote.setText(R.string.mods_note); modsNote.setTextColor(0xFFB0B0B0); modsNote.setTextSize(12);
         more.addView(modsNote);
         panelWidth = Math.round(320 * density);
+        dismissOverlay = new View(this);
+        dismissOverlay.setLayoutParams(new android.widget.FrameLayout.LayoutParams(-1, -1));
+        dismissOverlay.setBackgroundColor(0x00000000);
+        dismissOverlay.setVisibility(View.GONE);
+        dismissOverlay.setOnClickListener(v -> setMoreVisible(false));
+        root.addView(dismissOverlay, new android.widget.FrameLayout.LayoutParams(-1, -1, android.view.Gravity.START));
         root.addView(moreScroll, new android.widget.FrameLayout.LayoutParams(panelWidth, -1, android.view.Gravity.END));   // 在 column 之后加：面板盖在提示和状态行上面
         notice = new LinearLayout(this); notice.setOrientation(LinearLayout.VERTICAL); notice.setVisibility(android.view.View.GONE);
         notice.setPadding(pad, pad / 2, pad, pad / 2); notice.setBackgroundColor(0xE6332A12);
@@ -179,15 +191,33 @@ public final class LibraryActivity extends Activity {
                 shelf.addGame(titleId, name, art);
             }); }
         });
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Only register while panel is open; unregister when closed to avoid blocking default back
+            libraryBackCallback = this::onLibraryBack;
+        }
     }
 
     private void toggleMore() {
-        boolean open = moreScroll.getVisibility() == android.view.View.GONE;
-        moreScroll.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
+        setMoreVisible(moreScroll.getVisibility() == android.view.View.GONE);
+    }
+
+    private void setMoreVisible(boolean visible) {
+        moreScroll.setVisibility(visible ? android.view.View.VISIBLE : android.view.View.GONE);
+        dismissOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
         // 面板开着时提示让出右边：三个按钮都露在面板左边，面板最下面几行也点得到
-        noticeParams.setMarginEnd(open ? panelWidth : 0);
+        noticeParams.setMarginEnd(visible ? panelWidth : 0);
         notice.setLayoutParams(noticeParams);
-        if (open) openMods(shelf.selectedId());
+        if (Build.VERSION.SDK_INT >= 33 && libraryBackCallback != null) {
+            if (visible && !libraryBackRegistered) {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, libraryBackCallback);
+                libraryBackRegistered = true;
+            } else if (!visible && libraryBackRegistered) {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(libraryBackCallback);
+                libraryBackRegistered = false;
+            }
+        }
+        if (visible) openMods(shelf.selectedId());
     }
 
     // ---- 资源替换类 mod ----
@@ -648,5 +678,25 @@ public final class LibraryActivity extends Activity {
         if (request == ASK_LEGACY_READ && results.length == 1 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
             pickInPlace();
     }
-    @Override protected void onDestroy() { if (library != null) library.close(); super.onDestroy(); }
+
+    private void onLibraryBack() { setMoreVisible(false); }
+
+    // Legacy back events; API 33+ gestures use libraryBackCallback while the panel is open.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (moreScroll.getVisibility() == android.view.View.VISIBLE) {
+            setMoreVisible(false);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && libraryBackRegistered) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(libraryBackCallback);
+            libraryBackRegistered = false;
+        }
+        if (library != null) library.close();
+        super.onDestroy();
+    }
 }

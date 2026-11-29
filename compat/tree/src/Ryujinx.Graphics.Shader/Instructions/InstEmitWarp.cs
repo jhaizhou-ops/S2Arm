@@ -1,6 +1,7 @@
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;
+using System.Collections.Generic;
 using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
 using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
 
@@ -32,6 +33,20 @@ namespace Ryujinx.Graphics.Shader.Instructions
             Operand srcB = op.BFixShfl ? Const(op.SrcBImm) : GetSrcReg(context, op.SrcB);
             Operand srcC = op.CFixShfl ? Const(op.SrcCImm) : GetSrcReg(context, op.SrcC);
 
+            // Maxwell's four-lane BFLY exchange is a pixel-quad operation in a
+            // fragment shader. Do not require fragment-stage subgroup support
+            // for the constant horizontal/vertical quad-neighbour forms.
+            if (context.TranslatorContext.Stage == ShaderStage.Fragment &&
+                context.TranslatorContext.Options.TargetLanguage == TargetLanguage.Spirv &&
+                op.ShflMode == ShflMode.Bfly && op.BFixShfl && op.CFixShfl &&
+                op.SrcCImm == 0x1c03 && op.SrcBImm is 1 or 2 && IsQuadUniformPrefix(context))
+            {
+                Operand result = EmitFragmentQuadExchange(context, srcA, op.SrcBImm == 2);
+                context.Copy(GetDest(op.Dest), result);
+                context.Copy(pred, Const(IrConsts.True));
+                return;
+            }
+
             (Operand res, Operand valid) = op.ShflMode switch
             {
                 ShflMode.Idx => context.Shuffle(srcA, srcB, srcC),
@@ -43,6 +58,147 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             context.Copy(GetDest(op.Dest), res);
             context.Copy(pred, valid);
+        }
+
+        private static bool IsQuadUniformPrefix(EmitterContext context)
+        {
+            // Derivatives are undefined under non-uniform control flow. Do not
+            // change a legal divergent SHFL into a derivative. Prove all control
+            // decisions in the emitted prefix uniform, rather than guessing from
+            // a constant shuffle mask. Reject calls and relevant loops conservatively.
+            if (context.IsNonMain || context.CurrBlock == null) return false;
+
+            // A loop elsewhere in the function does not make this exchange
+            // divergent. Reject a cycle that can revisit the current block;
+            // already-emitted backedges are independently rejected by Route.
+            HashSet<Block> visitedBlocks = new() { context.CurrBlock };
+            Stack<Block> pendingBlocks = new(context.CurrBlock.Successors);
+            while (pendingBlocks.TryPop(out Block block))
+            {
+                if (block == context.CurrBlock) return false;
+                if (!visitedBlocks.Add(block)) continue;
+                foreach (Block successor in block.Successors) pendingBlocks.Push(successor);
+            }
+
+            HashSet<object> state = new();
+            Dictionary<Operand, HashSet<object>> incoming = new();
+            HashSet<Operand> labels = new();
+            object Key(Operand value) => value.Type == OperandType.Register ? value.Value : value;
+            bool Uniform(Operand value) => value.Type is OperandType.Constant or OperandType.ConstantBuffer || state.Contains(Key(value));
+            bool Route(Operand label)
+            {
+                if (label == null || labels.Contains(label)) return false;
+                if (incoming.TryGetValue(label, out HashSet<object> previous)) previous.IntersectWith(state);
+                else incoming.Add(label, new HashSet<object>(state));
+                return true;
+            }
+
+            for (int index = 0; index < context.OperationsCount; index++)
+            {
+                Operation operation = context.GetOperation(index);
+                Instruction inst = operation.Inst & Instruction.Mask;
+                if (inst == Instruction.MarkLabel)
+                {
+                    labels.Add(operation.Dest);
+                    if (incoming.TryGetValue(operation.Dest, out HashSet<object> joined))
+                    {
+                        if (state == null) state = new HashSet<object>(joined);
+                        else state.IntersectWith(joined);
+                    }
+                    continue;
+                }
+                if (state == null) continue;
+                if (inst is Instruction.BranchIfFalse or Instruction.BranchIfTrue)
+                {
+                    if (!Uniform(operation.GetSource(0)))
+                    {
+                        // A completed predicated straight-line region has
+                        // reconverged before this exchange. Do not infer this
+                        // for nested control flow, calls, exits or open regions.
+                        int join = -1;
+                        for (int next = index + 1; next < context.OperationsCount; next++)
+                        {
+                            Operation candidate = context.GetOperation(next);
+                            Instruction candidateInst = candidate.Inst & Instruction.Mask;
+                            if (candidateInst == Instruction.MarkLabel && candidate.Dest == operation.Dest)
+                            {
+                                join = next;
+                                break;
+                            }
+                            if (candidateInst is Instruction.MarkLabel or Instruction.Branch or
+                                Instruction.BranchIfFalse or Instruction.BranchIfTrue or Instruction.Call or
+                                Instruction.Return or Instruction.Discard or Instruction.LoopBreak or Instruction.LoopContinue)
+                                return false;
+                        }
+                        if (join < 0) return false;
+
+                        // Even a constant written in only some lanes is not
+                        // uniform after the join. Preserve only untouched facts.
+                        for (int next = index + 1; next < join; next++)
+                        {
+                            Operation candidate = context.GetOperation(next);
+                            for (int dest = 0; dest < candidate.DestsCount; dest++)
+                                state.Remove(Key(candidate.GetDest(dest)));
+                        }
+                        index = join - 1;
+                        continue;
+                    }
+                    if (!Route(operation.Dest)) return false;
+                    continue;
+                }
+                if (inst == Instruction.Branch)
+                {
+                    if (!Route(operation.Dest)) return false;
+                    state = null;
+                    continue;
+                }
+                if (inst is Instruction.Call or Instruction.Discard or Instruction.LoopBreak or Instruction.LoopContinue) return false;
+                if (inst == Instruction.Return) { state = null; continue; }
+
+                bool uniform = inst == Instruction.Load
+                    ? operation.StorageKind == StorageKind.ConstantBuffer
+                    : inst is Instruction.Copy or Instruction.Add or Instruction.Subtract or Instruction.Multiply or
+                        Instruction.BitwiseAnd or Instruction.BitwiseOr or Instruction.BitwiseExclusiveOr or Instruction.BitwiseNot or
+                        Instruction.ShiftLeft or Instruction.ShiftRightS32 or Instruction.ShiftRightU32 or
+                        Instruction.BitfieldExtractS32 or Instruction.BitfieldExtractU32 or Instruction.BitfieldInsert or
+                        Instruction.CompareEqual or Instruction.CompareNotEqual or Instruction.CompareLess or Instruction.CompareLessOrEqual or
+                        Instruction.CompareGreater or Instruction.CompareGreaterOrEqual or Instruction.CompareLessU32 or
+                        Instruction.CompareLessOrEqualU32 or Instruction.CompareGreaterU32 or Instruction.CompareGreaterOrEqualU32 or
+                        Instruction.LogicalAnd or Instruction.LogicalOr or Instruction.LogicalExclusiveOr or Instruction.LogicalNot or
+                        Instruction.ConditionalSelect or Instruction.Negate or Instruction.Absolute or Instruction.Floor or
+                        Instruction.ConvertFP32ToS32 or Instruction.ConvertFP32ToU32 or Instruction.ConvertS32ToFP32 or Instruction.ConvertU32ToFP32;
+                for (int source = 0; uniform && source < operation.SourcesCount; source++) uniform &= Uniform(operation.GetSource(source));
+                for (int dest = 0; dest < operation.DestsCount; dest++)
+                {
+                    object key = Key(operation.GetDest(dest));
+                    if (uniform) state.Add(key);
+                    else state.Remove(key);
+                }
+            }
+            return state != null;
+        }
+
+        private static Operand EmitFragmentQuadExchange(EmitterContext context, Operand value, bool vertical)
+        {
+            // A raw float derivative is not a bitwise shuffle: cancellation,
+            // denormals, infinities and NaN payloads would corrupt register bits.
+            // Exchange two unsigned 16-bit halves instead. Their conversion,
+            // difference and reconstruction are exact in binary32 (<= 65535).
+            Operand coord = context.Load(StorageKind.Input, IoVariable.FragmentCoord, null, Const(vertical ? 1 : 0));
+            Operand parity = context.BitwiseAnd(context.FP32ConvertToS32(context.FPFloor(coord)), Const(1));
+            Operand sign = context.ConditionalSelect(parity, ConstF(-1f), ConstF(1f));
+
+            Operand ExchangeHalf(Operand half)
+            {
+                Operand floating = context.IConvertU32ToFP32(half);
+                Operand difference = context.Add(vertical ? Instruction.Ddy : Instruction.Ddx, Local(), floating);
+                Operand exchanged = context.FPAdd(floating, context.FPMultiply(sign, difference));
+                return context.FP32ConvertToU32(exchanged);
+            }
+
+            Operand low = ExchangeHalf(context.BitwiseAnd(value, Const(0xffff)));
+            Operand high = ExchangeHalf(context.ShiftRightU32(value, Const(16)));
+            return context.BitwiseOr(low, context.ShiftLeft(high, Const(16)));
         }
 
         public static void Vote(EmitterContext context)
