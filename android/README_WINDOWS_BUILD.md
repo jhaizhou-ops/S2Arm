@@ -27,7 +27,7 @@ This directory contains Windows ARM64 native build tools for S2Arm Android APK g
 
 ```bat
 # Interactive
-cd C:\Game\ARM64\NSwitch\S2Arm\android\tools
+cd <repo>\android\tools
 install_deps.bat --all
 
 # Or specify paths
@@ -161,7 +161,7 @@ This prevents overwriting previous builds and enables traceability.
 
 ```bat
 :: In project root
-cd C:\Game\ARM64\NSwitch\S2Arm
+cd <repo>
 .\gradlew.bat :app:assembleDebug
 
 :: Or using the wrapper script
