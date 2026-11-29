@@ -531,6 +531,23 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         device_ext[device_ext_count++] = "VK_EXT_sampler_filter_minmax";
     }
     fprintf(stderr, "[s2a] vk sampler minmax: enabled=%d image_mapping=%d\n", out->sampler_minmax_enabled, out->minmax_image_mapping);
+    // 子组大小范围（只查，不启用扩展）：backend_vulkan.c 在计算子组能比 64 宽的设备（Adreno 7xx）上缺省关 warp 32 仿真改写。
+    if (has_device_extension(out->physical, "VK_EXT_subgroup_size_control")) {
+        VkPhysicalDeviceSubgroupSizeControlPropertiesEXT sp = {0};
+        sp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 p2 = {0};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &sp;
+        vkGetPhysicalDeviceProperties2(out->physical, &p2);
+        out->min_subgroup_size = sp.minSubgroupSize;
+        out->max_subgroup_size = sp.maxSubgroupSize;
+    }
+    fprintf(stderr, "[s2a] vk subgroup size range: min=%u max=%u（0 = 没有子组大小控制扩展）\n",
+            out->min_subgroup_size, out->max_subgroup_size);
+    // 可变格式的图带格式清单（backend_vulkan.c「UBWC 与可变格式」）：只是声明，启用它不改变任何既有行为
+    out->image_format_list_enabled = has_device_extension(out->physical, "VK_KHR_image_format_list") && device_ext_count < 20;
+    if (out->image_format_list_enabled) device_ext[device_ext_count++] = "VK_KHR_image_format_list";
+    fprintf(stderr, "[s2a] vk image format list: enabled=%d\n", out->image_format_list_enabled);
     out->device_extension_count = device_ext_count;
 
     // #975：NVN 16 位打包格式的路由（格式表在 nvn_vk_format.c 的 k_p16，弱引用同 #398 深度替换）。

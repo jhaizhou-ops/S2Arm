@@ -223,6 +223,11 @@ int s2a_focus_suspend(void) { return atomic_load(&g_focus_suspend); }
 // 底座：-1 = 平台壳没设过（服务层用起局值 S2A_DOCKED）；0 掌机、1 主机
 void s2a_console_mode_set(int docked) { atomic_store(&g_console_mode, docked ? 1 : 0); }
 int s2a_console_mode(void) { return atomic_load(&g_console_mode); }         // 导出给 C#（接口 v2.15）
+// 性能模式刷新（接口 v2.18）：原生层（帧率表的 3D 渲染比例，fps.c）改了游戏要重读的画面参数后请求一次；服务层每拍比序号，变了就给游戏发一次
+//   「性能模式变化」消息（不改掌机 / 主机），游戏走它自己处理模式切换的那条路重建渲染目标。序号只增不减
+static _Atomic unsigned g_perf_refresh;
+void s2a_perf_refresh_request(void) { atomic_fetch_add(&g_perf_refresh, 1); }
+unsigned s2a_perf_refresh_seq(void) { return atomic_load(&g_perf_refresh); }   // 导出给 C#（接口 v2.18）
 // 睡眠（与失焦分开）：iOS 进后台、Mac 系统睡眠 = 1；服务层据此向 psc 发休眠 / 唤醒请求（Mac 切窗口只失焦、不算睡眠）
 static _Atomic int g_host_sleep;
 void s2a_host_sleep_set(int sleeping) { atomic_store(&g_host_sleep, sleeping ? 1 : 0); }

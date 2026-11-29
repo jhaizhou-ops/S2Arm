@@ -142,6 +142,9 @@ void s2a_focus_suspend_set(int on);     // 服务层：游戏 SetOutOfFocusSuspe
 int  s2a_focus_suspend(void);           // 平台壳：失焦时据此冻结客机
 void s2a_console_mode_set(int docked);  // 平台壳：运行中切掌机 / 主机
 int  s2a_console_mode(void);            // 服务层：-1 没设过、0 掌机、1 主机；变了调 ChangeDockedModeState
+// 接口 v2.18：性能模式刷新。原生层请求（runtime/src/fps.c 3D 渲染比例改了），服务层每拍比序号、变了给游戏发一次性能模式变化消息（不改模式）
+void     s2a_perf_refresh_request(void);
+unsigned s2a_perf_refresh_seq(void);
 void s2a_host_sleep_set(int sleeping);  // 平台壳：iOS 进后台 / Mac 系统睡眠 = 1（切窗口不算）
 int  s2a_host_sleeping(void);           // 服务层：变了就向 psc 模块发休眠 / 唤醒请求
 // 接口 v2.17：客机冻结状态（Mac 失焦暂停 / iOS 后台 / 重启屏障）。服务层据此暂停或恢复声音渲染。

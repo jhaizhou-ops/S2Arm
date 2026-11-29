@@ -39,6 +39,12 @@
     <string name="console_mode_docked">运行模式：主机（点按切到掌机）</string>
     <string name="console_mode_switched">运行模式已切换。</string>
     <string name="console_mode_saved">运行模式已保存，下次启动游戏时生效。</string>
+    <string name="touch_d2_on">触屏：d2 战斗布局（点按换通用手柄）</string>
+    <string name="touch_d2_off">触屏：通用手柄（点按换 d2 战斗布局）</string>
+    <string name="fps60_off">60 帧：关（点按打开）</string>
+    <string name="fps60_on">60 帧：开（点按关闭）</string>
+    <string name="fps60_next_start">60 帧下次启动游戏时打开。只有带帧率表或帧率补丁的游戏才能跑得更快。</string>
+    <string name="fps60_switched_off">60 帧已关，回到游戏原本的帧率。</string>
 
     <!-- #528 第 15 项：玩家诊断包（库页） -->
     <string name="export_diagnostics">导出诊断包…</string>

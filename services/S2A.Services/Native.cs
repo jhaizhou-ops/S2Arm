@@ -94,6 +94,7 @@ namespace S2A.Services
         public static delegate*<int> HostFocused;      // 接口 v2.15：平台壳报的焦点（iOS 前台 / Mac 有焦点 = 1）；测试里为 null
         public static delegate*<int, void> FocusSuspendSet;   // 接口 v2.15：游戏焦点处理模式是否 AlwaysSuspend（失焦即冻结，AppletStateMgr）告诉平台壳
         public static delegate*<int> ConsoleMode;      // 接口 v2.15：平台壳设的掌机 0 / 主机 1，-1 = 没设过
+        public static delegate*<uint> PerfRefreshSeq;  // 接口 v2.18：原生层请求性能模式刷新的序号（变了 = 给游戏发一次性能模式变化）；测试里为 null
         public static delegate*<int> HostSleeping;     // 接口 v2.15：iOS 后台 / Mac 系统睡眠 = 1
         public static delegate*<int> GuestFrozen;      // 接口 v2.17：客机冻结状态；音频暂停跟随它，不跟随焦点本身
         public static delegate*<int> GfxMode;   // 双轨图形模式（runtime/include/s2a_gfx_mode.h）：0 通用 / 1 直连，起局判定后不变；测试里为 null
@@ -348,6 +349,7 @@ namespace S2A.Services
                 HostFocused = &Imports.s2a_host_focused;
                 FocusSuspendSet = &Imports.s2a_focus_suspend_set;
                 ConsoleMode = &Imports.s2a_console_mode;
+                PerfRefreshSeq = &Imports.s2a_perf_refresh_seq;
                 HostSleeping = &Imports.s2a_host_sleeping;
                 GuestFrozen = &Imports.s2a_guest_frozen;
                 BootMark = &Imports.s2a_boot_mark;
@@ -373,6 +375,9 @@ namespace S2A.Services
         internal static unsafe int NroMap(byte* sha256, ulong size, ulong bss, ulong* mapped) => Imports.s2a_nro_map(sha256, size, bss, mapped);
         internal static int NroUnmap(ulong mapped) => Imports.s2a_nro_unmap(mapped);
         internal static unsafe int NroKeep(byte* sha256, byte* data, ulong size) => Imports.s2a_nro_keep(sha256, data, size);
+        // d2 多页背包（runtime/src/fps.c）：存档目录挂载 / 提交前写边车（Host.HookNro 登记进 S2AHooks.SaveMounted / SaveBeforeCommit）
+        internal static unsafe void BagSaveMounted(byte* dir) => Imports.s2a_bag_save_mounted(dir);
+        internal static unsafe int BagBeforeCommit(byte* working) => Imports.s2a_bag_before_commit(working);
 
         internal static class Imports
         {
@@ -380,6 +385,8 @@ namespace S2A.Services
 
             [DllImport(Lib)] public static extern unsafe int s2a_nro_map(byte* sha256, ulong size, ulong bss, ulong* mapped);
             [DllImport(Lib)] public static extern int s2a_nro_unmap(ulong mapped);
+            [DllImport(Lib)] public static extern unsafe void s2a_bag_save_mounted(byte* dir);
+            [DllImport(Lib)] public static extern unsafe int s2a_bag_before_commit(byte* working);
             [DllImport(Lib)] public static extern unsafe int s2a_nro_keep(byte* sha256, byte* data, ulong size);
 
             [DllImport(Lib)] public static extern uint s2a_handle_new(uint kind, ulong cookie);
@@ -405,6 +412,7 @@ namespace S2A.Services
             [DllImport(Lib)] public static extern int s2a_host_focused();
             [DllImport(Lib)] public static extern void s2a_focus_suspend_set(int on);
             [DllImport(Lib)] public static extern int s2a_console_mode();
+            [DllImport(Lib)] public static extern uint s2a_perf_refresh_seq();
             [DllImport(Lib)] public static extern int s2a_host_sleeping();
             [DllImport(Lib)] public static extern int s2a_guest_frozen();
             [DllImport(Lib)] public static extern void s2a_boot_mark(byte* stage);

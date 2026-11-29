@@ -56,6 +56,12 @@ namespace Ryujinx.HLE
         // Game committed a file system (fsp-srv IFileSystem.Commit, i.e. a save): S2Arm records a marker in the touch-pad recording
         public static delegate*<void> SaveCommitted;
 
+        // d2 multi-page bag (native runtime/src/fps.c): SaveMounted(dir) is told each host save directory a save transaction opens
+        // (<…>/save/<id>, committed 0 / working 1); SaveBeforeCommit(working) runs inside the commit, before the working directory is cloned,
+        // so a sidecar the native layer writes there is committed atomically with the game's own files. UTF-8, NUL-terminated. Null = nothing.
+        public static delegate*<byte*, void> SaveMounted;
+        public static delegate*<byte*, int> SaveBeforeCommit;
+
         // A command under Services.Fs failed (S2AFsFail): command name, result + path(s), and whether it is red
         // (false = a probing result the game is expected to handle: path not found / already exists, save data not found)
         public static System.Action<string, string, bool> FsFailed;

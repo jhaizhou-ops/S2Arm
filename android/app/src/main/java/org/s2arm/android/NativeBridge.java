@@ -109,6 +109,25 @@ final class NativeBridge {
     static native int configureThreadedRenderer(String mode);
     /** 玩家画质选项：true = 高画质（上屏 EASU 放大等），false = 更省电。只能在宿主创建前设置。 */
     static native int configureHighQuality(boolean on);
+    /** 玩家 60 帧开关（四指菜单「60 帧」，偏好 display/fps60，缺省关）：起局设 S2A_FPS60。只能在宿主创建前设置；只有带我方帧率表或社区帧率补丁的游戏真有效果。 */
+    static native int configureFps60(boolean on);
+    /** 运行中切 60 帧（runtime/src/fps.c s2a_fps_set_enabled）：关立刻回游戏原帧率；开要出图间隔在起局就放开，所以起局关着时下次启动才完全生效。 */
+    static native void setFps60(boolean on);
+    /** d2 多页背包（runtime/src/fps.c）：请求换到第 page 页（1–10），游戏线程下一次检查时执行。 */
+    static native void bagRequest(int page);
+    /** d2 多页背包状态：活动页 1–10 | 0x100 停用 | 0x200 本局有角色；0 = 没有。 */
+    static native int bagStatus();
+    /** d2 HUD strip (skill bar + belt, game coords x 330..862, y 652..714 of 1280x720) as ARGB;
+     *  returns (w << 16) | h, 0 = none yet. meta[0] = capture number (grows by one per capture),
+     *  meta[1] = when it was recorded (SystemClock.uptimeMillis clock). force = capture on the next frame.
+     *  Calling it also tells the renderer to keep capturing (about once a second). */
+    static native int hudPixels(int[] out, long[] meta, boolean force);
+    /** d2 panel touch: phase 0 down / 1 move / 2 up / 3 cancel, x and y in 0..1 of the game picture. */
+    static native void uiEvent(int phase, int slot, float x, float y);
+    /** bit 0 = a game panel is open (touches go to the game's own UI), bit 1 = UI manager found, bit 2 = inventory open. */
+    static native int uiStatus();
+    /** Ask the game's own inventory sort (inventory panel must be open). */
+    static native void uiSort();
     /** 游戏宿主只提供 lease；不会启动诊断 presenter 或执行诊断自测。 */
     static native long createGame();
     /** 返回 0 表示启动 worker 已接收冻结输入，不代表 guest 已运行。 */

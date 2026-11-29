@@ -259,6 +259,17 @@ public class MainActivity extends Activity
             touchLayouts = new TouchLayoutStore(new File(getFilesDir(), "touch-layouts"),
                 gameMode ? getIntent().getStringExtra(GameActivity.TITLE_EXTRA) : null);
             loadTouchLayout();
+            touchPad.setD2Enabled(d2TouchPref());
+            if (d2Title()) touchPad.setBagHost(new TouchPadView.BagHost() {   // d2 多页背包翻页（runtime/src/fps.c）
+                @Override public int status() { return host != 0 ? NativeBridge.bagStatus() : 0; }
+                @Override public void request(int page) { if (host != 0) NativeBridge.bagRequest(page); }
+                @Override public int hud(int[] out, long[] meta, boolean force) { return host != 0 ? NativeBridge.hudPixels(out, meta, force) : 0; }
+            });
+            if (d2Title()) touchPad.setUiHost(new TouchPadView.UiHost() {   // d2 界面触屏（runtime/src/fps.c）
+                @Override public int status() { return host != 0 ? NativeBridge.uiStatus() : 0; }
+                @Override public void event(int phase, int id, float x, float y) { if (host != 0) NativeBridge.uiEvent(phase, id, x, y); }
+                @Override public void sort() { if (host != 0) NativeBridge.uiSort(); }
+            });
             frameRate = new FrameRateOverlay(this);
             root.addView(frameRate, fpsLayout);
             stallText = new TextView(this);
@@ -389,6 +400,11 @@ public class MainActivity extends Activity
                 error = NativeBridge.configureHighQuality(highQuality);
                 if (error != 0) throw new IllegalStateException("Quality configuration failed: " + error);
                 Log.i("S2Arm", "Quality: " + (highQuality ? "high" : "saver"));
+                // 玩家 60 帧开关（四指菜单「60 帧」，缺省关）：只有带我方帧率表 / 社区帧率补丁的游戏真有效果
+                boolean fps60 = getSharedPreferences("display", MODE_PRIVATE).getBoolean("fps60", false);
+                error = NativeBridge.configureFps60(fps60);
+                if (error != 0) throw new IllegalStateException("60 fps configuration failed: " + error);
+                Log.i("S2Arm", "60 fps: " + (fps60 ? "on" : "off"));
             }
             // Last configuration before host creation; the shared services read this
             // same process environment on their normal startup path.
@@ -1192,6 +1208,14 @@ public class MainActivity extends Activity
         updateTouchPad();
     }
 
+    /** d2 战斗触屏（D2Touch）只给 d2 这个标题；偏好 touch/d2layout，缺省开。 */
+    private boolean d2Title() {
+        return gameMode && "0100726014352000".equalsIgnoreCase(getIntent().getStringExtra(GameActivity.TITLE_EXTRA));
+    }
+    private boolean d2TouchPref() {
+        return d2Title() && getSharedPreferences("touch", MODE_PRIVATE).getBoolean("d2layout", true);
+    }
+
     /** Four-finger hold: the in-game touch menu (iOS: same gesture). No adb needed for any of it. */
     private void showTouchMenu() {
         if (touchPad == null || touchPad.editing() || isFinishing()) return;
@@ -1203,6 +1227,14 @@ public class MainActivity extends Activity
         boolean padShown = touchPad.controlsVisible();
         labels.add(getString(padShown ? R.string.touch_menu_hide_pad : R.string.touch_menu_show_pad));
         actions.add(() -> { touchMode = padShown ? "off" : "on"; updateTouchPad(); });
+        if (d2Title()) {   // d2 战斗触屏 ⇄ 通用手柄，立刻生效并记住
+            boolean d2 = touchPad.d2Enabled();
+            labels.add(getString(d2 ? R.string.touch_d2_on : R.string.touch_d2_off));
+            actions.add(() -> {
+                getSharedPreferences("touch", MODE_PRIVATE).edit().putBoolean("d2layout", !d2).apply();
+                touchPad.setD2Enabled(!d2);
+            });
+        }
         labels.add(getString(R.string.touch_menu_import)); actions.add(() -> pickTouchLayout(true));
         labels.add(getString(R.string.touch_menu_export)); actions.add(() -> pickTouchLayout(false));
         if (touchLayouts.file().isFile()) {
@@ -1212,6 +1244,17 @@ public class MainActivity extends Activity
             boolean on = touchPad.gameTouchEnabled();
             labels.add(getString(on ? R.string.touch_passthrough_on : R.string.touch_passthrough_off));
             actions.add(() -> setTouchPassthrough(!on, true));
+        }
+        if (gameMode && host != 0) {   // 60 帧：关立刻回原帧率；开要出图间隔起局放开，下次启动生效
+            android.content.SharedPreferences display = getSharedPreferences("display", MODE_PRIVATE);
+            boolean fps60 = display.getBoolean("fps60", false);
+            labels.add(getString(fps60 ? R.string.fps60_on : R.string.fps60_off));
+            actions.add(() -> {
+                display.edit().putBoolean("fps60", !fps60).apply();
+                if (fps60) NativeBridge.setFps60(false);
+                android.widget.Toast.makeText(this, fps60 ? R.string.fps60_switched_off : R.string.fps60_next_start,
+                    android.widget.Toast.LENGTH_LONG).show();
+            });
         }
         if (gameMode) {   // 运行模式：此前只有测试用的启动参数能切，玩家够不着
             boolean docked = storedConsoleMode() == BootSpec.ConsoleMode.DOCKED;
@@ -1452,10 +1495,10 @@ public class MainActivity extends Activity
     private void publishInput() {
         int buttons = gamepad.buttons(), lx = gamepad.leftX(), ly = gamepad.leftY(), rx = gamepad.rightX(), ry = gamepad.rightY();
         if (touchPad != null && touchPad.getVisibility() == android.view.View.VISIBLE) {
-            TouchPad t = touchPad.pad();
-            buttons |= t.buttons();
-            if (magnitude(t.leftX(), t.leftY()) > magnitude(lx, ly)) { lx = t.leftX(); ly = t.leftY(); }
-            if (magnitude(t.rightX(), t.rightY()) > magnitude(rx, ry)) { rx = t.rightX(); ry = t.rightY(); }
+            TouchPadView t = touchPad;   // d2 战斗态取 D2Touch，否则取通用手柄
+            buttons |= t.inputButtons();
+            if (magnitude(t.inputLeftX(), t.inputLeftY()) > magnitude(lx, ly)) { lx = t.inputLeftX(); ly = t.inputLeftY(); }
+            if (magnitude(t.inputRightX(), t.inputRightY()) > magnitude(rx, ry)) { rx = t.inputRightX(); ry = t.inputRightY(); }
         }
         if (touchLog && touchPad != null && touchPad.pad().layouts != loggedLayout) {
             loggedLayout = touchPad.pad().layouts;

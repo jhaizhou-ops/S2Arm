@@ -593,6 +593,8 @@ namespace S2A.Services
             Ryujinx.HLE.S2AHooks.NroMap = &Native.NroMap;
             Ryujinx.HLE.S2AHooks.NroUnmap = &Native.NroUnmap;
             Ryujinx.HLE.S2AHooks.NroKeep = &Native.NroKeep;
+            Ryujinx.HLE.S2AHooks.SaveMounted = &Native.BagSaveMounted;      // d2 多页背包边车（runtime/src/fps.c）
+            Ryujinx.HLE.S2AHooks.SaveBeforeCommit = &Native.BagBeforeCommit;
         }
 
         private static unsafe System.Memory<byte>? GuestViewOf(ulong va, int size) =>

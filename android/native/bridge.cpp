@@ -996,6 +996,71 @@ Java_org_s2arm_android_NativeBridge_configureHighQuality(JNIEnv *, jclass, jbool
 #endif
 }
 
+// 玩家 60 帧开关（四指菜单「60 帧」）：宿主创建前设 S2A_FPS60（runtime/src/fps.c / caps.c 起局读；caps.c 不覆盖已设的值）。玩家入口，发布包也认
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_configureFps60(JNIEnv *, jclass, jboolean on) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    if (g_game_host) return EBUSY;
+    return ::setenv("S2A_FPS60", on ? "1" : "0", 1) == 0 ? 0 : errno;
+#else
+    (void)on;
+    return ENOSYS;
+#endif
+}
+extern "C" void s2a_bag_request(int page);   // runtime/src/fps.c：d2 多页背包，请求换到第 page 页（1–10）
+extern "C" int s2a_bag_status(void);         // 活动页 1–10 | 0x100 停用 | 0x200 本局有角色；0 = 没有
+extern "C" JNIEXPORT void JNICALL
+Java_org_s2arm_android_NativeBridge_bagRequest(JNIEnv *, jclass, jint page) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    s2a_bag_request((int)page);
+#else
+    (void)page;
+#endif
+}
+// d2 界面触屏（runtime/src/fps.c「d2 界面触屏」）：界面态的触点交给游戏自己的界面管理器；背包整理
+extern "C" void s2a_ui_event(int phase, int slot, float x, float y) __attribute__((weak));
+extern "C" int s2a_ui_status(void) __attribute__((weak));
+extern "C" void s2a_ui_sort(void) __attribute__((weak));
+extern "C" JNIEXPORT void JNICALL
+Java_org_s2arm_android_NativeBridge_uiEvent(JNIEnv *, jclass, jint phase, jint slot, jfloat x, jfloat y) {
+    if (s2a_ui_event) s2a_ui_event((int)phase, (int)slot, (float)x, (float)y);
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_uiStatus(JNIEnv *, jclass) { return s2a_ui_status ? (jint)s2a_ui_status() : 0; }
+extern "C" JNIEXPORT void JNICALL
+Java_org_s2arm_android_NativeBridge_uiSort(JNIEnv *, jclass) { if (s2a_ui_sort) s2a_ui_sort(); }
+// d2 触屏：HUD 截条（技能栏 + 腰带，见 backend_vulkan_wsi.inc「HUD 截条」）；只在游戏运行时里有
+extern "C" int s2a_hud_pixels(uint32_t *out, int max, int64_t *meta, int force) __attribute__((weak));
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_hudPixels(JNIEnv *env, jclass, jintArray out, jlongArray meta, jboolean force) {
+    if (!s2a_hud_pixels || !out) return 0;
+    jsize n = env->GetArrayLength(out);
+    jint *p = env->GetIntArrayElements(out, nullptr);
+    if (!p) return 0;
+    int64_t m[2] = {0, 0};
+    int r = s2a_hud_pixels((uint32_t *)p, (int)n, m, force ? 1 : 0);
+    env->ReleaseIntArrayElements(out, p, r ? 0 : JNI_ABORT);
+    if (r && meta && env->GetArrayLength(meta) >= 2) { jlong v[2] = {(jlong)m[0], (jlong)m[1]}; env->SetLongArrayRegion(meta, 0, 2, v); }
+    return (jint)r;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_bagStatus(JNIEnv *, jclass) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    return (jint)s2a_bag_status();
+#else
+    return 0;
+#endif
+}
+extern "C" void s2a_fps_set_enabled(int on);   // runtime/src/fps.c：运行中切（没装表时什么都不做）
+extern "C" JNIEXPORT void JNICALL
+Java_org_s2arm_android_NativeBridge_setFps60(JNIEnv *, jclass, jboolean on) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    s2a_fps_set_enabled(on ? 1 : 0);
+#else
+    (void)on;
+#endif
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_org_s2arm_android_NativeBridge_configureReadonlyRangeCheck(JNIEnv *, jclass, jboolean enabled) {
 #ifdef S2A_ANDROID_GAME_RUNTIME

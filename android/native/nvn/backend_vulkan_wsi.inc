@@ -309,6 +309,80 @@ static nvn_gpu_rc wsi_encoded_target(struct nvn_gpu_surface_s *s, nvn_gpu_err *e
     return rc(NVN_GPU_OK);
 }
 
+// d2 触屏：HUD 截条（技能栏 + 腰带）。触屏层要的时候（近 3 秒问过），每秒最多在上屏命令里拷一次源图底部一条到
+// 主机可见缓冲（触屏层可要求「马上截一次」，最快 100 毫秒一次）。两块轮换：最新那块录下不足 200 毫秒（GPU 可能还没做完）
+// 就读上一块，所以从不等栅栏、不卡帧。坐标按游戏 1280x720 归一。
+#define HUD_X0 330
+#define HUD_Y0 652
+#define HUD_W  532
+#define HUD_H  62
+static struct { VkBuffer b[2]; VkDeviceMemory m[2]; void *p[2]; uint32_t w[2], h[2], seqb[2]; uint64_t tb[2]; int bgr[2]; int cur, init_failed, force;
+                uint64_t last_ns, want_ns; uint32_t seq; pthread_mutex_t mu; } g_hud = {.mu = PTHREAD_MUTEX_INITIALIZER};
+static uint64_t hud_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static int hud_alloc(int k) {
+    VkDeviceSize sz = (VkDeviceSize)HUD_W * 2 * HUD_H * 2 * 4;   // 源分辨率最高按 2 倍留
+    VkBufferCreateInfo bi = {0}; bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO; bi.size = sz; bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(g.d, &bi, NULL, &g_hud.b[k]) != VK_SUCCESS) return 0;
+    VkMemoryRequirements req; vkGetBufferMemoryRequirements(g.d, g_hud.b[k], &req);
+    uint32_t t = s2a_vk_memory_type(g.dev, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, NULL);
+    if (t == UINT32_MAX) return 0;
+    VkMemoryAllocateInfo ai = {0}; ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = req.size; ai.memoryTypeIndex = t;
+    if (vkAllocateMemory(g.d, &ai, NULL, &g_hud.m[k]) != VK_SUCCESS) return 0;
+    if (vkBindBufferMemory(g.d, g_hud.b[k], g_hud.m[k], 0) != VK_SUCCESS) return 0;
+    return vkMapMemory(g.d, g_hud.m[k], 0, VK_WHOLE_SIZE, 0, &g_hud.p[k]) == VK_SUCCESS;
+}
+// 源图处在 lay 布局时调用（blit 路径 TRANSFER_SRC，EASU 路径 GENERAL）。
+static void hud_capture(struct nvn_gpu_cmd_s *c, struct nvn_gpu_tex_s *st, const nvn_gpu_present_desc *d, VkImageLayout lay, int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+    uint64_t now = hud_now_ns();
+    if (!g_hud.want_ns || now - g_hud.want_ns > 3000000000ull || g_hud.init_failed || d->flip_y) return;
+    if (now - g_hud.last_ns < (g_hud.force ? 100000000ull : 1000000000ull)) return;
+    VkFormat f = st->format; int bgr;
+    if (f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_A8B8G8R8_UNORM_PACK32 || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32) bgr = 0;
+    else if (f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_B8G8R8A8_SRGB) bgr = 1;
+    else return;
+    pthread_mutex_lock(&g_hud.mu);
+    int k = g_hud.cur ^ 1;   // 覆盖较旧的那块：读者此刻要么读最新那块，要么（最新那块太新时）读这块——后者只在最新那块录下 200 毫秒内，而两次截取至少隔 100 毫秒，见 s2a_hud_pixels
+    if (!g_hud.b[k] && !hud_alloc(k)) { g_hud.init_failed = 1; pthread_mutex_unlock(&g_hud.mu); nvn_plat_log(NVN_PLAT_LOG_WARN, "gpu", "HUD 截条缓冲建不起来，停用"); return; }
+    int32_t x = sx + HUD_X0 * sw / 1280, y = sy + HUD_Y0 * sh / 720, w = HUD_W * sw / 1280, h = HUD_H * sh / 720;
+    if (w > HUD_W * 2) w = HUD_W * 2;
+    if (h > HUD_H * 2) h = HUD_H * 2;
+    if (w <= 0 || h <= 0) { pthread_mutex_unlock(&g_hud.mu); return; }
+    VkBufferImageCopy bc; memset(&bc, 0, sizeof bc);
+    bc.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, d->src->base_level, d->src->base_layer, 1};
+    bc.imageOffset = (VkOffset3D){x, y, 0}; bc.imageExtent = (VkExtent3D){(uint32_t)w, (uint32_t)h, 1};
+    vkCmdCopyImageToBuffer(c->cb, st->image, lay, g_hud.b[k], 1, &bc);
+    VkBufferMemoryBarrier mb; memset(&mb, 0, sizeof mb); mb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; mb.buffer = g_hud.b[k]; mb.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &mb, 0, NULL);
+    g_hud.w[k] = (uint32_t)w; g_hud.h[k] = (uint32_t)h; g_hud.bgr[k] = bgr;
+    g_hud.seqb[k] = ++g_hud.seq; g_hud.tb[k] = now;
+    g_hud.cur = k; g_hud.last_ns = now; g_hud.force = 0;
+    pthread_mutex_unlock(&g_hud.mu);
+}
+// 触屏层取截条：out 写 ARGB，返回 (w << 16) | h；0 = 还没有。meta[0] = 这块的序号（新截一次加 1），meta[1] = 录下的时刻
+// （CLOCK_MONOTONIC 毫秒，同 SystemClock.uptimeMillis）。force = 下一帧就截一次。顺便登记「我还要」。
+__attribute__((visibility("default"))) int s2a_hud_pixels(uint32_t *out, int max, int64_t *meta, int force) {
+    uint64_t now = hud_now_ns();
+    g_hud.want_ns = now;
+    int r = 0;
+    pthread_mutex_lock(&g_hud.mu);
+    if (force) g_hud.force = 1;
+    int k = g_hud.cur;
+    if (!g_hud.seqb[k] || now - g_hud.tb[k] < 200000000ull) k ^= 1;   // 最新那块太新：GPU 可能还没拷完，读上一块
+    if (g_hud.seqb[k] && now - g_hud.tb[k] >= 200000000ull && g_hud.p[k] && out && (int)(g_hud.w[k] * g_hud.h[k]) <= max) {
+        const uint8_t *s = g_hud.p[k]; uint32_t n = g_hud.w[k] * g_hud.h[k];
+        for (uint32_t i = 0; i < n; i++, s += 4) {
+            uint32_t r8 = g_hud.bgr[k] ? s[2] : s[0], b8 = g_hud.bgr[k] ? s[0] : s[2];
+            out[i] = 0xff000000u | r8 << 16 | (uint32_t)s[1] << 8 | b8;
+        }
+        r = (int)(g_hud.w[k] << 16 | g_hud.h[k]);
+        if (meta) { meta[0] = g_hud.seqb[k]; meta[1] = (int64_t)(g_hud.tb[k] / 1000000ull); }
+    }
+    pthread_mutex_unlock(&g_hud.mu);
+    return r;
+}
+
 // 合成一段：把源（crop 矩形）缩放到交换链图（dst 矩形，flip_y 可上下翻），末态转 PRESENT_SRC。
 // 返回 0 = 矩形越界。encode 时 target 是 sRGB 中间图，末段逐字节拷回交换链图。
 static int wsi_compose_blit(struct nvn_gpu_cmd_s *c, struct nvn_gpu_surface_s *s, uint32_t idx,
@@ -343,6 +417,7 @@ static int wsi_compose_blit(struct nvn_gpu_cmd_s *c, struct nvn_gpu_surface_s *s
         bl.dstOffsets[0] = (VkOffset3D){dx, dy, 0}; bl.dstOffsets[1] = (VkOffset3D){dx + dw, dy + dh, 1};
         VkFilter filt = d->filter && (fp->optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         vkCmdBlitImage(c->cb, st->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, filt);
+        hud_capture(c, st, d, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sx, sy, sw, sh);
     }
     if (encode) {
         wsi_swap_barrier(c->cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -437,8 +512,12 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
         { static const char *const nm[8] = {"建图", "要显存并绑定", "默认视图", "帧缓冲", "附件视图", "拆视图", "从帧缓冲表里摘", "拆贴图"}; int o = snprintf(b, sizeof b, "建拆细分（每帧毫秒 / 次，近 300 帧）：");
           for (int i = 0; i < 8 && o < (int)sizeof b - 40; i++) o += snprintf(b + o, sizeof b - (size_t)o, "%s%s %.2f / %.1f", i ? "、" : "", nm[i], __atomic_exchange_n(&g_life_ns[i], 0, __ATOMIC_RELAXED) / 300.0 / 1e6, __atomic_exchange_n(&g_life_n[i], 0, __ATOMIC_RELAXED) / 300.0);
           nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", b);
-          pthread_mutex_lock(&g_texmem_mu); uint64_t th = g_texmem_hit, tm_ = g_texmem_miss; g_texmem_hit = g_texmem_miss = 0; uint32_t tn = g_texmem_n; uint64_t tb = g_texmem_bytes; pthread_mutex_unlock(&g_texmem_mu);
-          snprintf(b, sizeof b, "贴图显存池（每帧，近 300 帧）：复用 %.1f 次、向驱动要 %.1f 次；池里现有 %u 块 %llu MB", th / 300.0, tm_ / 300.0, tn, (unsigned long long)(tb >> 20));
+          pthread_mutex_lock(&g_texmem_mu); uint32_t tn = 0; uint64_t tb = 0, images = 0;
+          for (int i = 0; i < S2A_SUB_MAX_BLOCKS; i++) if (g_texmem_pool.memory[i]) {
+              tn++; tb += g_texmem_pool.sub.blocks[i].size; images += g_texmem_pool.refs[i];
+          }
+          pthread_mutex_unlock(&g_texmem_mu);
+          snprintf(b, sizeof b, "贴图显存子分配池：现有 %u 块 %llu MB，承载 %llu 张在用贴图", tn, (unsigned long long)(tb >> 20), (unsigned long long)images);
           nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", b); }
         { uint64_t ns = __atomic_exchange_n(&g_pl_ns, 0, __ATOMIC_RELAXED), n = __atomic_exchange_n(&g_pl_n, 0, __ATOMIC_RELAXED), st = __atomic_exchange_n(&g_pl_steps, 0, __ATOMIC_RELAXED), cm = __atomic_exchange_n(&g_pl_cmp, 0, __ATOMIC_RELAXED);
           pthread_mutex_lock(&g_mu); const unsigned htn = g_pipe_ht_n, htc = g_pipe_cnt; pthread_mutex_unlock(&g_mu);
@@ -498,6 +577,11 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
       if (elig) { upscaled = wsi_compose_easu(c, s, idx, d, encode);
         if (!upscaled) nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", "上屏放大：这次不适用，回落缩放拷贝"); } }
     int ok = upscaled ? 1 : wsi_compose_blit(c, s, idx, st, d, &fp, encode, target);
+    if (upscaled) {   // EASU 路径源图留在 GENERAL：截条照拷（裁剪同 wsi_compose_blit 的约定）
+        int32_t sw = d->crop[2], sh = d->crop[3], sx = d->crop[0], sy = d->crop[1];
+        if (sw <= 0 || sh <= 0) { sx = sy = 0; sw = (int32_t)(st->w >> d->src->base_level); sh = (int32_t)(st->h >> d->src->base_level); }
+        hud_capture(c, st, d, VK_IMAGE_LAYOUT_GENERAL, sx, sy, sw, sh);
+    }
     // 内部段：摘出活动表，自己提交（等取图信号量、发呈现信号量），交给完成线程只做回收
     pthread_mutex_lock(&g_mu);
     { struct nvn_gpu_cmd_s **pp = &g.live; while (*pp && *pp != c) pp = &(*pp)->live_next; if (*pp) *pp = c->live_next; }
@@ -538,6 +622,7 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
     VkPresentTimeGOOGLE pt = { timing_id, 0 };
     VkPresentTimesInfoGOOGLE pts = { VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, pi.pNext, 1, &pt };
     if (timing_id) pi.pNext = &pts;
+    __atomic_add_fetch(&g_ts_presents, 1, __ATOMIC_RELAXED);   // 调试读数 nvk_gputime：下一个通道是新一帧的第 0 个
     r = vkQueuePresentKHR(g.queue, &pi);
     pthread_mutex_unlock(&g_submit_mu);
     s->presents++;

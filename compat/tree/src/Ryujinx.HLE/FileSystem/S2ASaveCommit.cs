@@ -165,6 +165,37 @@ namespace Ryujinx.HLE.FileSystem
             _base = SharedRef<ISaveDataFileSystem>.CreateMove(ref baseFileSystem);
             _dir = dir;
             _lock = LockFor(dir);
+            BagNotify(dir, false);   // d2 multi-page bag: the native layer learns where this save lives (S2AHooks.SaveMounted)
+        }
+
+        // S2AHooks.SaveMounted / SaveBeforeCommit with a UTF-8 path; a failure there is reported and never fails the mount or the commit
+        private static unsafe void BagNotify(string path, bool beforeCommit)
+        {
+            if (beforeCommit ? S2AHooks.SaveBeforeCommit == null : S2AHooks.SaveMounted == null)
+            {
+                return;
+            }
+
+            try
+            {
+                byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(path + "\0");
+
+                fixed (byte* p = utf8)
+                {
+                    if (beforeCommit)
+                    {
+                        S2AHooks.SaveBeforeCommit(p);
+                    }
+                    else
+                    {
+                        S2AHooks.SaveMounted(p);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Red($"存档事务：背包边车回调出错（{e.Message}），存档照常");
+            }
         }
 
         private static object LockFor(string dir) => _dirLocks.GetOrAdd(System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(dir)), static _ => new object());
@@ -360,6 +391,10 @@ namespace Ryujinx.HLE.FileSystem
                 }
 
                 ApplyPendingExtra(_dir);   // a previous commit's extra data that never landed
+
+                // d2 multi-page bag: the native layer may write the character's sidecar into the working directory now, so the clone below
+                // carries it and the swap commits it together with the game's own files (runtime/src/fps.c s2a_bag_before_commit)
+                BagNotify(working, true);
 
                 int errno = Txn.CloneTree(working, fresh);
 

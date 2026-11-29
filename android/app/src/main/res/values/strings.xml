@@ -44,6 +44,12 @@
     <string name="console_mode_docked">Console mode: docked (tap for handheld)</string>
     <string name="console_mode_switched">Console mode switched.</string>
     <string name="console_mode_saved">Console mode saved. It applies the next time the game starts.</string>
+    <string name="touch_d2_on">Touch: combat layout (tap for the generic pad)</string>
+    <string name="touch_d2_off">Touch: generic pad (tap for the combat layout)</string>
+    <string name="fps60_off">60 fps: off (tap to turn on)</string>
+    <string name="fps60_on">60 fps: on (tap to turn off)</string>
+    <string name="fps60_next_start">60 fps turns on the next time the game starts. Only games with a frame rate table or patch can run faster.</string>
+    <string name="fps60_switched_off">60 fps is off; back to the game\'s own frame rate.</string>
 
     <!-- Touch controls: the four-finger menu and the edit bar -->
     <string name="touch_menu_title">Touch controls</string>

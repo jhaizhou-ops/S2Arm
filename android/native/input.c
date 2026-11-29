@@ -25,9 +25,12 @@ void s2a_android_input_reset(void) {   // 失焦 / 换局：连排队的短按�
     const int32_t zero[4] = {0}; s2a_android_input_set(0, zero);
     pthread_mutex_lock(&lock); latch = 0; pthread_mutex_unlock(&lock);
 }
+// d2 界面触屏（runtime/src/fps.c）：界面态下要按的键（背包里按住 = A、NPC 选行的上 / 下 / A），只在游戏运行时里有
+uint32_t s2a_ui_pad_extra(void) __attribute__((weak));
 uint32_t s2a_android_input_read(int32_t sticks[4], uint64_t *timestamp_ns) {
+    uint32_t extra = s2a_ui_pad_extra ? s2a_ui_pad_extra() : 0;
     pthread_mutex_lock(&lock);
-    uint32_t buttons = current_buttons | latch;
+    uint32_t buttons = current_buttons | latch | extra;
     latch = 0;
     memcpy(sticks, current_sticks, sizeof current_sticks);
     if (timestamp_ns) *timestamp_ns = current_ns;

@@ -52,6 +52,9 @@ struct s2a_vk_device {
     int custom_border_enabled;
     int custom_border_without_format;
     uint32_t custom_border_max;
+    // 设备可用的子组大小范围（VK_EXT_subgroup_size_control 的属性，只查不启用；Adreno 7xx：64..128）。0 = 设备没有这条扩展
+    // （Adreno 6xx 等，子组固定为 subgroupSize）。backend_vulkan.c 据此决定 warp 32 仿真改写的缺省开关。
+    uint32_t min_subgroup_size, max_subgroup_size;
     // #976：VK_EXT_sampler_filter_minmax 已启用（采样器 min / max 归约）；minmax_image_mapping = filterMinmaxImageComponentMapping
     // （0 时仅 R 分量有定义，未证明分量使用前拒绝归约）。
     int sampler_minmax_enabled;
@@ -94,6 +97,8 @@ struct s2a_vk_device {
     int ahb_import_enabled;
     // B2：VK_GOOGLE_display_timing——present 带 presentID、回读每帧实际上屏时刻。
     int has_display_timing;
+    // VK_KHR_image_format_list（设备支持就启用）：可变格式的图附上「只会用到这几种格式」的清单，Adreno 才保留 UBWC 压缩
+    int image_format_list_enabled;
 };
 
 // #975：查格式特性（代替 vkGetPhysicalDeviceFormatProperties）。A4B4G4R4_EXT 不发查询，按 VK_EXT_4444_formats

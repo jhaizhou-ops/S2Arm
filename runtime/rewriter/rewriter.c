@@ -3726,6 +3726,36 @@ static void gen_fps_veneer(void* p) {
   emit(branch(here(), v->off + 4));
   put(v->off, branch(v->off, start)); /* B，不是 BL：跳板末尾自己跳回原位下一条 */
 }
+/* 观察点（fps 表 c 行种类 obs：c <模块> <偏移> obs <原字> <编号>）：原位改成 B 跳板，跳板 = 进门（门类 obs，参数 = 编号；宿主
+ * runtime/src/gate.c 按编号调登记的回调，回调可读改整套寄存器）→ 原样执行原指令 → 跳回下一条。原指令须与位置无关、不用翻译
+ * （不许跳转 / ADR / ADRP / 字面量 LDR / x18 / svc / tpidr），见 obs_check。编号 0–31。用途：在游戏线程上的确定位置做宿主侧的事（d2 多页背包）。 */
+typedef struct {
+  A off;
+  uint32_t w;
+  int id;
+} FpsObs;
+static void gen_fps_obs(void* p) {
+  FpsObs* o = p;
+  A start = here();
+  emit(STPRE(29, 30, 31, -16));
+  gatecall();
+  emit(BLR(30));
+  Gate q = {here(), o->off, "obs", o->id};
+  PUSH(g->gates, q);
+  emit(LDPOST(29, 30, 31, 16));
+  emit(o->w);
+  emit(branch(here(), o->off + 4));
+  put(o->off, branch(o->off, start));
+}
+static const char* cp_check(uint32_t w, A a);
+static const char* obs_check(uint32_t w, A off) {
+  if ((w & 0x7c000000u) == 0x14000000u) return "B / BL";
+  if ((w & 0xff000010u) == 0x54000000u || (w & 0x7e000000u) == 0x34000000u || (w & 0x7e000000u) == 0x36000000u) return "条件跳";
+  if ((w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd65f0000u) return "BR / BLR / RET";
+  if ((w & 0x1f000000u) == 0x10000000u) return "ADR / ADRP";
+  if ((w & 0x3b000000u) == 0x18000000u) return "字面量 LDR";
+  return cp_check(w, off);   /* 解不出 / 要翻译（x18、svc、tpidr） */
+}
 /* 体字 i（共 n 条）能不能原样搬进跳板：与位置无关的指令照搬；条件跳只许落在 [0, n]（n = 末尾的回跳）。不行返回原因 */
 static const char* fps_ven_check(uint32_t w, int i, int n) {
   if ((w & 0x7c000000u) == 0x14000000u) return "B / BL";
@@ -3790,7 +3820,7 @@ static void fps_rows(int phase) {
     if (!offs || !kind || !origs) { gap(0, "fps", "帧率表改指令行不全"); continue; }
     A off = strtoll(offs, NULL, 16);
     uint32_t orig = (uint32_t)strtoul(origs, NULL, 16);
-    int tramp = eq(kind, "bl_rec") || eq(kind, "veneer");
+    int tramp = eq(kind, "bl_rec") || eq(kind, "veneer") || eq(kind, "obs");
     if (tramp != (phase == 1)) continue;
     if (off < 0 || off % 4 || off + 4 > (A)g->text) { gap(off, "fps", "%s 点不在代码段", kind); continue; }
     if (iw(off) != orig) { gap(off, "fps", "%s 点原字 0x%x，表里写的是 0x%x（核过整组后又被同表别的行改过）", kind, iw(off), orig); continue; }
@@ -3839,6 +3869,21 @@ static void fps_rows(int phase) {
       if (!ok) { gap(off, "fps", "AssertionError: %s", g->error); continue; }
       done(off);
       bump("fps_veneer");
+      continue;
+    } else if (eq(kind, "obs")) {
+      char* e = NULL;
+      long id = a1 ? strtol(a1, &e, 10) : -1;
+      if (!a1 || *e || id < 0 || id > 31) { gap(off, "fps", "obs 编号 %s 不认（0–31）", a1 ? a1 : "-"); continue; }
+      const char* why = obs_check(orig, off);
+      if (why) { gap(off, "fps", "obs 原指令 0x%08x 不能搬进跳板（%s）", orig, why); continue; }
+      if (site_at(off) || consumed(off)) { gap(off, "fps", "obs 点已是改写点"); continue; }
+      FpsObs o = {off, orig, (int)id};
+      g->guarding = 1;
+      int ok = unit_run(off, gen_fps_obs, &o, NULL);
+      g->guarding = 0;
+      if (!ok) { gap(off, "fps", "AssertionError: %s", g->error); continue; }
+      done(off);
+      bump("fps_obs");
       continue;
     } else if (tramp) {
       int wt = fps_reg(a1, 'w'), slot = a2 ? atoi(a2) : -1;
@@ -4096,7 +4141,8 @@ static void code_rows(void) {
       if (sscanf(s, "%31s %79s", k, v) == 2 && eq(k, "build")) snprintf(build, sizeof(build), "%s", v);
       continue;
     }
-    if (!eq(sec, "code")) continue;
+    int data = eq(sec, "data");
+    if (!data && !eq(sec, "code")) continue;
     char *mod = strtok(s, " \t"), *offs = strtok(NULL, " \t"), *t, *origs = NULL, *news = NULL, *sigs = NULL;
     while ((t = strtok(NULL, " \t"))) {
       if (!strncmp(t, "orig=", 5)) origs = t + 5;
@@ -4114,7 +4160,9 @@ static void code_rows(void) {
     int no = origs ? cp_hex(origs, strlen(origs), ob, NULL, 64) : -1, nn = news ? cp_hex(news, strlen(news), nb, NULL, 64) : -1, npre = 0, npost = 0;
     char* e = NULL;
     A off = offs ? (A)strtoll(offs, &e, 16) : -1;
-    const char* bad = !offs || !e || *e ? "偏移看不懂" : no <= 0 || nn != no ? "orig / new 缺、坏或不同长" : no % 4 || off % 4 ? "不是整指令（偏移 / 长度要 4 的倍数）" : NULL;
+    const char* bad = !offs || !e || *e ? "偏移看不懂" : no <= 0 || nn != no ? "orig / new 缺、坏或不同长" :
+        !data && (no % 4 || off % 4) ? "不是整指令（偏移 / 长度要 4 的倍数）" :
+        data && (off < (A)g->text || (uint64_t)off + (uint64_t)no > g->len) ? "数据补丁不在非代码映像内" : NULL;
     if (!bad && sigs) {
       char* bar = strchr(sigs, '|');
       if (!bar || (npre = cp_hex(sigs, (size_t)(bar - sigs), pre, prem, 64)) < 0 || (npost = cp_hex(bar + 1, strlen(bar + 1), post, postm, 64)) < 0) bad = "sig 看不懂";
@@ -4127,9 +4175,10 @@ static void code_rows(void) {
     int same = build[0] && g->r.code_build && cp_ieq(build, g->r.code_build);
     A at = -1; const char* how = same ? "偏移" : "特征"; char why[160] = "";
     if (same) {
-      if (cp_at(off, ob, NULL, no)) at = off;
+      if (data ? !memcmp(g->img + off, ob, (size_t)no) : cp_at(off, ob, NULL, no)) at = off;
       else snprintf(why, sizeof(why), "同构建号，偏移 %llx 处原字节对不上", (unsigned long long)off);
-    } else if (!sigs) snprintf(why, sizeof(why), "构建号不同（编写 %s、本包 %s）且这行没有 sig", build[0] ? build : "-", g->r.code_build ? g->r.code_build : "-");
+    } else if (data) snprintf(why, sizeof(why), "数据补丁要求相同构建号");
+    else if (!sigs) snprintf(why, sizeof(why), "构建号不同（编写 %s、本包 %s）且这行没有 sig", build[0] ? build : "-", g->r.code_build ? g->r.code_build : "-");
     else {
       int hits = 0;
       for (A p = 0; p + no <= (A)g->text; p += 4)
@@ -4141,8 +4190,9 @@ static void code_rows(void) {
       fprintf(o, "%llx\t跳过\t%s\t%s\n", (unsigned long long)off, how, why); nskip++;
       continue;
     }
-    for (int i = 0; i < no; i += 4) put(at + i, u32(nb + i));
-    bump("code_patch");
+    if (data) memcpy(g->img + at, nb, (size_t)no);
+    else for (int i = 0; i < no; i += 4) put(at + i, u32(nb + i));
+    bump(data ? "data_patch" : "code_patch");
     napplied++;
     fprintf(o, "%llx\t已打\t%s\t%s\n", (unsigned long long)at, how, at == off ? "" : "特征定位到新偏移");
   }

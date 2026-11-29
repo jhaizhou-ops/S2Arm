@@ -13,6 +13,7 @@ namespace S2A.Services
     internal static unsafe class Lifecycle
     {
         static int _focus = 1, _mode = -1, _sleep, _frozen;
+        static uint _perf;
 
         // 起局（Host 建好 Device 后）调一次：开关回写接上，焦点 / 底座从当前值起算（之后只认变化）
         public static void Attach()
@@ -21,6 +22,7 @@ namespace S2A.Services
             _mode = Native.ConsoleMode != null ? Native.ConsoleMode() : -1;
             _sleep = Native.HostSleeping != null ? Native.HostSleeping() : 0;
             _frozen = Native.GuestFrozen != null ? Native.GuestFrozen() : 0;
+            _perf = Native.PerfRefreshSeq != null ? Native.PerfRefreshSeq() : 0;
             ApplyAudioPause(_frozen);
             AppletStateMgr.OutOfFocusSuspendingChanged = on => { if (Native.FocusSuspendSet != null) Native.FocusSuspendSet(on ? 1 : 0); };
         }
@@ -60,6 +62,23 @@ namespace S2A.Services
                     system.ChangeDockedModeState(mode == 1);
                     Ryujinx.Common.Logging.Logger.Info?.Print(Ryujinx.Common.Logging.LogClass.ServiceAm, $"S2Arm 生命周期：运行中切到{(mode == 1 ? "主机" : "掌机")}模式");
                 }
+            }
+            // 性能模式刷新（接口 v2.18）：原生层改了游戏要重读的画面参数（帧率表的 3D 渲染比例，runtime/src/fps.c）后请求。
+            //   发的东西同 Horizon.ChangeDockedModeState（运行模式变化 / 性能模式变化消息、模式刷新事件、显示分辨率变化事件），只是模式本身不变：
+            //   游戏走它处理模式切换的同一条路重新取输出尺寸、重建渲染目标（11-27 d2：真切一次模式能让 3D 比例生效，只发性能模式变化不够）。
+            //   游戏关了哪条通知就不发那条
+            uint perf = Native.PerfRefreshSeq != null ? Native.PerfRefreshSeq() : 0;
+            if (perf != _perf)
+            {
+                _perf = perf;
+                var st = system.AppletState;
+                if (st.OperationModeChangedNotification) st.Messages.Enqueue(Ryujinx.HLE.HOS.Services.Am.AppletAE.AllSystemAppletProxiesService.SystemAppletProxy.AppletMessage.OperationModeChanged);
+                if (st.PerformanceModeChangedNotification) st.Messages.Enqueue(Ryujinx.HLE.HOS.Services.Am.AppletAE.AllSystemAppletProxiesService.SystemAppletProxy.AppletMessage.PerformanceModeChanged);
+                st.MessageEvent.ReadableEvent.Signal();
+                st.OperationModeRefreshEvent.ReadableEvent.Signal();
+                system.SignalDisplayResolutionChange();
+                Ryujinx.Common.Logging.Logger.Info?.Print(Ryujinx.Common.Logging.LogClass.ServiceAm,
+                    $"S2Arm 生命周期：原生层请求性能模式刷新（序号 {perf}），已发模式变化消息（运行模式 {(st.OperationModeChangedNotification ? "发" : "游戏关了")}、性能模式 {(st.PerformanceModeChangedNotification ? "发" : "游戏关了")}）与分辨率变化事件，模式不变");
             }
         }
 

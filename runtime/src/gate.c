@@ -12,7 +12,20 @@
 // 弱缺省定义：真定义在 crash.c（同一个程序里强定义盖过它）；只链 gate.c 的单测没有 crash.c，用这份返回 0
 __attribute__((weak)) uint64_t s2a_sp_unaligned_count(void) { return 0; }
 
-enum { G_SVC, G_CNTPCT, G_CNTVCT, G_WIDE, G_SPIN, G_AREGION };
+enum { G_SVC, G_CNTPCT, G_CNTVCT, G_WIDE, G_SPIN, G_AREGION, G_OBS };
+
+// 观察点（改写器 fps 表 c 行种类 obs）：门回来后跳板原样执行原指令，所以回调不替原指令做事，只在这个确定位置上读改寄存器 /
+//   做宿主侧的事（在游戏自己的线程上）。编号 0–31，按编号登记一个回调；没登记的编号进门什么都不做（计数，首次打一行）。
+typedef void (*s2a_obs_fn)(uint64_t *regs);
+static _Atomic(s2a_obs_fn) g_obs[32];
+static _Atomic uint64_t g_obs_idle[32];
+void s2a_obs_set(int id, s2a_obs_fn fn) { if (id >= 0 && id < 32) atomic_store_explicit(&g_obs[id], fn, memory_order_release); }
+static void obs_dispatch(int id, uint64_t *regs) {
+    s2a_obs_fn fn = id >= 0 && id < 32 ? atomic_load_explicit(&g_obs[id], memory_order_acquire) : NULL;
+    if (fn) { fn(regs); return; }
+    if (id >= 0 && id < 32 && atomic_fetch_add_explicit(&g_obs_idle[id], 1, memory_order_relaxed) == 0)
+        LOG("观察点 %d 进门但没有登记回调（只计数）", id);
+}
 typedef struct { uint64_t ret; int kind, arg; uint64_t orig; } gate_t;
 // 门表：开放寻址哈希，装载因子 ≤ 1/4；门数按游戏实际多少来（10-26 普查 3 款门数过 2048：原先定长 8192 槽、超了就 FATAL「门太多」，
 //   这是我方表的大小，不是 Switch 的限制）。满 1/4 就换一张两倍大的表：新表填好再原子换上，查表只读一次表指针；
@@ -35,7 +48,7 @@ static int gtab_put(gtab_t *t, gate_t g) {
 }
 
 void gate_register(uint64_t ret_abs, const char *kind, int arg, uint64_t orig) {
-    int k = !strcmp(kind, "svc") ? G_SVC : !strcmp(kind, "cntpct") ? G_CNTPCT : !strcmp(kind, "cntvct") ? G_CNTVCT : !strcmp(kind, "wide") ? G_WIDE : !strcmp(kind, "spin") ? G_SPIN : !strcmp(kind, "aregion") ? G_AREGION : -1;
+    int k = !strcmp(kind, "svc") ? G_SVC : !strcmp(kind, "cntpct") ? G_CNTPCT : !strcmp(kind, "cntvct") ? G_CNTVCT : !strcmp(kind, "wide") ? G_WIDE : !strcmp(kind, "spin") ? G_SPIN : !strcmp(kind, "aregion") ? G_AREGION : !strcmp(kind, "obs") ? G_OBS : -1;
     if (k < 0) die("不认识的门类 %s（改写器与原生层版本不符）", kind);
     pthread_mutex_lock(&g_reg_mu);
     gtab_t *t = atomic_load_explicit(&g_tab, memory_order_relaxed);
@@ -303,6 +316,7 @@ uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs) {
                             (unsigned long long)k, (unsigned)regs[0], m ? m->name : "?", (unsigned long long)(m ? g->orig - (uint64_t)m->base : g->orig));
                         void (*rep)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_guest_va_report"); if (rep) rep("地址区分配失败"); } }   // svc_mem.c；按名取，单测只链 gate.c
                 return regs[0]; }
+            if (g->kind == G_OBS) { obs_dispatch(g->arg, regs); return regs[0]; }   // 观察点：跳板随后执行原指令
             if (g->kind == G_SPIN) { void s2a_spin_wait(uint64_t); s2a_spin_wait(g->orig); return regs[0]; }   // 自旋闸（改写器 S2A_REWRITE_SPIN=1；thread.c）
             if (g->kind == G_WIDE) { void s2a_widen_gate(int, uint64_t *, uint64_t); s2a_widen_gate(g->arg, regs, g->orig); return regs[0]; }   // 宽屏点（widen.c）
             { void s2a_det_yield(void); s2a_det_yield(); }   // S2A_DET=1：读计数器也是交接点（游戏按时间忙等时让别的游戏线程跑）
