@@ -3,5 +3,6 @@
 #pragma once
 #include "gdefaults.h"   // s2a_game_default_row
 static const s2a_game_default_row s2a_game_default_rows[] = {
+    {"0400486024DEC000", "e0f3ccfaf50065ae", "mac", "drawBarriers", "game", "DM_NVN_BARRIER", "game", "M1 Pro（GPU 14 核）实玩：GPU p50 30.4 vs 31.4 ms、p95 33.4 vs 38.0 ms、34.4 vs 31.4 fps（game 2 局 vs full 3 局），画面对照无异常；测过 e0f3ccfaf50065ae（S2Arm 0.6.11 af5c83644）"},
     {0, 0, 0, 0, 0, 0, 0, 0}   // 表尾（空表也有这一行，C 不收零长数组）
 };
