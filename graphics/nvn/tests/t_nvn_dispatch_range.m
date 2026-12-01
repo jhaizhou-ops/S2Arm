@@ -37,7 +37,29 @@ static int game_mode(void) {   // 缺省：按游戏屏障
     if (fails) printf("✗ t_nvn_dispatch_range（按游戏屏障）：%d 项不符\n", fails); else printf("✓ t_nvn_dispatch_range（按游戏屏障）：派发之间看游戏屏障、与拷贝之间看范围、去重、表满\n");
     return fails != 0;
 }
+// 第三遍（DM_NVN_DISP_UNK=game，逐款设置 dispatchBarriers）：算不出范围的派发与别的派发之间也只看游戏屏障；与拷贝之间照排，且之后的拷贝排在它后面。
+//   反证：disp_unk_hits 去掉 g_dsp_game_bar → 乙红；去掉 g_bw_n → 丙红；disp_unk_note 不记 g_dw → 丁红
+static int unk_mode(void) {
+    disp_rng r;
+    nvn_rbind b1[3] = {{.kind = NVN_RB_SBUFP, .reg = 0}, {.kind = NVN_RB_CBUF, .reg = 1}, {.kind = NVN_RB_SUPPORT}};
+    NvShader *A = prog(3, b1);
+    expect("开关读到 game", 1, disp_unk_on()); expect("模式：按游戏屏障", 2, disp_mode());
+    reset(); S.ssbo[5][0] = (p_bind_buf){5, 0, 0x1000, 0x100}; S.ubo[5][1] = (p_bind_buf){5, 1, 0x9000, 0x40};
+    disp_ranges(A, 0, &r); disp_note(&r);   // 甲：算得出范围的派发，写 0x1000
+    expect("甲之后、算不出范围的派发、游戏没发屏障：不要屏障", 0, disp_unk_hits());
+    g_dsp_game_bar = 1; expect("乙游戏发过屏障：要屏障", 1, disp_unk_hits()); g_dsp_game_bar = 0;
+    g_bw_lo[0] = 0x5000; g_bw_hi[0] = 0x5100; g_bw_n = 1;
+    expect("丙此前有一次拷贝（宿主的先后）：要屏障", 1, disp_unk_hits()); g_bw_n = 0;
+    disp_unk_note();
+    expect("丁记下之后，任何拷贝都要排在它后面", 1, blit_conflict(0x70000, 0x70010, 0x80000, 0x80010));
+    S.ssbo[5][0] = (p_bind_buf){5, 0, 0x30000, 0x10}; disp_ranges(A, 0, &r);
+    expect("戊之后算得出范围的派发、游戏没发屏障：不要屏障", 0, disp_hits(&r));
+    g_dw_n = DW_MAX; expect("己派发写表满：要屏障", 1, disp_unk_hits());
+    if (fails) printf("✗ t_nvn_dispatch_range（算不出范围按游戏屏障）：%d 项不符\n", fails); else printf("✓ t_nvn_dispatch_range（算不出范围按游戏屏障）：只看游戏屏障与拷贝、之后的拷贝排在后面、表满\n");
+    return fails != 0;
+}
 int main(void) { @autoreleasepool {
+    { const char *u = getenv("DM_NVN_DISP_UNK"); if (u && !strcmp(u, "game")) return unk_mode(); }
     { const char *m = getenv("DM_NVN_DISPATCH_RANGE"); if (!m || strcmp(m, "range")) return game_mode(); }
     disp_rng r;
     // 甲：存储槽 0（0x1000 起 0x100 字节）+ 统一槽 1（0x9000 起 0x40）

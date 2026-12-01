@@ -20731,13 +20731,41 @@ static void disp_note(const disp_rng *rg) {   // 记下这次派发的读写范�
     for (int i = 0; i < rg->nr; i++) { g_br_lo[g_br_n] = rg->rlo[i]; g_br_hi[g_br_n++] = rg->rhi[i]; }
     g_blit_ops++;
 }
-static id<MTL4ComputeCommandEncoder> dispatch_enc(const disp_rng *rg) {
+// 算不出读写范围的派发与别的派发之间也按游戏屏障排（逐款设置 dispatchBarriers，DM_NVN_DISP_UNK=game / full / alt:<N>；缺省 full = 原样两边整条屏障）。
+//   NVN 只在游戏调 nvnCommandBufferBarrier 时让派发的写对之后的派发可见；按游戏屏障排（disp_mode 2）原先只管算得出范围的派发，绑了图像 / 全局内存等算不出的
+//   两边都放整条屏障，一款动作冒险游戏每帧一段 88 个派发里 35 个因此一个接一个跑（12-01 M1 Pro：该段 4.68 → 3.46 ms，同局交替 GPU p50 −0.82 ms，14 对全快）。
+//   与宿主自己的拷贝 / 统一缓冲更新之间照旧排：此前有拷贝就放屏障；它记成「读写了全部」（g_dw / g_dr），之后的拷贝排在它后面。间接派发、溢出共享内存的派发不放宽
+//   （前者读 GPU 写的组数，这款每个前面本来就有游戏屏障，放宽量不出差别；后者用宿主的暂存切片）。alt:<N>：每 N 帧在关 / 开之间换（偶数段关），同局成对比较用
+static uint64_t g_unk_relaxed, g_unk_nobar;
+static int disp_unk_on(void) {
+    static int mode = -1, alt; static uint64_t last_seg = ~0ull;
+    if (mode < 0) {
+        const char *e = getenv("DM_NVN_DISP_UNK");
+        mode = e && (!strcmp(e, "game") || !strcmp(e, "1")) ? 1 : 0;
+        if (e && !strncmp(e, "alt:", 4) && (alt = atoi(e + 4)) > 0) mode = 2;
+        if (mode) MLOG("dispatch barriers game (DM_NVN_DISP_UNK=%s): compute dispatches whose ranges are not known follow the game's barriers against other dispatches%s", e, mode == 2 ? " (alternating: even segments off)" : "");
+    }
+    if (mode != 2) return mode;
+    uint64_t seg = atomic_load(&g_cur_frame) / (uint64_t)alt;
+    if (seg != last_seg) { last_seg = seg; MLOG("DM_NVN_DISP_UNK alt segment %llu: %s; relaxed so far %llu, without a barrier %llu", (unsigned long long)seg, seg & 1 ? "on" : "off", (unsigned long long)g_unk_relaxed, (unsigned long long)g_unk_nobar); }
+    return (int)(seg & 1);
+}
+// 算不出范围、按游戏屏障排的那次派发：游戏发过屏障、此前有拷贝 / 统一缓冲更新（宿主自己的先后），或派发表放不下，才放屏障（单测 t_nvn_dispatch_range 第三遍）
+static int disp_unk_hits(void) { return g_dsp_game_bar || g_bw_n || g_br_n || g_dw_n == DW_MAX || g_dr_n == DW_MAX; }
+// 记成「读写了全部」：之后的拷贝一律排在它后面（blit_conflict 看 g_dw / g_dr），之后的派发只看游戏屏障
+static void disp_unk_note(void) { dw_put(g_dw_lo, g_dw_hi, &g_dw_n, 0, ~0ull); dw_put(g_dr_lo, g_dr_hi, &g_dr_n, 0, ~0ull); g_blit_ops++; }
+// unk_ok: the ranges are not known, and the dispatch may follow the game's barriers anyway (not indirect, no spilled shared memory; dispatch() decides)
+static id<MTL4ComputeCommandEncoder> dispatch_enc(const disp_rng *rg, int unk_ok) {
     blit_open_k(1);   // Metal 3: a compute encoder (blit_open_k)
     if ((g_disp_ranged + g_disp_full) && !((g_disp_ranged + g_disp_full) % 20000)) MLOG("compute dispatches: read / write ranges known for %llu (no barrier before %llu of them, a barrier of the game's before %llu), not known for %llu (barrier before each)", (unsigned long long)g_disp_ranged, (unsigned long long)g_disp_nobar, (unsigned long long)g_disp_gbar, (unsigned long long)g_disp_full);
     if (rg) {
         g_disp_ranged++;
         if (g_blit_ops && disp_hits(rg)) blit_barrier(); else if (g_blit_ops) g_disp_nobar++;
         disp_note(rg);
+    } else if (unk_ok && disp_mode() == 2 && disp_unk_on()) {   // dispatchBarriers game (above)
+        g_disp_full++; g_unk_relaxed++;
+        if (g_blit_ops && disp_unk_hits()) blit_barrier(); else if (g_blit_ops) g_unk_nobar++;
+        disp_unk_note();
     } else {
     g_disp_full++;
     if (g_blit_ops) blit_barrier();
@@ -20908,7 +20936,7 @@ static void dispatch(const p_dispatch *dp) {
     int own = dispatch_own();
     if (own && g_blit) { enc_b_end(g_blit); g_blit = nil; }
     disp_rng drg; int drok = !own && disp_ranges(cs, dp->ind != 0, &drg);
-    id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(drok ? &drg : NULL);
+    id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(drok ? &drg : NULL, !drok && !own && !dp->ind && !cs->spill);
     enc_c_pso(ce, ps);
     g_dispatch_dim[0] = gx; g_dispatch_dim[1] = gy; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0 (encode_args_)
     g_c0_dim_buf = nil;
@@ -20956,7 +20984,7 @@ static void dispatch(const p_dispatch *dp) {
             if (own) enc_c_end(ce);
             enc_b_copy_buffer(blit_open(), (__bridge id<MTLBuffer>)ib, io, g_c0_dim_buf, g_c0_dim_off, 12);
             if (own) { enc_b_end(g_blit); g_blit = nil; }
-            ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(NULL);
+            ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(NULL, 0);
             enc_c_pso(ce, ps);   // enc_c_dispatch_indirect rebinds the persistent DmTable3 on this encoder
             static int once; if (!once++) MLOG("Metal 3 indirect dispatch: GPU counts copied to c0 through a blit encoder");
         } else if (g_c0_dim_buf) { [(id<MTL4ComputeCommandEncoder>)ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
