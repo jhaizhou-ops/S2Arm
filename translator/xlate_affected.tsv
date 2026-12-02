@@ -28983,3 +28983,16 @@ key	cd02a26a95e20e8c	7167e462572d94e7
 key	cd02a26a95e20e8c	742e8b2475248d06
 key	cd02a26a95e20e8c	77c4bfc0d562c310
 key	cd02a26a95e20e8c	8cd9b76471805ba2
+step	cd02a26a95e20e8c	c594ded038825426	1	上一步的浮点原子加只给了设备端翻译（Dsh JobFor 只认 NxgalSpvCross），出包 dsh_batch 走 InprocSpvCross（libspvc_cli 同样从仓库源码编、带 S2A-FADD 段）仍出 CAS 循环；改成按翻译后端能力（ISpvCross.FAddBits）给 fadd_native，Vulkan 段不给。受影响键同上一步（出包产物这一步才真正变）
+key	c594ded038825426	1bba09ec4bc8ff67
+key	c594ded038825426	21d9f83e6027c565
+key	c594ded038825426	278f48371bcf0d58
+key	c594ded038825426	2e8e7fa7789c52d1
+key	c594ded038825426	3f0d1672ff7d566a
+key	c594ded038825426	424b9852065ec581
+key	c594ded038825426	4bc3e649562b58e1
+key	c594ded038825426	6e28359aa3558f61
+key	c594ded038825426	7167e462572d94e7
+key	c594ded038825426	742e8b2475248d06
+key	c594ded038825426	77c4bfc0d562c310
+key	c594ded038825426	8cd9b76471805ba2
