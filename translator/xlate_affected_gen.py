@@ -8,6 +8,8 @@
 输入：已出好的资源包（库里要带客体输入：LIB_GEN 1 起出的包都有；更早的包没有，跳过并报出来）。每个键的客体输入（库容器种类 56，与宿主 graphics/nvn/lib_pack.inc lp_guest_get 同一格式）拆成 <键>.ctl / <键>.code，
   只取包 keys.tsv 里的键；配置档表（shader_map / shader_facts / shader_pairs）取包里同目录那份。
 翻译：两棵树各编一份 graphics/tools/direct/tests/dsh_cmp（项目引用 S2A.Dsh，翻译器跟着树走），--capi --shd 走宿主同一个导出入口 s2a_dsh_compile 的本体。
+NVN2 分阶段：dsh_cmp --shd 按 NVN2 控制段 +0x56 阶段字节分顶点 / 像素 / 任务 / 网格（同宿主 dsh_stage_raw）；改前那棵早于这处的（只认旧格式 NVN1 的 SPH 魔数），
+  把这棵的 tests/dsh_cmp/Program.cs 拷过去再跑，不然 NVN2 的图形 / 网格着色器全按计算翻失败，只比得到计算着色器。
 比较：每键 <键>_b.metal 逐字节、<键>_b.json 去掉 xfp（翻译器指纹，改翻译器必变）后按内容比；一边出成一边出不成也算变了。
 输出：<work>/affected.tsv（键、哪款），--append 时往新树的清单追加 step <改前指纹> <改后指纹> <扫了几款> <说明> 与 key 行。
 对照：同一棵树翻两遍的产物应逐字节相同（--self-check 只翻改前那棵两遍，变了的键数应为 0），不然比出来的「变了」不可信。"""
