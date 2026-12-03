@@ -1410,6 +1410,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     case Instruction.AtomicAdd:
                         resultValue = context.AtomicAdd(StorageKind.StorageBuffer, binding, Const(0), wordOffset, value);
                         break;
+                    case Instruction.AtomicAddF32:
+                        resultValue = context.AtomicAddF32(StorageKind.StorageBuffer, binding, Const(0), wordOffset, value);
+                        break;
                     case Instruction.AtomicAnd:
                         resultValue = context.AtomicAnd(StorageKind.StorageBuffer, binding, Const(0), wordOffset, value);
                         break;
@@ -1819,6 +1822,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 {
                     case Instruction.AtomicAdd:
                         resultValue = context.AtomicAdd(StorageKind.StorageBuffer, binding, Const(0), wordOffset, value);
+                        break;
+                    case Instruction.AtomicAddF32:
+                        resultValue = context.AtomicAddF32(StorageKind.StorageBuffer, binding, Const(0), wordOffset, value);
                         break;
                     case Instruction.AtomicAnd:
                         resultValue = context.AtomicAnd(StorageKind.StorageBuffer, binding, Const(0), wordOffset, value);

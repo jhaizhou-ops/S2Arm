@@ -28970,3 +28970,29 @@ release	0.6.13	40f653cb5f923026
 step	40f653cb5f923026	a814e52a0ab34c01	3	#2428 图集过渡遮罩按连续坐标梯度采样（只改 graphics/nvn/games/atlas_mask_gradients.tsv 登记的片元：010051F0207B2000 1.0.4 的 9f2f28e948b19809，出包时把登记写进 shader_facts）。3 款 30866 键新旧各翻一遍（01007EF00011E000 17310、0100559011740000 13532、010021C000B6A000 24），变了 0 键：没登记的片元产物不变。登记款手上没有包没扫；目标键的产物变化按作者在 1.0.4 上实测（显式梯度采样 0 → 10）记下面一行
 key	a814e52a0ab34c01	9f2f28e948b19809
 step	a814e52a0ab34c01	5176bc8caa763564	1	VertexA+B 认 A/B 之间的 c1 夹层（D-8H5R / D-BP8D）：改前这类记录整支报 bad record、不进库，已出库的键产物不变。扫 0400C3F00006E000 一款 11521 键（客体输入全在），两版都翻出 728 键、产物变了 0 键（其余两版都翻不出，同前）；补料真样本 201 支 A+B 记录另核：37 支无夹层的合并结果与 c1 不变，164 支有夹层的改前全败、改后整份出库全成
+step	5176bc8caa763564	cd02a26a95e20e8c	1	计算着色器的浮点原子加（RED / ATOM .F32.ADD）在 Metal 进程内 SPIRV-Cross 路发 OpAtomicFAddEXT → spvS2AFAddBits（Mac 原生 atomic_float，iOS 照旧 CAS）（1 款 41984 键新旧各翻一遍：0400486024DEC000 翻出 4116，变了 12 键）
+key	cd02a26a95e20e8c	1bba09ec4bc8ff67
+key	cd02a26a95e20e8c	21d9f83e6027c565
+key	cd02a26a95e20e8c	278f48371bcf0d58
+key	cd02a26a95e20e8c	2e8e7fa7789c52d1
+key	cd02a26a95e20e8c	3f0d1672ff7d566a
+key	cd02a26a95e20e8c	424b9852065ec581
+key	cd02a26a95e20e8c	4bc3e649562b58e1
+key	cd02a26a95e20e8c	6e28359aa3558f61
+key	cd02a26a95e20e8c	7167e462572d94e7
+key	cd02a26a95e20e8c	742e8b2475248d06
+key	cd02a26a95e20e8c	77c4bfc0d562c310
+key	cd02a26a95e20e8c	8cd9b76471805ba2
+step	cd02a26a95e20e8c	c594ded038825426	1	上一步的浮点原子加只给了设备端翻译（Dsh JobFor 只认 NxgalSpvCross），出包 dsh_batch 走 InprocSpvCross（libspvc_cli 同样从仓库源码编、带 S2A-FADD 段）仍出 CAS 循环；改成按翻译后端能力（ISpvCross.FAddBits）给 fadd_native，Vulkan 段不给。受影响键同上一步（出包产物这一步才真正变）
+key	c594ded038825426	1bba09ec4bc8ff67
+key	c594ded038825426	21d9f83e6027c565
+key	c594ded038825426	278f48371bcf0d58
+key	c594ded038825426	2e8e7fa7789c52d1
+key	c594ded038825426	3f0d1672ff7d566a
+key	c594ded038825426	424b9852065ec581
+key	c594ded038825426	4bc3e649562b58e1
+key	c594ded038825426	6e28359aa3558f61
+key	c594ded038825426	7167e462572d94e7
+key	c594ded038825426	742e8b2475248d06
+key	c594ded038825426	77c4bfc0d562c310
+key	c594ded038825426	8cd9b76471805ba2
