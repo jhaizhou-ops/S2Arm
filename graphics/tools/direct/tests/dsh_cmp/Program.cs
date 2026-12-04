@@ -86,7 +86,19 @@ static unsafe class DshCmp
                 if (only != null && !only.Contains(key)) continue;
                 byte[] ctl = File.ReadAllBytes(cp), code = File.ReadAllBytes(Path.ChangeExtension(cp, ".code"));
                 int st = 2;
-                if (code.Length >= 0x34 && BitConverter.ToUInt32(code, 0) == 0x12345678)
+                if (ctl.Length >= 0x57 && BitConverter.ToUInt32(ctl, 0) == 0x98761234u && BitConverter.ToUInt32(ctl, 4) == 0xc9u)
+                {
+                    // NVN2 控制段（同宿主 dsh_miss.inc dsh_stage_raw）：阶段在 +0x56（0 顶点 1 像素 2 几何 5 计算 6 任务 7 网格）；图形阶段的代码不以 SPH 起头的按计算。
+                    //   原先只认旧格式 NVN1 的 SPH 魔数，NVN2 的顶点 / 像素 / 任务 / 网格全按计算翻、全失败，受影响键清单（xlate_affected_gen.py）只比到计算着色器
+                    int b = ctl[0x56];
+                    st = b == 0 ? 0 : b == 1 ? 1 : b == 2 ? 3 : b == 6 ? 4 : b == 7 ? 5 : 2;
+                    if ((st == 0 || st == 1 || st == 3) && code.Length >= 4)
+                    {
+                        uint w0 = BitConverter.ToUInt32(code, 0), ty = w0 & 0x1f, sg = w0 >> 10 & 0xf;
+                        if ((ty != 1 && ty != 2) || sg < 1 || sg > 5) st = 2;
+                    }
+                }
+                else if (code.Length >= 0x34 && BitConverter.ToUInt32(code, 0) == 0x12345678)
                 {
                     uint kind = BitConverter.ToUInt32(code, 0x30) >> 10 & 15;
                     st = kind == 1 ? 0 : kind == 4 ? 3 : kind == 5 ? 1 : (BitConverter.ToUInt32(code, 0x30) == 0x61 ? 0 : 2);
@@ -94,7 +106,7 @@ static unsafe class DshCmp
                 byte[] k8 = Encoding.UTF8.GetBytes(key + "\0"), o8 = Encoding.UTF8.GetBytes(outDir + "\0");
                 long a0 = GC.GetAllocatedBytesForCurrentThread(); var t0 = Stopwatch.StartNew(); int rc;
                 fixed (byte* kp = k8, cpp = code, tp = ctl, op = o8) rc = DshCApi.CompileCore(kp, st, cpp, (nuint)code.Length, tp, (nuint)ctl.Length, op, xc);
-                Console.WriteLine($"shd {key} {new[] { "vs", "ps", "cs", "gs" }[st]} {t0.Elapsed.TotalMilliseconds:F1} ms {(GC.GetAllocatedBytesForCurrentThread() - a0) / 1048576.0:F1} MB rc={rc}");
+                Console.WriteLine($"shd {key} {new[] { "vs", "ps", "cs", "gs", "ts", "ms" }[st]} {t0.Elapsed.TotalMilliseconds:F1} ms {(GC.GetAllocatedBytesForCurrentThread() - a0) / 1048576.0:F1} MB rc={rc}");
                 if (rc != 0) bad++;
             }
             return bad == 0 ? 0 : 1;
