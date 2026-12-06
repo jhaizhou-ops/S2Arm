@@ -36,6 +36,11 @@ typedef struct {
   /* 1：不做「独占存补 release」（LL/SC 环里的 stxr* / stxp → stlxr* / stlxp，见 rewriter.c rel_upgrade）；0 = 做（缺省）。
    * 命令行只在 S2A_REWRITE_REL=0 时置 1。 */
   int rel_off;
+  /* 1：做「指针认证降级」（ARMv8.3 的指针认证指令 retab / braa / pacia / autia / xpaci 等在 ARMv8.2 的 CPU 上
+   * 是未定义指令、一跑到就 SIGILL，见 rewriter.c pac_strip）；0 = 不做（缺省，零初始化即关）。
+   * 命令行只在 S2A_REWRITE_PAC=1 时置 1。只对安卓 / 鸿蒙目标生效（Apple 平台 CPU 自带指针认证）。
+   * 打开后改写产物字节会变（与打开之前逐字节不同），维护方做 A/B 核对之后再考虑改缺省。 */
+  int pac_on;
 } s2a_rewrite_options;
 int s2a_rewrite_files_with_options(const s2a_rewrite_request* request,
                                  const s2a_rewrite_options* options, FILE* log);

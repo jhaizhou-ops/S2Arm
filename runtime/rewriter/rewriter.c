@@ -133,7 +133,7 @@ typedef struct {
   uint32_t one_w;
   int one_ok;
   jmp_buf err, local;
-  int guarding, android, ohos, far, below, sdk_cut, signed_jt, acq_off, rel_off;
+  int guarding, android, ohos, far, below, sdk_cut, signed_jt, acq_off, rel_off, pac_on;
   /* 双补丁岛（原生层 10-30）：dual = 本轮前岛（基址前）与后岛（映像后）都是候选；patch / po 是当前岛，patch2 / po2 是另一个岛（切岛 = 整体交换），
    * swapped = 当前岛不是本布局原来的那个岛；range_err = 本单元最近一次失败是 B 越射程；range_miss = 本轮出现过越射程 */
   int dual, swapped, range_err, range_miss;
@@ -5989,6 +5989,64 @@ static void rel_upgrade(void) {
   }
   if (n) msg("独占存补 release：共 %d 处%s\n", n, n > 16 ? "（上面只列前 16 处）" : "");
 }
+/* 指针认证降级（ARMv8.3 → ARMv8.2 兼容；骁龙 888 / 小米 11i 启动即崩 #2612）：
+ *   指针认证（PAC / FEAT_PAuth）是 ARMv8.3 起才有的特性。骁龙 888（Cortex-X1 / A78 / A55，ARMv8.2）没有这项：
+ *   函数开头的 pacibsp 编在「提示指令」空间里，老 CPU 当空操作执行、能过去；retab（0xD65F0FFF，带指针认证的返回）
+ *   不在这个空间里，是未定义指令，一跑到就 SIGILL / ILL_ILLOPC（Apple 侧无此问题：M 系列自带指针认证）。
+ *   本改写把这类指令换成「无指针认证」的等价序列（等长原地，不改代码布局、不动分支偏移）：
+ *     retaa / retab  → ret（0xD65F03C0）：签名不写回返回地址，无 PAC 时直接返回
+ *     xpaci / xpacd  → nop（0xD503201F）：去掉指针认证位，无 PAC 时目标寄存器里的就是普通指针
+ *   实测（本款 Switch 2 游戏《火焰纹章：命运之 omega》六个 NSO 模块：main / rtld / sdk / subsdk0 / subsdk1 / subsdk2，
+ *   按改写器同样的方式解压 text 段后逐条反汇编统计）：
+ *     retab 71,813 处（每个函数出口都有）、xpaci 3 处（sdk：mov x2, x30; xpaci x2; b … 这种剥返回地址的写法）——这两类是致命的；
+ *     pacibsp 75,886 处、autibsp 23,612 处、autiasp 1 处都在提示指令空间，老 CPU 当空操作，不用动；
+ *     pacia / pacib / pacda / pacdb / autia / autib / autda / autdb / braa / brab / blraa / blrab / pacga 实测 0 处。
+ *   后一组（寄存器形式、分支形式）本期不做：它们的编码只固定 22 位，在 main 的 690 万字里每族都有约 1.6 处的随机命中，
+ *   照着改会把数据字改坏（改坏数据比不改更糟）；真遇到别的游戏有这些形式，再按同样的办法先取证再加。
+ *   retab / retaa 是精确 32 位编码（随机命中期望 690 万字里 0.0016 处），xpaci / xpacd 固定 27 位（期望 0.07 处），误改数据字的风险可忽略。
+ *   不动的：pacga（已有软件模拟，见 scan 阶段的 pacga 站点）、提示指令空间的 paciasp / pacibsp / autiasp / autibsp（老 CPU 当空操作）、
+ *   xpacb（0xDAC145E0，Capstone 5.0.7 解不出来，本期不做）。
+ *   只对安卓 / 鸿蒙目标生效：Apple 平台 CPU 自带指针认证，降级没有必要，还会白白改掉产物字节。
+ *   缺省关（命令行 S2A_REWRITE_PAC=1 才开）：打开后产物字节会变，先按开关做 A/B 验证。
+ *   orig 同步改：自旋分析、活跃分析把它当原指令看（与 acq / rel 一致）。 */
+static uint32_t pac_equiv(uint32_t w, const char** from, const char** to) {
+  switch (w >> 22) {   /* 只按 bits 31:22 分桶，一个字一次判断，够快 */
+    case 0x359:        /* retaa / retab：带指针认证的返回 */
+      if (w == 0xD65F0BFFu) { *from = "retaa"; *to = "ret"; return 0xD65F03C0u; }
+      if (w == 0xD65F0FFFu) { *from = "retab"; *to = "ret"; return 0xD65F03C0u; }
+      return 0;
+    case 0x36B:        /* xpaci / xpacd：去掉指针认证位 */
+      if ((w & 0xFFFFFFE0u) == 0xDAC143E0u) { *from = "xpaci"; *to = "nop"; return 0xD503201Fu; }
+      if ((w & 0xFFFFFFE0u) == 0xDAC147E0u) { *from = "xpacd"; *to = "nop"; return 0xD503201Fu; }
+      return 0;
+    default:
+      return 0;        /* 别的指针认证形式：本期不动（见上面的取舍） */
+  }
+}
+static void pac_strip(void) {
+  if (!g->pac_on)
+    return;
+  if (!g->android && !g->ohos) {
+    msg("指针认证降级：只对安卓 / 鸿蒙目标生效，当前目标不改\n");
+    return;
+  }
+  int n = 0;
+  for (A i = 0; i + 4 <= (A)g->text; i += 4) {
+    uint32_t w = u32(g->img + i);
+    const char *from = "", *to = "";
+    uint32_t nw = pac_equiv(w, &from, &to);
+    if (!nw)
+      continue;
+    Ins x;
+    if (!decode(w, i, &x) || !eq(x.m, from))
+      continue;   /* 数据字碰巧长成 PAC 编码 / Capstone 不认的字：不动 */
+    put(i, nw);
+    if (g->orig) wr32(g->orig + i, nw);   /* 自旋分析 / 活跃分析把它当原指令看（与 acq / rel 一致） */
+    bump("pac_strip");
+    if (n++ < 16) msg("指针认证降级：0x%" PRIx64 " %s → %s\n", i, from, to);
+  }
+  if (n) msg("指针认证降级：共 %d 处%s\n", n, n > 16 ? "（上面只列前 16 处）" : "");
+}
 static int attempt(const s2a_rewrite_request* r, const s2a_rewrite_options* options, FILE* log, size_t* front, int* dual,
                    size_t* gaps0, Pair** carry, size_t* ncarry) {
   RW *prev = g, *ctx = calloc(1, sizeof(*ctx));
@@ -6006,6 +6064,7 @@ static int attempt(const s2a_rewrite_request* r, const s2a_rewrite_options* opti
   g->signed_jt = options && options->signed_jt;
   g->acq_off = options && options->acq_off;
   g->rel_off = options && options->rel_off;
+  g->pac_on = options && options->pac_on;
   int rc = 1;
   if (!setjmp(g->err)) {
     const char* t = r->target && r->target[0] ? r->target : "apple";
@@ -6027,6 +6086,7 @@ static int attempt(const s2a_rewrite_request* r, const s2a_rewrite_options* opti
     code_rows();
     acq_upgrade();
     rel_upgrade();
+    pac_strip();
     sdk_addr_cut();
     boundaries();
     scan();

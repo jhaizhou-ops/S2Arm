@@ -69,6 +69,10 @@ FAR 补丁区容量不足、重选也放不下（需要超过 32 MiB）时保留
 
 游戏先用普通 `str` 写好节点内容，再用 `ldxp`/`stxp`（或 `ldxr`/`stxr`）把节点挂上无锁链头，中间不加屏障也不用 `stlxp`。ARMv8 允许别的核先看到链头、后看到节点内容；本机 M5 Max 实测约 0.2% 的发布被读到旧内容（`stlxp` 0 次）。极品飞车作业系统的续作链因此跑了上一轮的回调，主线程等的信号量没人释放。改写器在分析前按指令形态扫代码段（不看地址）：独占存（`stxr`/`stxrb`/`stxrh`/`stxp`，o0 = 0；不含 CASP）且前 16 条内有独占取 → 只置 bit 15（`stxr*` → `stlxr*`、`stxp` → `stlxp`，等长原地）。前面没有独占取的字不动。日志打「独占存补 release」行，统计键 `rel_upgrade`。缺省开；`S2A_REWRITE_REL=0`（库：`s2a_rewrite_options.rel_off = 1`）关，关时产物与改前逐字节相同。单测 `bash tests/rewrite_rel_test.sh`。
 
+### 指针认证降级（ARMv8.3 → ARMv8.2；骁龙 888 / 小米 11i 安卓 Beta 启动即崩 #2612）
+
+指针认证（PAC / FEAT_PAuth）是 ARMv8.3 起才有的特性。骁龙 888（Cortex-X1 / A78 / A55，ARMv8.2）没有这项：函数开头的 `pacibsp` 编在「提示指令」空间里，老 CPU 当空操作执行、能过去；`retab`（`0xD65F0FFF`，带指针认证的返回）不在这个空间里，是未定义指令，一跑到就 `SIGILL` / `ILL_ILLOPC`（Apple 侧无此问题：M 系列自带指针认证）。改写器在分析前扫代码段，把这类指令换成「无指针认证」的等价序列（等长原地，不改代码布局、不动分支偏移）：`retaa` / `retab` → `ret`（签名不写回返回地址，无 PAC 时直接返回）；`xpaci` / `xpacd` → `nop`（去掉指针认证位，无 PAC 时目标寄存器里的就是普通指针）。不动的：`pacga`（已有软件模拟，见 `scan` 阶段的 `pacga` 站点）、提示指令空间的 `paciasp` / `pacibsp` / `autiasp` / `autibsp`（老 CPU 当空操作）、`xpacb`（Capstone 5.0.7 解不出来，本期不做）。寄存器形式（`pacia` / `pacib` / `autia` 等）和分支形式（`braa` / `blraa` 等）本期不做：实测某 Switch 2 游戏的六个 NSO 模块（`main` / `rtld` / `sdk` / `subsdk0` / `subsdk1` / `subsdk2`）里这几族 0 处，而它们的编码只固定 22 位、改了有改坏数据字的风险（改坏数据比不改更糟）；真遇到别的游戏有这些形式，再按同样的办法先取证再加。`retab` / `retaa` 是精确 32 位编码（随机命中期望：690 万字里 0.0016 处），`xpaci` / `xpacd` 固定 27 位（0.07 处），误改数据字的风险可忽略。日志打「指针认证降级」行，统计键 `pac_strip`。缺省关；`S2A_REWRITE_PAC=1`（库：`s2a_rewrite_options.pac_on = 1`）开，关时产物与改前逐字节相同。只对安卓 / 鸿蒙目标生效（Apple 平台 CPU 自带指针认证，降级没有必要，还会白白改掉产物字节）。单测 `bash tests/rewrite_pac_test.sh`。
+
 ### 补丁包 [code] 段（正确性类补丁，补丁包_v1设计.md 12.11；一次成功线 11-02）
 
 `S2A_CODE_PATCH=<补丁目录>/<程序号>/patch.tsv`、`S2A_CODE_BUILD=<main 构建号 32 位小写>`（库接口为请求的 `code_patch` / `code_build`；`pack/stage_rewrite.sh` 在 `S2A_PATCH_DIR` 下有本款补丁时自动给）。只读 `[code]` 段，行：`<模块> <偏移> orig=<原字节> new=<新字节，同长> [sig=<前>|<后>]`（字节按内存顺序的十六进制，sig 可 `??` 通配，点本身不写进 sig，整指令对齐）。文件头 `build` 与 `S2A_CODE_BUILD` 相同按偏移打，先核原字节；不同则在本模块代码段按「前 sig + 原字节 + 后 sig」扫，唯一命中才打。分析前直接改字（不走社区补丁的双路 + 槽）；跳过的行记黄进改写日志，全部结果写 `<输出目录>/<模块>.code_patch.tsv`。单测 `bash tests/code_patch_test.sh`。
