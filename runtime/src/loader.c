@@ -641,12 +641,13 @@ static void relocate(module_t *m) {
     for (int t = 0; t < 2; t++)
         for (uint64_t i = 0; i < sizes[t] / sizeof(Elf64_Rela); i++) {
             const Elf64_Rela *r = &tabs[t][i];
-            uint64_t *where = (uint64_t *)(m->base + r->r_offset);
             unsigned type = ELF64_R_TYPE(r->r_info), si = ELF64_R_SYM(r->r_info);
+            enum reloc_class rc = reloc_class(type);
+            if (rc == RELOC_NONE) continue;
+            uint64_t *where = (uint64_t *)(m->base + r->r_offset);
             // 同游戏 SDK nn::ro::detail::RoModule::Relocation：JUMP_SLOT 槽的原值（链接时填的 PLT 表头）+ 基址 = 懒绑定入口，
             //   ro_handoff 写进本模块的 RoModule（游戏的 nn::ro 卸 NRO 时 RevertReference 把指向它的函数槽改回这个入口）
             if (type == R_AARCH64_JUMP_SLOT && !m->plt_stub && *where) m->plt_stub = (uint64_t)m->base + *where;
-            enum reloc_class rc = reloc_class(type);
             if (rc == RELOC_RELATIVE) { *where = (uint64_t)m->base + r->r_addend; cnt[0]++; continue; }
             if (rc == RELOC_TLS_LEFT) { ntls++; continue; }   // 同任天堂 rtld：TLS 重定位留给游戏 sdk 的 __nnmusl_init_dso（reloc_class.h）
             if (rc == RELOC_UNKNOWN) die("%s: 不认识的重定位类型 %u", m->name, type);
@@ -1098,7 +1099,76 @@ static void map_image(module_t *m, const char *dir) {
 // 模块对象由游戏自己 SDK 的 RoModule::Initialize 填（与 rtld 同参：大小 0、布尔 false），字段布局随 SDK 版本变也对得上。
 // 链表节点开头两个指针：+0 后向、+8 前向（sdk LoadModule 插到表尾、LookupSymbol 从表头 +8 起走到回到表头）
 typedef struct ro_node { struct ro_node *prev, *next; } ro_node;
-static ro_node g_ro_auto = {&g_ro_auto, &g_ro_auto}, g_ro_manual = {&g_ro_manual, &g_ro_manual};
+// 带内联初始化的 RoModule 布局（ro_find_inline）。列表头留出同样大小，
+// 因为客体也会把它当成一个空对象检查，而不一定在取字段前比较表头。
+typedef struct ro_inline_module {
+    ro_node node;
+    uint64_t jmprel, rela, reserved, base, dynamic, pltsz, init, fini;
+    uint64_t hash_buckets, hash_chains, strtab, symtab, strsz, pltgot, relasz, relsz;
+    uint64_t relcount, relacount, hash_count, hash_meta, soname, span;
+    uint8_t hash_word_bits, reserved_flags[2], flags;
+    uint32_t reserved_padding;
+    uint64_t lazy_stub;
+} ro_inline_module;
+_Static_assert(sizeof(ro_inline_module) == 0xd0 && offsetof(ro_inline_module, base) == 0x28 &&
+               offsetof(ro_inline_module, lazy_stub) == 0xc8, "unexpected inline RoModule layout");
+static ro_inline_module g_ro_auto_storage = { .node = {&g_ro_auto_storage.node, &g_ro_auto_storage.node} };
+#define g_ro_auto (g_ro_auto_storage.node)
+static ro_node g_ro_manual = {&g_ro_manual, &g_ro_manual};
+
+static int ro_initialize_inline(const module_t *m, uint64_t end, uint64_t span, ro_node *out) {
+    ro_inline_module r = { .base = (uintptr_t)m->base, .dynamic = (uintptr_t)m->dyn,
+                           .span = span, .hash_word_bits = 0x14 };
+    uint64_t hash = 0, gnu_hash = 0, pos = r.dynamic - r.base;
+    for (;;) {
+        if (pos > end || end - pos < sizeof(Elf64_Dyn)) return 0;
+        const Elf64_Dyn *d = (const Elf64_Dyn *)(m->base + pos);
+        if (!d->d_tag) break;
+        uint64_t v = d->d_un.d_val;
+        switch (d->d_tag) {
+        case DT_PLTRELSZ: r.pltsz = v; break;
+        case 3: r.pltgot = r.base + v; break;
+        case 4: hash = v; break;
+        case DT_STRTAB: r.strtab = r.base + v; break;
+        case DT_SYMTAB: r.symtab = r.base + v; break;
+        case DT_RELA: case 17 /* DT_REL */: r.rela = r.base + v; break;
+        case DT_RELASZ: r.relasz = v; break;
+        case 10: r.strsz = v; break;
+        case DT_INIT: r.init = r.base + v; break;
+        case 13: r.fini = r.base + v; break;
+        case 14: r.soname = v; break;
+        case 18: r.relsz = v; break;
+        case 20: if (v == DT_RELA) r.flags |= 2; break;   // DT_PLTREL
+        case DT_JMPREL: r.jmprel = r.base + v; break;
+        case 24: r.flags |= 4; break;   // DT_BIND_NOW
+        case 30: if (v & 8) r.flags |= 4; break;   // DT_FLAGS / DF_BIND_NOW
+        case 0x6ffffef5: gnu_hash = v; break;
+        case 0x6ffffff9: r.relacount = v; break;
+        case 0x6ffffffa: r.relcount = v; break;
+        case 0x6ffffffb: if (v & 1) r.flags |= 4; break;   // DT_FLAGS_1 / DF_1_NOW
+        }
+        pos += sizeof(Elf64_Dyn);
+    }
+    if (gnu_hash) {
+        if (gnu_hash > end || end - gnu_hash < 16) return 0;
+        const uint32_t *h = (const uint32_t *)(m->base + gnu_hash);
+        r.hash_buckets = r.base + gnu_hash + 16;
+        r.hash_chains = h[2];
+        r.hash_count = h[3];
+        r.hash_meta = r.base + gnu_hash;
+        r.flags |= 0x10;
+    } else if (hash) {
+        if (hash > end || end - hash < 8) return 0;
+        const uint32_t *h = (const uint32_t *)(m->base + hash);
+        if ((uint64_t)h[0] + h[1] > (end - hash - 8) / sizeof(*h)) return 0;
+        r.hash_buckets = r.base + hash + 8;
+        r.hash_chains = r.hash_buckets + (uint64_t)h[0] * sizeof(*h);
+        r.hash_count = h[1];
+        r.hash_meta = h[0];
+    }
+    memcpy(out, &r, sizeof r);
+    return 1;
+}
 static uint8_t g_ro_debug;
 static uint64_t g_ro_look;   // 交接给游戏的 LookupGlobalAuto 包装（即时存档按身份换算要同一个地址，别再包一次）
 static int g_nauto;   // 自动装载模块数（起局装的 exefs 模块；之后 nn::ro 装的 NRO 接在 g_mod 后面，不在自动装载表里）
@@ -1112,12 +1182,16 @@ static uint64_t ro_lookup_auto(const char *name) {
 // SDK 不导出初始化时调的那版（ro_find.h）多一个报错回调：动态段里有它不认的项（如 DT_SYMENT 不是 0x18）时调 (编号, 值)；SDK 自己的回调直接中止，宿主报红后照常往下
 static void ro_init_bad(uint64_t code, uint64_t val) { LOG("【红】nn::ro 交接：游戏 SDK 的 RoModule 初始化报动态段异常 %#llx（值 %#llx）", (unsigned long long)code, (unsigned long long)val); }
 // SDK 没导出 RoModule::Initialize 时，从导出的 nn::ro::LoadModule 找它内部调的那个（10-31 Minecraft：不建表则 nn::ro::LookupSymbol("vkCreateInstance") 读空表头崩在首帧前）
-static void *ro_local_init(void) {
+static void *ro_local_init(int *inline_layout) {
     static const char *const lm[2] = {"_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi", "_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib"};
     for (int j = 0; j < 2; j++) for (int i = 0; i < g_nmod; i++) {
         module_t *m = &g_mod[i]; const uint32_t *p = module_sym(m, lm[j]); if (!p) continue;
         const char *why = NULL; const uint32_t *f = ro_find_init(p, (const uint32_t *)m->base, (const uint32_t *)(m->base + m->text_end), &why);
         if (f) { LOG("nn::ro 交接：游戏 SDK 不导出 RoModule::Initialize，用 LoadModule 里调的那个（%s+%#llx）", m->name, (unsigned long long)((const uint8_t *)f - m->base)); return (void *)f; }
+        if (ro_find_inline(p, (const uint32_t *)m->base, (const uint32_t *)(m->base + m->text_end))) {
+            *inline_layout = 1;
+            return NULL;
+        }
         // 不打红：初始化内联进 LoadModule 的 SDK（10-31 扫现行根：smg2 / botw / acnh / silksong）没有单独函数可调，这几款不调 LookupSymbol、照常可玩
         LOG("nn::ro 交接：游戏 SDK 不导出 RoModule::Initialize，%s 的 LoadModule 里也没认出单独的初始化（%s），自动装载表留空（LookupSymbol 查不到符号）", m->name, why);
         return NULL;
@@ -1164,12 +1238,14 @@ static void ro_handoff(void) {
     g_nauto = g_nmod;
     void *init5 = guest_sym("_ZN2nn2ro6detail8RoModule10InitializeEmmPKNS1_3Elf5Elf643DynEb");   // (基址, 大小, 动态段, 布尔)
     void *init2 = init5 ? NULL : guest_sym("_ZN2nn2ro6detail8RoModule10InitializeEmPKNS1_3Elf5Elf643DynE");   // 旧 SDK：(基址, 动态段)
-    void *init6 = init5 || init2 ? NULL : ro_local_init();   // 不导出的：(基址, 大小, 动态段, 布尔, 报错回调)
-    if (!init5 && !init2 && !init6 && !guest_sym("_ZN2nn2ro6detail15g_pAutoLoadListE")) { LOG("nn::ro 交接：游戏 SDK 没有 RoModule::Initialize（不用 nn::ro），不建自动装载表"); return; }
+    int inline_layout = 0;
+    void *init6 = init5 || init2 ? NULL : ro_local_init(&inline_layout);   // 不导出的：(基址, 大小, 动态段, 布尔, 报错回调)
+    if (!init5 && !init2 && !init6 && !inline_layout && !guest_sym("_ZN2nn2ro6detail15g_pAutoLoadListE")) { LOG("nn::ro 交接：游戏 SDK 没有 RoModule::Initialize（不用 nn::ro），不建自动装载表"); return; }
     // 有交接全局却建不了模块对象（初始化内联进 LoadModule 的 SDK）：全局照写、自动装载表留空环——LookupSymbol 返回「找不到」而不是读空表头，nn::ro 装 NRO 照常挂手动装载表
     void *bad = init6 ? sw_xstack_wrap("nn::ro RoModule 初始化报错", (void *)ro_init_bad) : NULL;
     unsigned n = 0, nlazy = 0; long stub_off = ro_stub_off(); void *bind = guest_sym("_ZN2nn2ro9BindEntryEv");
-    for (int i = 0; (init5 || init2 || init6) && i < g_nmod; i++) {
+    if (inline_layout && stub_off != offsetof(ro_inline_module, lazy_stub)) inline_layout = 0;
+    for (int i = 0; (init5 || init2 || init6 || inline_layout) && i < g_nmod; i++) {
         module_t *m = &g_mod[i];
         uint32_t mod0 = *(uint32_t *)(m->base + 4); int32_t rel = *(int32_t *)(m->base + mod0 + 0x18);
         uint64_t off = (uint64_t)((int64_t)mod0 + rel), end = m->patch_off < 0 ? m->image_size : m->key_page_off;
@@ -1177,7 +1253,13 @@ static void ro_handoff(void) {
         ro_node *o = (ro_node *)(m->base + off);
         if (init5) ((void (*)(void *, uint64_t, uint64_t, const void *, int))init5)(o, (uint64_t)m->base, 0, m->dyn, 0);
         else if (init2) ((void (*)(void *, uint64_t, const void *))init2)(o, (uint64_t)m->base, m->dyn);
-        else {
+        else if (inline_layout) {
+            uint64_t bss_end = (uint64_t)((int64_t)mod0 + *(int32_t *)(m->base + mod0 + 0xc));
+            if (bss_end > end || !ro_initialize_inline(m, end, (bss_end + 0xfff) & ~0xfffULL, o)) {
+                LOG("【红】nn::ro 交接：%s 的内联模块布局无效，不进自动装载表", m->name);
+                continue;
+            }
+        } else {
             ((void (*)(void *, uint64_t, uint64_t, const void *, int, void *))init6)(o, (uint64_t)m->base, 0, m->dyn, 0, bad);
             int hb = 0, hd = 0;   // 找来的函数参数顺序是按一版 SDK 认的：调完核对象里确实记下了基址与动态段，对不上不进表（宁可不建也不挂错对象）
             for (const uint64_t *q = (const uint64_t *)o + 2; q < (const uint64_t *)((uint8_t *)o + 0xd0); q++) { hb |= *q == (uint64_t)m->base; hd |= *q == (uint64_t)m->dyn; }
@@ -1197,7 +1279,7 @@ static void ro_handoff(void) {
     const uint64_t v[4] = {(uint64_t)&g_ro_auto, (uint64_t)&g_ro_manual, (uint64_t)&g_ro_debug, (uint64_t)look};
     unsigned w = 0;
     for (int i = 0; i < g_nmod; i++) for (int j = 0; j < 4; j++) { uint64_t *p = module_sym(&g_mod[i], k[j]); if (p) { *p = v[j]; w++; } }
-    LOG("nn::ro 交接：自动装载表 %u 个模块（RoModule::Initialize %s），交接全局写了 %u 处；懒绑定交接 %u 个模块（入口字段 +%#lx）", n, init5 ? "导出四参" : init2 ? "导出二参" : init6 ? "LoadModule 里的五参" : "没有，表留空", w, nlazy, (unsigned long)stub_off);
+    LOG("nn::ro 交接：自动装载表 %u 个模块（RoModule::Initialize %s），交接全局写了 %u 处；懒绑定交接 %u 个模块（入口字段 +%#lx）", n, init5 ? "导出四参" : init2 ? "导出二参" : init6 ? "LoadModule 里的五参" : inline_layout ? "LoadModule 内联布局" : "没有，表留空", w, nlazy, (unsigned long)stub_off);
 }
 static uint64_t g_rtld_lookup_manual_slot;
 __attribute__((weak)) void s2a_nvos_trace_install(void) {}   // nvos_trace.c 强定义（诊断，只 Mac）；只链 loader.c 的单测用这个空的

@@ -30,6 +30,16 @@ int main(void) {
     EQ("④ ret 之后的 bl 不算", -1, find(10, 256));
     reset(); c[10] = bl(10, 120); c[11] = RET;
     EQ("⑤ 目标在代码段外", -1, find(10, 100));
+    reset(); c[0] = b(0, 10); parser(10);
+    c[14] = 0xa902b2f8;   // stp x24, x12, [x23, #0x28]
+    c[15] = 0xa90b4eff;   // stp xzr, x19, [x23, #0xb0]
+    c[16] = 0x390302ee;   // strb w14, [x23, #0xc0]
+    c[17] = 0x39030ee9;   // strb w9, [x23, #0xc3]
+    c[18] = RET;
+    EQ("⑥ LoadModule 内联解析并写入同一模块对象", 1, ro_find_inline(c, c, c + 256));
+    c[17] = 0x39030f09;   // strb w9, [x24, #0xc3]：写的是另一对象
+    EQ("⑦ 标志写入另一个对象，不识别布局", 0, ro_find_inline(c, c, c + 256));
+    EQ("⑧ 有动态段常量但没有对象布局写入", 0, ro_find_inline(c + 120, c, c + 256));
     printf("%s t_ro_find：期望 %d 处全对 → %d 处不符\n", bad ? "✗" : "✓", cnt, bad);
     return bad != 0;
 }

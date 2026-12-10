@@ -33,13 +33,19 @@ static int ro_parses_dyn(const uint32_t *f, const uint32_t *lo, const uint32_t *
     return 0;
 }
 
-// → 初始化函数入口；找不到或不唯一返回 NULL，*why 写原因
-static const uint32_t *ro_find_init(const uint32_t *load_module, const uint32_t *lo, const uint32_t *hi, const char **why) {
+static const uint32_t *ro_find_impl(const uint32_t *load_module, const uint32_t *lo, const uint32_t *hi, const char **why) {
     if (!ro_in(load_module, lo, hi)) { *why = "LoadModule 不在代码段"; return NULL; }
     const uint32_t *impl = load_module;   // 入口本身就是实现（多数 SDK）；入口前 4 条里有无条件 b 的（Minecraft：mov w5, wzr; b 实现）跟过去
     for (unsigned i = 0; i < 4 && ro_in(load_module + i, lo, hi); i++)
         if (ro_is_b(load_module[i])) { impl = ro_branch(load_module + i); break; }
     if (!ro_in(impl, lo, hi)) { *why = "LoadModule 跳出了代码段"; return NULL; }
+    return impl;
+}
+
+// → 初始化函数入口；找不到或不唯一返回 NULL，*why 写原因
+static const uint32_t *ro_find_init(const uint32_t *load_module, const uint32_t *lo, const uint32_t *hi, const char **why) {
+    const uint32_t *impl = ro_find_impl(load_module, lo, hi, why);
+    if (!impl) return NULL;
     const uint32_t *hit = NULL; unsigned n = 0;
     for (unsigned i = 0; i < RO_FIND_SCAN && ro_in(impl + i, lo, hi) && !ro_is_ret(impl[i]); i++) {
         if (!ro_is_bl(impl[i])) continue;
@@ -49,4 +55,28 @@ static const uint32_t *ro_find_init(const uint32_t *load_module, const uint32_t 
     }
     if (n != 1) { *why = n ? "LoadModule 里解析动态段的函数不止一个" : "LoadModule 里没有解析动态段的函数"; return NULL; }
     return hit;
+}
+
+// 有些 SDK 将动态段解析内联进 LoadModule。只在同一对象上看到已知布局的
+// 基址/动态段、SONAME/映像跨度和两个标志字段的写入时，才识别该布局。
+static int ro_find_inline(const uint32_t *load_module, const uint32_t *lo, const uint32_t *hi) {
+    const char *why = NULL;
+    const uint32_t *impl = ro_find_impl(load_module, lo, hi, &why);
+    if (!impl || !ro_parses_dyn(impl, lo, hi)) return 0;
+    unsigned fields[32] = {0};
+    for (unsigned i = 0; i < RO_FIND_SCAN && ro_in(impl + i, lo, hi) && !ro_is_ret(impl[i]); i++) {
+        uint32_t w = impl[i], rn = (w >> 5) & 31;
+        switch (w & 0xffc00000u) {
+        case 0xa9000000u:   // STP Xt, Xt2, [Xn, #imm]
+            if (((w >> 15) & 127) == 0x28 / 8 && (w & 31) != 31 && ((w >> 10) & 31) != 31) fields[rn] |= 1;
+            if (((w >> 15) & 127) == 0xb0 / 8 && (w & 31) == 31 && ((w >> 10) & 31) != 31) fields[rn] |= 2;
+            break;
+        case 0x39000000u:   // STRB Wt, [Xn, #imm]
+            if (((w >> 10) & 4095) == 0xc0 && (w & 31) != 31) fields[rn] |= 4;
+            if (((w >> 10) & 4095) == 0xc3 && (w & 31) != 31) fields[rn] |= 8;
+            break;
+        }
+        if (rn != 31 && fields[rn] == 15) return 1;
+    }
+    return 0;
 }
