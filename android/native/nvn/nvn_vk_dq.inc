@@ -821,7 +821,13 @@ static void vk_dq_init(VkDevice dev) {
     r_vkCmdDrawIndexedIndirectCount = (PFN_vkCmdDrawIndexedIndirectCount)vkGetDeviceProcAddr(dev, "vkCmdDrawIndexedIndirectCountKHR");
     dq_tune();   // 每次开会话都读
     atomic_store_explicit(&g_dq_stat, diag_on(NVN_DIAG_GPUTIME), memory_order_relaxed);
-    if (g_dq_ring) return;   // 会话重开：队列和线程沿用
+    if (g_dq_ring) {
+        vk_dq_drain();
+        pthread_mutex_lock(&g_dq_bad_mu);
+        atomic_store_explicit(&g_dq_bad_cb_n, 0, memory_order_release);
+        pthread_mutex_unlock(&g_dq_bad_mu);
+        return;   // 会话重开：队列和线程沿用
+    }
     pthread_spin_init(&g_dq_pl, PTHREAD_PROCESS_PRIVATE);
     uint8_t *ring = malloc(dq_RING);
     if (!ring) { VKLOG("【红】两级回放：队列内存分配失败，回放线程自己录"); return; }
@@ -920,6 +926,7 @@ static DQ_U void vk_dq_clear_bad_cb(VkCommandBuffer cb) { dq_bad_cb_clear(cb); }
 
 uint64_t nvn_vk_dbg_dq_recs(void) { return __atomic_load_n(&g_dq_recs, __ATOMIC_RELAXED); }   // 用例读：至今交给录制线程的调用数
 uint64_t nvn_vk_dbg_dq_async_submits(void) { return __atomic_load_n(&g_dq_async_submits, __ATOMIC_RELAXED); }   // 用例读：至今由录制线程异步提交的段数
+void nvn_vk_dbg_dq_drain(void) { vk_dq_drain(); }   // 用例用：绕过后端直接向 g_dev.queue 发原生提交前排空 DQ，保证先前的异步提交已按序落地且无队列并发访问
 uint64_t nvn_vk_dbg_dq_stat(int i) { return i >= 0 && i < DQS_N ? __atomic_load_n(&g_dq_st[i], __ATOMIC_RELAXED) : 0; }   // 用例读：等活读数（见 DQS_*；nvk_diag 的 GPUTIME 位 开着才计）
 int nvn_vk_dbg_dq_thread_cpu_ns(uint64_t *ns) {   // 用例读：录制线程至今用掉的 CPU 纳秒（没起来返回 -1）
     clockid_t cid; struct timespec ts;

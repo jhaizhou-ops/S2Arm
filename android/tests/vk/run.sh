@@ -588,8 +588,8 @@ if [ "$mode" = "--cmdpool-neg" ]; then
     python3 - "${src[1]}" "$out/cmdpool_mutant.c" <<'PYNEG'
 import pathlib, sys
 s = pathlib.Path(sys.argv[1]).read_text()
-a = 'if (!c->init_cb && vkAllocateCommandBuffers(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
-b = 'if (vkAllocateCommandBuffers(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
+a = 'if (!c->init_cb && dq_raw_alloc_cbs(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
+b = 'if (dq_raw_alloc_cbs(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
 if s.count(a) != 1: raise SystemExit('C1581 negative control anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b))
 PYNEG
