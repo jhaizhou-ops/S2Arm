@@ -71,10 +71,33 @@ void nvn_plat_log(int level, const char *cls, const char *text) {
 }
 
 // ---- 不经队列的 Vulkan 入口：空桩（队列的同步包装会调到它们）----
-VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) { (void)cb; (void)bi; return VK_SUCCESS; }
+static _Atomic int g_c12_on;
+static _Atomic uintptr_t g_c12_fail_cb;
+static _Atomic uint32_t g_c12_resets, g_c12_begins;
+static _Atomic uint32_t g_c12_seq;
+static _Atomic uint32_t g_c12_last_reset_seq, g_c12_last_begin_seq;
+VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) {
+    (void)bi;
+    if (atomic_load_explicit(&g_c12_on, memory_order_acquire)) {
+        if ((uintptr_t)cb == atomic_load_explicit(&g_c12_fail_cb, memory_order_acquire))
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        uint32_t s = atomic_fetch_add_explicit(&g_c12_seq, 1, memory_order_acq_rel) + 1;
+        atomic_store_explicit(&g_c12_last_begin_seq, s, memory_order_release);
+        atomic_fetch_add_explicit(&g_c12_begins, 1, memory_order_relaxed);
+    }
+    return VK_SUCCESS;
+}
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer cb) { (void)cb; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(VkDevice d, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *cb) { (void)d; (void)ai; (void)cb; return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice d, VkCommandPool p, VkCommandPoolResetFlags f) { (void)d; (void)p; (void)f; return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice d, VkCommandPool p, VkCommandPoolResetFlags f) {
+    (void)d; (void)p; (void)f;
+    if (atomic_load_explicit(&g_c12_on, memory_order_acquire)) {
+        uint32_t s = atomic_fetch_add_explicit(&g_c12_seq, 1, memory_order_acq_rel) + 1;
+        atomic_store_explicit(&g_c12_last_reset_seq, s, memory_order_release);
+        atomic_fetch_add_explicit(&g_c12_resets, 1, memory_order_relaxed);
+    }
+    return VK_SUCCESS;
+}
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkFence f) { (void)q; (void)n; (void)si; (void)f; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR *pi) { (void)q; (void)pi; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue q) { (void)q; return VK_SUCCESS; }
@@ -785,6 +808,181 @@ static void run_fill_steal_phase(void) {
     printf("  %-38s 代拷 %d 笔、撞上录制线程正在拷 %d 次、录制线程已拷完 %d 次（共 %d 笔，每笔恰好拷一次）\n", "C8 暂存填充代拷", n1, n2, n0, C8F_N);
 }
 
+// ---- C12：异步提交原语（OP_CMD_BEGIN + OP_CALLBACK + 两把锁防死锁 + 失败跳过）----
+struct c12_state {
+    pthread_mutex_t mu, submit_mu, queue_mu;
+    pthread_cond_t cv;
+    pthread_t main_th;
+    uint32_t done_n;
+    uint32_t order_bad;
+    uint32_t on_main;
+    uint32_t bad_err_n;
+    VkResult last_err;
+};
+struct c12_item {
+    struct c12_state *st;
+    uint32_t idx;
+    uint32_t want_reset_before;
+};
+static void c12_callback(void *ctx, VkResult begin_err) {
+    struct c12_item *it = (struct c12_item *)ctx;
+    struct c12_state *st = it->st;
+    pthread_mutex_lock(&st->queue_mu);
+    pthread_mutex_unlock(&st->queue_mu);
+    pthread_mutex_lock(&st->mu);
+    if (pthread_equal(pthread_self(), st->main_th)) st->on_main++;
+    if (st->done_n != it->idx) st->order_bad++;
+    if (begin_err != VK_SUCCESS) st->bad_err_n++;
+    st->last_err = begin_err;
+    st->done_n++;
+    pthread_cond_broadcast(&st->cv);
+    pthread_mutex_unlock(&st->mu);
+}
+static void c12_err_callback(void *ctx, VkResult begin_err) {
+    struct c12_state *st = (struct c12_state *)ctx;
+    pthread_mutex_lock(&st->mu);
+    st->last_err = begin_err;
+    st->done_n++;
+    pthread_cond_broadcast(&st->cv);
+    pthread_mutex_unlock(&st->mu);
+}
+static void *c12_wsi_drainer(void *arg) {
+    struct c12_state *st = (struct c12_state *)arg;
+    for (int i = 0; i < 32; i++) {
+        pthread_mutex_lock(&st->submit_mu);
+        vk_dq_drain();
+        pthread_mutex_lock(&st->queue_mu);
+        pthread_mutex_unlock(&st->queue_mu);
+        pthread_mutex_unlock(&st->submit_mu);
+        sched_yield();
+    }
+    return NULL;
+}
+static void run_async_submit_phase(void) {
+    phase("C12a 32段异步开段+提交回调（含按批唤醒 nvk_dq_wake_kb=64）");
+    vk_dq_drain();
+    set_wait(0, 0, 64);   // 积压阈值 64KB + 无定时醒：验证 OP_CALLBACK 主动叫醒，绝不卡住
+    struct c12_state st;
+    memset(&st, 0, sizeof st);
+    pthread_mutex_init(&st.mu, NULL);
+    pthread_mutex_init(&st.submit_mu, NULL);
+    pthread_mutex_init(&st.queue_mu, NULL);
+    pthread_cond_init(&st.cv, NULL);
+    st.main_th = pthread_self();
+
+    atomic_store_explicit(&g_c12_fail_cb, 0, memory_order_release);
+    atomic_store_explicit(&g_c12_resets, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_c12_begins, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_c12_seq, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_c12_on, 1, memory_order_release);
+
+    enum { C12_N = 32 };
+    struct c12_item items[C12_N];
+    const uint64_t drains_before = __atomic_load_n(&g_dq_drains, __ATOMIC_RELAXED);
+    const VkDevice dev = (VkDevice)(uintptr_t)0x1;
+    const VkCommandPool pool = (VkCommandPool)(uintptr_t)0x2000;
+    const VkCommandBuffer cb = (VkCommandBuffer)(uintptr_t)(CB_BASE + 0);
+    const uint64_t exec_before = atomic_load_explicit(&g_executed[0], memory_order_acquire);
+    for (uint32_t i = 0; i < C12_N; i++) {
+        items[i] = (struct c12_item){&st, i, 1};
+        CHECK(vk_dq_cmd_begin_async(dev, pool, cb, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) == VK_SUCCESS, "C12a：OP_CMD_BEGIN 入队失败");
+        w_vkCmdDraw(cb, 3, 1, i, 0);
+        CHECK(vk_dq_enqueue_callback(cb, c12_callback, &items[i]) == 1, "C12a：OP_CALLBACK 入队失败");
+    }
+    const uint64_t drains_after = __atomic_load_n(&g_dq_drains, __ATOMIC_RELAXED);
+    // 不调 vk_dq_drain，仅等录制线程自动唤醒跑完 32 段回调（限时 2 秒；M23 变异缺少 dq_wake 会超时红）
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += 2;
+    pthread_mutex_lock(&st.mu);
+    while (st.done_n < C12_N) {
+        if (pthread_cond_timedwait(&st.cv, &st.mu, &dl) != 0) break;
+    }
+    const uint32_t done_a = st.done_n, ord_a = st.order_bad, main_a = st.on_main, err_a = st.bad_err_n;
+    pthread_mutex_unlock(&st.mu);
+    const uint64_t exec_after = atomic_load_explicit(&g_executed[0], memory_order_acquire);
+    CHECK(done_a == C12_N, "C12a：按批唤醒下 32 段异步回调未在 2 秒内跑完（仅完成 %u）", done_a);
+    CHECK(drains_after == drains_before, "C12a：32 段异步开段+提交期间不应触发隐式 vk_dq_drain（多了 %llu 次）", (unsigned long long)(drains_after - drains_before));
+    CHECK(ord_a == 0 && main_a == 0 && err_a == 0, "C12a：顺序/线程/错误异常（order_bad=%u on_main=%u err=%u）", ord_a, main_a, err_a);
+    CHECK(atomic_load_explicit(&g_c12_resets, memory_order_relaxed) == C12_N && atomic_load_explicit(&g_c12_begins, memory_order_relaxed) == C12_N,
+          "C12a：池重置/开段次数不对（resets=%u begins=%u）", atomic_load(&g_c12_resets), atomic_load(&g_c12_begins));
+    CHECK(exec_after - exec_before == C12_N, "C12a：绘制次数不对（%llu）", (unsigned long long)(exec_after - exec_before));
+    set_wait(200, 0, 0);
+
+    phase("C12b 32段并发提交 + wsi_present 风格排空交替压测（零死锁/TSan 零竞争）");
+    st.done_n = st.order_bad = st.on_main = st.bad_err_n = 0;
+    pthread_t wsi_th;
+    pthread_create(&wsi_th, NULL, c12_wsi_drainer, &st);
+    for (uint32_t i = 0; i < C12_N; i++) {
+        pthread_mutex_lock(&st.submit_mu);
+        items[i] = (struct c12_item){&st, i, 1};
+        vk_dq_cmd_begin_async(dev, pool, cb, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        w_vkCmdDraw(cb, 3, 1, i, 0);
+        vk_dq_enqueue_callback(cb, c12_callback, &items[i]);
+        pthread_mutex_unlock(&st.submit_mu);
+    }
+    pthread_join(wsi_th, NULL);
+    vk_dq_drain();
+    CHECK(st.done_n == C12_N && st.order_bad == 0 && st.on_main == 0 && st.bad_err_n == 0,
+          "C12b：并发交替压测异常（done=%u order_bad=%u on_main=%u err=%u）", st.done_n, st.order_bad, st.on_main, st.bad_err_n);
+
+    phase("C12c OP_CMD_BEGIN 失败跳过后续 vkCmd* 并透传错误给回调");
+    st.done_n = 0; st.last_err = VK_SUCCESS;
+    const uint64_t exec_c0 = atomic_load_explicit(&g_executed[0], memory_order_acquire);
+    atomic_store_explicit(&g_c12_fail_cb, (uintptr_t)cb, memory_order_release);
+    vk_dq_cmd_begin_async(dev, pool, cb, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+    w_vkCmdDraw(cb, 3, 1, 0, 0);
+    w_vkCmdDraw(cb, 3, 1, 1, 0);
+    vk_dq_enqueue_callback(cb, c12_err_callback, &st);
+    vk_dq_drain();
+    const uint64_t exec_c1 = atomic_load_explicit(&g_executed[0], memory_order_acquire);
+    CHECK(exec_c1 == exec_c0, "C12c：OP_CMD_BEGIN 失败后仍向未开始的 cb 发了 %llu 条 vkCmd*", (unsigned long long)(exec_c1 - exec_c0));
+    CHECK(st.done_n == 1 && st.last_err == VK_ERROR_OUT_OF_HOST_MEMORY, "C12c：回调未收到 begin 失败错误（done=%u err=%d）", st.done_n, (int)st.last_err);
+
+    // 同一 cb 再次正常 OP_CMD_BEGIN 后须自动清除 bad 状态并恢复录制
+    st.done_n = 0; st.last_err = VK_ERROR_UNKNOWN;
+    atomic_store_explicit(&g_c12_fail_cb, 0, memory_order_release);
+    vk_dq_cmd_begin_async(dev, pool, cb, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+    w_vkCmdDraw(cb, 3, 1, 0, 0);
+    vk_dq_enqueue_callback(cb, c12_err_callback, &st);
+    vk_dq_drain();
+    const uint64_t exec_c2 = atomic_load_explicit(&g_executed[0], memory_order_acquire);
+    CHECK(exec_c2 - exec_c1 == 1 && st.done_n == 1 && st.last_err == VK_SUCCESS,
+          "C12c：清除 bad 状态后恢复录制失败（draws=%llu done=%u err=%d）", (unsigned long long)(exec_c2 - exec_c1), st.done_n, (int)st.last_err);
+
+    // C12d：锁序防死锁压测（模拟主线程持外层锁 outer_mu 调 vk_dq_drain()，同时后台 OP_CALLBACK 只拿叶子锁 retire_mu / queue_mu，
+    //   绝不拿 outer_mu；64 轮交替，验证零死锁、零漏唤醒且 TSan 零锁序反转）。
+    phase("C12d 外层锁持锁排空 + 回调仅持叶子锁压测（模拟 g_mu <-> vk_dq_drain 零 AB-BA）");
+    pthread_mutex_t outer_mu = PTHREAD_MUTEX_INITIALIZER;
+    st.done_n = st.order_bad = st.on_main = st.bad_err_n = 0;
+    enum { C12D_N = 64 };
+    struct c12_item d_items[C12D_N];
+    for (uint32_t i = 0; i < C12D_N; i++) {
+        d_items[i] = (struct c12_item){&st, i, 1};
+        vk_dq_cmd_begin_async(dev, pool, cb, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        w_vkCmdDraw(cb, 3, 1, i, 0);
+        vk_dq_enqueue_callback(cb, c12_callback, &d_items[i]);
+        // 模拟主线程持 g_mu 期间触发 DQ_DESTROY -> vk_dq_drain()，随后再向下取叶子锁 retire_mu (st.mu)
+        pthread_mutex_lock(&outer_mu);
+        vk_dq_drain();
+        pthread_mutex_lock(&st.mu);
+        const uint32_t seen = st.done_n;
+        pthread_mutex_unlock(&st.mu);
+        pthread_mutex_unlock(&outer_mu);
+        CHECK(seen == i + 1u, "C12d：排空后第 %u 段回调未落地（seen=%u）", i, seen);
+    }
+    CHECK(st.done_n == C12D_N && st.order_bad == 0 && st.on_main == 0 && st.bad_err_n == 0,
+          "C12d：外层锁排空压测异常（done=%u order_bad=%u on_main=%u err=%u）", st.done_n, st.order_bad, st.on_main, st.bad_err_n);
+    pthread_mutex_destroy(&outer_mu);
+
+    atomic_store_explicit(&g_c12_on, 0, memory_order_release);
+    pthread_cond_destroy(&st.cv);
+    pthread_mutex_destroy(&st.queue_mu);
+    pthread_mutex_destroy(&st.submit_mu);
+    pthread_mutex_destroy(&st.mu);
+    printf("  %-38s 32段异步+并发交替+begin失败跳过+外层锁排空全过\n", "C12 异步提交原语");
+}
+
 int main(int argc, char **argv) {
     const char *only = argc > 1 ? argv[1] : NULL;
 #define WANT(id) (!only || !strcmp(only, id))
@@ -810,6 +1008,7 @@ int main(int argc, char **argv) {
     if (WANT("C7")) run_latency_phase();
     if (WANT("C1b")) { set_wait(0, 100, 4); run_seq_phase("C1b 多生产者序列（定时醒 + 按批叫，无清空噪声）", 4, 160000, 0, 0); set_wait(200, 0, 0); }
     if (WANT("C8")) run_fill_steal_phase();
+    if (WANT("C12")) run_async_submit_phase();
     if (WANT("C1c")) { set_wait(0, 0, 16); run_seq_phase("C1c 多生产者序列（只按批叫 + 清空噪声）", 4, 160000, 1, 0); set_wait(200, 0, 0); }
     CHECK(atomic_load(&g_red_logs) == 0, "队列自己报过 %d 次红", atomic_load(&g_red_logs));
     printf("dq_queue_test：%d 项检查，%d 项红（交给录制线程 %llu 条，直调 %llu 次；清空等超过 1 秒的自报 %d 次，只计数）\n", g_checks, g_bad, (unsigned long long)nvn_vk_dbg_dq_recs(), (unsigned long long)g_dq_direct, atomic_load(&g_drain_slow));

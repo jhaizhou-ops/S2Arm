@@ -180,4 +180,9 @@ mutate M20 'if (atomic_compare_exchange_strong_explicit(w, &e, FILL_W(a->seq, FI
 neg M20 '【红】C8a：' 'C8' 0 C8
 mutate M21 'if ((ow >> 2) && (ow & 3) != FILL_DONE) dq_fill_take(ow >> 2);' '(void)ow;   /* M21：复用槽不先拷旧的 */'
 neg M21 '【红】C8c：' 'C8' 0 C8
-echo "两级回放队列宿主用例：正控全绿，二十一种变异都红在预期处"
+# ---- 异步提交原语：两种变异（C12）
+mutate M22 'h->op != OP_vkUpdateDescriptorSets && cb && dq_bad_cb_has(cb)) return;' 'h->op != OP_vkUpdateDescriptorSets && cb && ((void)dq_bad_cb_has(cb), 0)) return;   /* M22：begin 失败后不跳过后续 vkCmd* */'
+neg M22 '【红】C12c：' 'C12' 0 C12
+mutate M23 'dq_wake();   // 段提交回调不受 nvk_dq_wake_kb 积压阈值延迟：立刻叫醒录制线程发 QueueSubmit' '/* M23：提交回调不主动叫醒 */'
+neg M23 '【红】C12a：' 'C12' 0 C12
+echo "两级回放队列宿主用例：正控全绿，二十三种变异都红在预期处"

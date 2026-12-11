@@ -1069,10 +1069,21 @@ static void c1581_cmdpool(void) {
     nvn_gpu_tex t = make_tex(2, 2, NVN_FORMAT_RGBA8, NVN_GPU_TEX_SAMPLED);
     nvn_gpu_cmd c = begin_cmd();
     if (t && c) {
+        // nvk_dq_async_submit=1 时主命令缓冲的 OP_CMD_BEGIN 与提交时的 init_cb 录制均在 DQ 线程异步执行：
+        // 武装前排空 DQ 确保注入只命中 init_cb（而非主 CB），提交后排空 DQ 再解武装并经 fence_wait/failed 核验异步失败终态。
+        { extern void nvn_vk_dbg_dq_drain(void); nvn_vk_dbg_dq_drain(); }
         atomic_store(&g_cmdpool_failed_begin, 0); atomic_store(&g_cmdpool_fail_begin, 1);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
+        { extern void nvn_vk_dbg_dq_drain(void); nvn_vk_dbg_dq_drain(); }
         atomic_store(&g_cmdpool_fail_begin, 0);
-        CHECK(!OK(r) && atomic_load(&g_cmdpool_failed_begin) == 1, "C1581 前置 begin 注入应失败：rc=%d 命中=%d", r.code, atomic_load(&g_cmdpool_failed_begin));
+        int failed = !OK(r);
+        if (!failed) {
+            nvn_gpu_rc wr = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
+            failed = !OK(wr) && nvn_gpu_fence_failed() == 1;
+        }
+        CHECK(failed && atomic_load(&g_cmdpool_failed_begin) == 1,
+              "C1581 前置 begin 注入应失败：rc=%d failed_sig=%llu 命中=%d",
+              r.code, (unsigned long long)nvn_gpu_fence_failed(), atomic_load(&g_cmdpool_failed_begin));
         nvn_gpu_tex_release(t);
     } else { CHECK(0, "C1581 failure create"); if (c) nvn_gpu_cmd_abort(c); if (t) nvn_gpu_tex_release(t); }
     CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C1581 failure close: %s", e.why);
@@ -12234,6 +12245,9 @@ static void test_land_readback(int fail_invalidate) {
         nvn_gpu_cmd b = begin_cmd();
         nvn_gpu_fill_buf(b, mirror, 0, 128, 0x22222222u);
         CHECK(OK(nvn_gpu_cmd_commit(b, 3, land_done, &b_result, &err)), "land: B submit %s", err.why);
+        // nvk_dq_async_submit=1 时段 B 的 vkQueueSubmit 由录制线程异步执行；绕过后端直接排队原生栅栏前先排空 DQ，
+        // 既确保原生提交严格落在 B 之后，也避免与录制线程并发调用 vkQueueSubmit(g_dev.queue) 违背队列外部同步。
+        { extern void nvn_vk_dbg_dq_drain(void); nvn_vk_dbg_dq_drain(); }
         // A 的 CPU 完成线程仍堵在 gate。直接排队一个 Vulkan 栅栏，证明 B 的真实 GPU 工作已经结束。
         VkFence fence = VK_NULL_HANDLE;
         const VkFenceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};

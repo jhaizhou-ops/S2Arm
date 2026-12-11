@@ -145,16 +145,22 @@ static void wsi_consume_acquired(struct nvn_gpu_surface_s *s) {
         VkPipelineStageFlags st = VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkSubmitInfo si; memset(&si, 0, sizeof si);
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO; si.waitSemaphoreCount = 1; si.pWaitSemaphores = &s->acquire[i]; si.pWaitDstStageMask = &st;
+        vk_dq_drain();
         pthread_mutex_lock(&g_submit_mu);
-        VkResult r = vkQueueSubmit(g.queue, 1, &si, f);
+        pthread_mutex_lock(&g_queue_mu);
+        VkResult r = dq_raw_queue_submit(g.queue, 1, &si, f);
+        pthread_mutex_unlock(&g_queue_mu);
         pthread_mutex_unlock(&g_submit_mu);
         if (r == VK_SUCCESS) s2a_vk_wait_fences(g.d, 1, &f, 2000000000ull);
         vkDestroyFence(g.d, f, NULL);
     }
     if (s->acquire_pending) memset(s->acquire_pending, 0, (size_t)s->nimages + 1);
     // 最后一次呈现对「呈现信号量」的等待要到队列空了才算结束：之后才能销毁那把信号量
+    vk_dq_drain();
     pthread_mutex_lock(&g_submit_mu);
-    vkQueueWaitIdle(g.queue);
+    pthread_mutex_lock(&g_queue_mu);
+    dq_raw_queue_wait_idle(g.queue);
+    pthread_mutex_unlock(&g_queue_mu);
     pthread_mutex_unlock(&g_submit_mu);
 }
 
@@ -212,7 +218,7 @@ static int wsi_wait_drained(uint64_t timeout_ns) {
     uint64_t deadline = add_sat(now_ns(), timeout_ns);
     int ok = 1;
     pthread_mutex_lock(&g_mu);
-    while (g.qhead || g.busy) {
+    while (!retire_idle(&g)) {
         uint64_t now = now_ns();
         if (now >= deadline) { ok = 0; break; }
         struct timespec ts; deadline_after(&ts, deadline - now);
@@ -901,7 +907,9 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
           for (struct nvn_gpu_tex_s *t = g.texs; t; t = t->all_next) { uint64_t sz = t->mem_size; nt++; tb += sz; if (t->released) { ntd++; tdb += sz; } }   // 按向驱动要的显存大小算（原先按 宽×高×深×层×4 估：数组贴图的层数乘了两遍、压缩格式也按每像素 4 字节，外部一台机器上读出 60 GB）
           for (struct nvn_gpu_buf_s *x = g.bufs; x; x = x->all_next) { nb++; bb += x->bytes; if (x->released) nbd++; }
           for (struct nvn_gpu_view_s *x = g.views; x; x = x->all_next) nvw++;
+          pthread_mutex_lock(&g_retire_mu);
           for (struct vk_segment *q = g.qhead; q; q = q->next) nq++;
+          pthread_mutex_unlock(&g_retire_mu);
           pthread_mutex_unlock(&g_mu);
           snprintf(b, sizeof b, "现存对象：贴图 %llu 张 %llu MB（其中悬着 %llu 张 %llu MB）；缓冲 %llu 个 %llu MB（悬着 %llu 个）；视图 %llu 个；在途段 %llu 个",
               (unsigned long long)nt, (unsigned long long)(tb >> 20), (unsigned long long)ntd, (unsigned long long)(tdb >> 20), (unsigned long long)nb, (unsigned long long)(bb >> 20), (unsigned long long)nbd, (unsigned long long)nvw, (unsigned long long)nq);
@@ -986,6 +994,8 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
     VkResult r = !ok ? VK_ERROR_UNKNOWN : !seg || !rotation_ok ? VK_ERROR_OUT_OF_HOST_MEMORY : vkEndCommandBuffer(c->cb);
     if (r == VK_SUCCESS) r = vkCreateFence(g.d, &fi, NULL, &fence);
     pthread_mutex_lock(&g_submit_mu);
+    // 排空 DQ：确保先于本次呈现提交的所有异步渲染段都已在录制线程完成 QueueSubmit 并入 worker 队列（录制线程永不取 g_submit_mu，无 AB-BA 死锁）
+    vk_dq_drain();
     if (r == VK_SUCCESS) {
         VkPipelineStageFlags wait_stage = single ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT :
             VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -996,7 +1006,13 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
         si.waitSemaphoreCount = 1; si.pWaitSemaphores = &s->acquire[sem]; si.pWaitDstStageMask = &wait_stage;
         si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s->rendered[idx];
         if (c->adpf_session && g.gt_bits) c->gt_commit_ns = now_ns();
-        r = si.commandBufferCount ? vkQueueSubmit(g.queue, 1, &si, fence) : VK_ERROR_OUT_OF_HOST_MEMORY;
+        if (si.commandBufferCount) {
+            pthread_mutex_lock(&g_queue_mu);
+            r = dq_raw_queue_submit(g.queue, 1, &si, fence);
+            pthread_mutex_unlock(&g_queue_mu);
+        } else {
+            r = VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
     }
     if (r != VK_SUCCESS) {
         pthread_mutex_unlock(&g_submit_mu);
@@ -1023,7 +1039,9 @@ nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const 
         single_logged = 1;
         nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", "上屏合成：单遍清边与滤波绘制");
     }
-    r = vkQueuePresentKHR(g.queue, &pi);
+    pthread_mutex_lock(&g_queue_mu);
+    r = dq_raw_queue_present(g.queue, &pi);
+    pthread_mutex_unlock(&g_queue_mu);
     pthread_mutex_unlock(&g_submit_mu);
     s->presents++;
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {

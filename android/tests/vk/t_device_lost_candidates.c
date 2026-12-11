@@ -110,6 +110,9 @@ int nvn_plat_window_size(void *w, uint32_t *x, uint32_t *y) { return 0; }
 void nvn_plat_safepoint(void) {}
 int nvn_plat_flag(const char *name, int fallback) {
     if (!strcmp(name, "nvk_dq")) return dq;
+    // 本夹具按主线程同步提交设计（锁步 arm_fence/arm_submit、断言 commit 同步回 E_DEVICE、commit 后立即 vkDeviceWaitIdle）；
+    // 异步提交的 DEVICE_LOST 诊断与失败终态由 android/tests/vk/standalone/dq-async-submit.sh fault-lost 覆盖。
+    if (!strcmp(name, "nvk_dq_async_submit")) return 0;
     if (!strcmp(name, "nvk_compute_warm")) return mode == CONCURRENT_SUBMIT;
     return fallback;
 }
