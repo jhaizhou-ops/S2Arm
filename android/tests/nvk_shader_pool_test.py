@@ -89,11 +89,16 @@ def main():
         assert identity.read_bytes() == bytes.fromhex((ROOT/'android/tests/golden/fill_facts_identity.hex').read_text(encoding='ascii'))
         return 0
 
-    if sys.argv[1:] == ['--lp-prepared']:
+    if sys.argv[1:] in (['--lp-prepared'], ['--lp-prepared-mutants']):
         cases = [('scalar', 'sampler2D tex', '', 'texture(tex, uv)'),
                  ('array', 'sampler2D tex[2]', '', 'texture(tex[int(gl_FragCoord.x) & 1], uv)'),
                  ('alias', 'sampler2D tex', 'layout(set=0,binding=10) uniform sampler2D aliasTex;',
-                  'texture(tex, uv) + texture(aliasTex, uv)')]
+                  'texture(tex, uv) + texture(aliasTex, uv)'),
+                 ('1d-array', 'sampler1DArray tex', '', 'texture(tex, vec2(uv.x, 0))'),
+                 ('2d-array', 'sampler2DArray tex', '', 'texture(tex, vec3(uv, 0))'),
+                 ('cube-array', 'samplerCubeArray tex', '', 'texture(tex, vec4(uv, 1, 0))'),
+                 *((shape, 'sampler2D tex', '', 'texture(tex, uv)')
+                   for shape in ('high', 'separate', 'ubo', 'ubo-pair'))]
         fixtures = []
         for shape, sampler, extra, sample in cases:
             glsl = out / f'prepared-{shape}.frag'
@@ -112,13 +117,51 @@ void main() {{
                 'glslangValidator', '-V', '--target-env', 'vulkan1.1']
             subprocess.run([*command, str(glsl), '-o', str(spv)], check=True)
             fixtures.append((str(spv), shape))
-        flags = ['-fsanitize=address,undefined']
-        first = run('libpack-prepared', original, args=('--lp-prepared',), extra_flags=flags)
+        flags = ['-fsanitize=address,undefined', '-DS2A_TEST_PREP']
+        shader_text = original.read_text(encoding='utf-8')
+        shim = '#define s2a_source_acquire prep_test_source_acquire\n'
+        source = out / 'prepared-nvk-shader.c'
+        source.write_text(shim + shader_text, encoding='utf-8')
+        if sys.argv[1:] == ['--lp-prepared-mutants']:
+            variants = [
+                ('empty-source', 'if (atomic_load_explicit(&g_lp_prep_v2, memory_order_relaxed) &&',
+                 'if (0 && atomic_load_explicit(&g_lp_prep_v2, memory_order_relaxed) &&',
+                 'scalar', 'empty resident table source acquires'),
+                ('float-split', 'prepare->options.v2 ? g.color_outputs : &color', '&color',
+                 'scalar', '600 Float identities: one stop report'),
+                ('no-c1', 'if (!lp_prepared_c1_ok(&p->prog, q))', 'if (0 && !lp_prepared_c1_ok(&p->prog, q))',
+                 'scalar', 'same source SHA with different effective C1 tail'),
+                ('no-normalization', '|| t->is_buffer || !t->normalized ||', '|| t->is_buffer ||',
+                 'scalar', 'a changed effective target does not reuse the prepared stages'),
+                ('no-ubo-prep', 'case NVN_RB_TEX: case NVN_RB_TEXU:',
+                 'case NVN_RB_TEX:', 'ubo', 'ubo reuses stage load across Float masks and identities'),
+                ('no-separate-coordinate', '*bank = 2; *word = 90 + 2 * (b->src_reg - 128);',
+                 '*bank = 2; *word = 88 + 2 * (b->src_reg - 128);',
+                 'separate', 'separate starts with a two-stage library program'),
+            ]
+            by_shape = {shape: (spv, shape) for spv, shape in fixtures}
+            for name, before, after, shape, expected in variants:
+                assert shader_text.count(before) == 1, name
+                source.write_text(shim + shader_text.replace(before, after), encoding='utf-8')
+                result = run(f'prepared-mutant-{name}', source,
+                             args=('--lp-prepared', *by_shape[shape]), extra_flags=flags)
+                if result.returncode != 1 or f'FAIL: {expected}' not in result.stderr:
+                    print(result.stdout, result.stderr, file=sys.stderr)
+                    raise AssertionError(f'{name}: expected assertion {expected!r}, rc={result.returncode}')
+                print(f'PASS: prepared mutant {name}: {expected}')
+            return 0
+
+        first = run('libpack-prepared', source, args=('--lp-prepared',), extra_flags=flags)
         results = [first]
         arms = [('--lp-prepared-off',), *(('--lp-prepared', *fixture) for fixture in fixtures)]
         for args in arms:
             results.append(subprocess.run([str(out / 'libpack-prepared'), *args],
                                           capture_output=True, text=True, timeout=30))
+        for fixture in fixtures:
+            if fixture[1] in ('scalar', '2d-array', 'high', 'separate', 'ubo'):
+                results.append(subprocess.run([str(out / 'libpack-prepared'), '--lp-prepared', *fixture],
+                                              capture_output=True, text=True, timeout=30,
+                                              env=dict(os.environ, S2A_TEST_PREP_V2='0')))
         for result in results:
             print(result.stdout, end='')
             print(result.stderr, end='', file=sys.stderr)
