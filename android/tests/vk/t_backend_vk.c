@@ -87,6 +87,9 @@ int nvn_plat_flag(const char *name, int dflt) {
 #ifdef S2A_RP_DEP_MODE_TEST
     if (!strcmp(name, "nvk_rp_dep_narrow") && rp_dep_requested >= 0) return rp_dep_requested;
 #endif
+#ifdef S2A_GPU_DESWIZZLE_TEST
+    if (!strcmp(name, "nvk_desw_min_kb")) return 0;
+#endif
     if (!strcmp(name, "nvk_land_readback") && g_land_test_on >= 0) return g_land_test_on;
     if (!strcmp(name, "nvk_pool_memo") && g_pool_memo_flag >= 0) return g_pool_memo_flag;
     if (!strcmp(name, "nvk_pool_rec") && g_pool_rec_flag >= 0) return g_pool_rec_flag;
