@@ -1008,6 +1008,13 @@ static void c1581_report_probe_timeout(void) {
     CHECK(g_report_probe_test.destroys == 0,
           "校时探针：首次超时后命令池必须保活，销毁次数=%u", g_report_probe_test.destroys);
     if (opened && g_report_probe_test.timeouts == 1 && !g_report_probe_test.destroys) {
+        // close(0) 要走到「驱动已完成、替身藏掉第二次完成」的分支。慢驱动（CI 的 lavapipe）上
+        //   探针在 open 返回时可能还没真正完成，先按真实入口等它（绕开本文件的 vkWaitForFences 替身）。
+        {
+            PFN_vkWaitForFences real_wait = (PFN_vkWaitForFences)vkGetDeviceProcAddr(g_dev.device, "vkWaitForFences");
+            CHECK(real_wait && real_wait(g_dev.device, 1, &g_report_probe_test.fence, VK_TRUE, 5000000000ull) == VK_SUCCESS,
+                  "校时探针：真实 fence 等待未完成");
+        }
         const nvn_gpu_rc first = nvn_gpu_close(0, &err);
         CHECK(first.code == NVN_GPU_E_TIMEOUT && g_report_probe_test.timeouts == 2 && !g_report_probe_test.destroys,
               "校时探针：close 超时须保留命令池，rc=%d timeouts=%u 销毁次数=%u",
