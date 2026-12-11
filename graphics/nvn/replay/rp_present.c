@@ -80,6 +80,8 @@ static uint64_t plc_save_ns_frame(void) {
     g_plc_ns_last = rd.ns;
     return d;
 }
+// 弱链接[replay]：nvk_prog_epoch_hitch_take
+void nvk_prog_epoch_hitch_take(char *line, size_t n) __attribute__((weak));
 static void frame_gap_note(void) {
     uint64_t now = plat_now_ns(), d = g_gap_last ? now - g_gap_last : 0; g_gap_last = now;
     if (!d) return;
@@ -102,7 +104,11 @@ static void frame_gap_note(void) {
             char lb[768];
             rp_hitch_line(lb, sizeof lb, d, ex, dr, sb, fr);
             nvn_plat_log(NVN_PLAT_LOG_INFO, "present", lb);
-        }
+            if (nvk_prog_epoch_hitch_take) {
+                nvk_prog_epoch_hitch_take(lb, sizeof lb);
+                nvn_plat_log(NVN_PLAT_LOG_INFO, "present", lb);
+            }
+        } else if (nvk_prog_epoch_hitch_take) nvk_prog_epoch_hitch_take(NULL, 0);
     }
 }
 static void rp_frame_gap_take(uint64_t out[5]) { for (int i = 0; i < 5; i++) out[i] = __atomic_exchange_n(&g_gap_bucket[i], 0, __ATOMIC_RELAXED); }
