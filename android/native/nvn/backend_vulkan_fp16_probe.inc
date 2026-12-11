@@ -99,8 +99,11 @@ static int half_store_overflow_probe(void) {
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
     if (vkEndCommandBuffer(cb) != VK_SUCCESS) goto out;
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+    vk_dq_drain();
     pthread_mutex_lock(&g_submit_mu);
-    VkResult r = vkQueueSubmit(g.queue, 1, &submit, fence);
+    pthread_mutex_lock(&g_queue_mu);
+    VkResult r = dq_raw_queue_submit(g.queue, 1, &submit, fence);
+    pthread_mutex_unlock(&g_queue_mu);
     pthread_mutex_unlock(&g_submit_mu);
     if (r != VK_SUCCESS) goto out;
     if (vkWaitForFences(g.d, 1, &fence, VK_TRUE, 1000000000ull) != VK_SUCCESS) return -1;   // 还在跑：资源不能拆，留给设备销毁

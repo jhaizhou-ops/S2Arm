@@ -117,9 +117,9 @@ static void loss_driver_info(const struct s2a_vk_device *dev) {
 // 其它候选是已获 VK_SUCCESS、主机尚未见完成的段。驱动不提供这些候选的执行位置。
 static void device_loss_report(struct nvn_gpu_vk *vk, const struct vk_segment *trigger, enum loss_role role) {
     struct loss_snapshot snap;
-    pthread_mutex_lock(&g_mu);
+    pthread_mutex_lock(&g_retire_mu);
     if (vk->loss_reported) {
-        pthread_mutex_unlock(&g_mu);
+        pthread_mutex_unlock(&g_retire_mu);
         return;
     }
     vk->loss_reported = 1;
@@ -132,7 +132,7 @@ static void device_loss_report(struct nvn_gpu_vk *vk, const struct vk_segment *t
         loss_capture(&snap, vk->active_segment, LOSS_INFLIGHT);
     for (const struct vk_segment *s = vk->qhead; s; s = s->next)
         if (s->submitted) loss_capture(&snap, s, LOSS_INFLIGHT);
-    pthread_mutex_unlock(&g_mu);
+    pthread_mutex_unlock(&g_retire_mu);
 
     const int ext = vk->dev->device_fault_ext_state;
     const char *fault = vk->dev->get_device_fault_info ? "enabled" : ext > 0 ? "advertised" : ext == 0 ? "absent" : "unknown";
