@@ -260,10 +260,26 @@ int nvn_gpu_buf_mirror_upload(nvn_gpu_buf b, uint64_t off, const void *src, uint
 static int mirror_snapshot(nvn_gpu_buf b, const void *pool, uint64_t off, uint64_t bytes, void *dst);
 void nvn_vk_cold_mirror_track(nvn_gpu_buf) __attribute__((weak));
 void nvn_vk_cold_mirror_host_write(nvn_gpu_buf, uint64_t, uint64_t) __attribute__((weak));
-static int mirror_make(struct shadow *s, int i) {
+#if defined(__ANDROID__) || defined(S2A_ANDROID_VK_BACKEND_NVN_VK)
+nvn_gpu_rc nvn_vk_buf_pre_mirror_create(const void *, uint64_t, uint64_t *, nvn_gpu_buf *, nvn_gpu_err *) __attribute__((weak));
+void nvn_vk_buf_pre_used(const void *, uint64_t) __attribute__((weak));
+#endif
+
+static nvn_gpu_rc mirror_create(const struct shadow *s, uint64_t *proof, nvn_gpu_buf *out, nvn_gpu_err *err) {
+#if defined(__ANDROID__) || defined(S2A_ANDROID_VK_BACKEND_NVN_VK)
+    if (proof && nvn_vk_buf_pre_mirror_create && s->size > 4 * 1024 * 1024)
+        return nvn_vk_buf_pre_mirror_create(s->mem, s->size, proof, out, err);
+#else
+    (void)proof;
+#endif
+    return nvn_gpu_buf_create(s->size, NVN_GPU_MEM_SHARED, NULL, out, err);
+}
+
+static int mirror_make(struct shadow *s, int i, uint64_t *proof) {
     struct mirror *m = &s->m[i];
     nvn_gpu_buf b = NULL; nvn_gpu_err err = {0};
-    if (!nvn_gpu_ok(nvn_gpu_buf_create(s->size, NVN_GPU_MEM_SHARED, NULL, &b, &err))) {
+    const nvn_gpu_rc r = mirror_create(s, proof, &b, &err);
+    if (!nvn_gpu_ok(r)) {
         // 完整原因：池大小、申请字节、单次分配上限、SSBO 范围上限、错误码、后端原文。按池大小去重（同一池每笔都会走到这里）。
         nvn_gpu_caps cp; nvn_gpu_caps_get(&cp);
         static uint64_t said_size[8]; static int nsaid;
@@ -288,15 +304,10 @@ static int mirror_make(struct shadow *s, int i) {
     if (s->log_on && log_arm(s, m)) m->path = MP_LOG;   // 起不了日志就沿用逐页路径
     return 1;
 }
-static struct shadow *shadow_get(const uint8_t *mem, uint64_t size) {
+static __attribute__((noinline)) struct shadow *shadow_make(const uint8_t *mem, uint64_t size, uint64_t *proof) {
     uint64_t k = (uint64_t)(uintptr_t)mem;
-    struct shadow *s = nvn_hm_get(&g_shadow, &k);
-    if (s) {
-        if (s->failed) { nvn_unimpl("gpu", "buf_create_pool_mirror", mem); return NULL; }
-        return s;
-    }
     size_t ps = nvn_dirty_page_size();
-    s = calloc(1, sizeof *s);
+    struct shadow *s = calloc(1, sizeof *s);
     if (!s) { nvn_unimpl("gpu", "pool_mirror_alloc_failed", mem); return NULL; }
     s->mem = mem; s->size = size;
     if (g_land_chk < 0) g_land_chk = nvn_plat_flag("nvk_land_check", 0);   // 在建池镜像时读（不在上屏路径上第一次读新开关，见测试方法坑 4）
@@ -305,11 +316,22 @@ static struct shadow *shadow_get(const uint8_t *mem, uint64_t size) {
     s->untracked = nvn_dirty_span(mem, (size_t)size) == NULL;   // 池登记时就定了（写跟踪在登记池的同一刻起区间），之后不变
     // 脏页追加日志：开关开着、写跟踪给这个池起了日志（nvk_session 在登记任何池之前配置）才用；整池的范围句柄在这里取一次
     if (nvn_plat_flag("nvk_buf_dirtylog", 1) && (s->span = nvn_dirty_span(mem, (size_t)size))) { uint64_t id, cur; s->log_on = nvn_dirty_log_open(s->span, &id, &cur); }
-    if (!mirror_make(s, 0)) { s->failed = 1; s->untracked = 0; nvn_hm_put(&g_shadow, &k, s); nvn_unimpl("gpu", "buf_create_pool_mirror", mem); return NULL; }
+    if (!mirror_make(s, 0, proof)) { s->failed = 1; s->untracked = 0; nvn_hm_put(&g_shadow, &k, s); nvn_unimpl("gpu", "buf_create_pool_mirror", mem); return NULL; }
     if (s->untracked) __atomic_add_fetch(&g_untracked_shadows, 1, __ATOMIC_RELEASE);
     nvn_hm_put(&g_shadow, &k, s);
     return s;
 }
+static struct shadow *shadow_get(const uint8_t *mem, uint64_t size) {
+    uint64_t k = (uint64_t)(uintptr_t)mem;
+    struct shadow *s = nvn_hm_get(&g_shadow, &k);
+    if (!s) {
+        uint64_t proof = 0;   // GPU 写先建也接管同一票，单纯登记写入不训练跨局清单。
+        return shadow_make(mem, size, &proof);
+    }
+    if (s->failed) { nvn_unimpl("gpu", "buf_create_pool_mirror", mem); return NULL; }
+    return s;
+}
+
 // [off, off + len) 这一段该用哪一份镜像：显卡写过、还没回写落地的段只在写它的那一份里有；其余用当前这一份。
 // 顺带记下「这次提交用到了它」。第二份建不出来就退回第一份（显卡还在用它时按序拷，结果照样对）。
 static struct mirror *mirror_pick(struct shadow *s, uint64_t off, uint64_t len, int *mi) {
@@ -319,7 +341,7 @@ static struct mirror *mirror_pick(struct shadow *s, uint64_t off, uint64_t len, 
     //   在 1 GiB 上限的设备上读档时可能撞系统 GPU 内存限额。只用第一份时结果照样对（显卡还在用时按序拷，见上）。
     if (i != 0 && !s->m[i].buf) { static int cap_mb = -1; if (cap_mb < 0) cap_mb = nvn_plat_flag("nvk_mirror2_max_mb", 0);
         if (cap_mb > 0 && s->size > (uint64_t)cap_mb << 20) i = 0; }
-    if (!s->m[i].buf && !mirror_make(s, i)) i = 0;
+    if (!s->m[i].buf && !mirror_make(s, i, NULL)) i = 0;
     struct mirror *m = &s->m[i]; const uint64_t sub = rp_sub_serial();
     if (m->use_sub != sub) { m->prev_fence = m->use_fence; m->use_sub = sub; m->use_fence = rp_sub_fence(); }
     if (mi) *mi = i;
@@ -1017,9 +1039,13 @@ static int resolve_inner(uint64_t addr, uint64_t len, const uint8_t *mem, uint64
     return resolve_part_locked(addr, len, mem, size, s, m, 1);   // 日志不可用（不受写跟踪 / 重叠池 / 跟踪不可靠 / 开关关）
 }
 // 返回这一段用的镜像（就是刚同步过的那一份），解析不出来返回 NULL。调用方直接用它，不再各查一次池镜像表、各挑一次镜像。
-static struct mirror *resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t size) {
-    struct shadow *s = shadow_get(mem, size);
-    if (!s) { g_exact_unknown = 1; return NULL; }
+static struct mirror *resolve_shadow_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t size,
+                                            struct shadow *s) {
+    if (!s || s->failed) {
+        if (s) nvn_unimpl("gpu", "buf_create_pool_mirror", mem);
+        g_exact_unknown = 1;
+        return NULL;
+    }
     // 整段先选一次镜像：未落地的 GPU 写可能只覆盖其中一个摘要块。
     struct mirror *m = mirror_pick(s, addr - (uint64_t)(uintptr_t)mem, len, NULL);
     // 虚拟地址上的 CPU 写不经过物理地址的页保护。提交内首次访问这份镜像时
@@ -1043,6 +1069,24 @@ static struct mirror *resolve_locked(uint64_t addr, uint64_t len, const uint8_t 
     } else g_exact_unknown = 1;
     return ok ? m : NULL;
 }
+static __attribute__((noinline)) struct mirror *resolve_cold_locked(uint64_t addr, uint64_t len,
+        const uint8_t *mem, uint64_t size) {
+    uint64_t proof = 0;
+    struct shadow *s = shadow_make(mem, size, &proof);
+    struct mirror *m = resolve_shadow_locked(addr, len, mem, size, s);
+#if defined(__ANDROID__) || defined(S2A_ANDROID_VK_BACKEND_NVN_VK)
+    if (s && m == &s->m[0] && proof && nvn_vk_buf_pre_used) nvn_vk_buf_pre_used(mem, proof);
+#endif
+    return m;
+}
+
+static struct mirror *resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t size) {
+    uint64_t k = (uint64_t)(uintptr_t)mem;
+    struct shadow *s = nvn_hm_get(&g_shadow, &k);
+    if (!s) return resolve_cold_locked(addr, len, mem, size);
+    return resolve_shadow_locked(addr, len, mem, size, s);
+}
+
 // 宿主用例的替身钩子（弱符号，生产里没有实现）：返回非 0 时解析一律失败，
 // 用来构造「准备阶段给不出镜像」这条只能靠故障注入覆盖的路径。
 int rp_test_buf_resolve_block(void) __attribute__((weak));
