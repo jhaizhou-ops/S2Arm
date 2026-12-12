@@ -46,7 +46,7 @@ if r.returncode or '，0 项红' not in last or 'runtime error' in r.stderr: die
 print('ASan / UBSan：' + last, flush=True)
 RES, EXEC = 'graphics/nvn/replay/rp_res.c', 'graphics/nvn/replay/rp_exec.c'
 MUT = [('不登记', RES, 'gland_note(t, x, !x->gpu_written);', '(void)0;'),
-       ('不比块哈希：CPU 之后改过也覆盖', RES, '        if (gland_hash(s->t.mem + o, n) != s->pg[i]) { kept++; continue; }', ''),
+       ('不比块哈希：CPU 之后改过也覆盖', RES, '            else if (gland_hash(s->t.mem + o, n) != s->pg[i]) { kept++; flush_run = 1; }', ''),
        ('不要求按 CPU 内容传过', RES, 'if (!x->ever_uploaded || !gland_on()', 'if (!gland_on()'),
        ('各级偏移紧排不对齐', RES, 's->bytes = (s->bytes + s->pitch[lv] * hh + 15) & ~(uint64_t)15;', 's->bytes += s->pitch[lv] * hh;'),
        ('不按块线性排布', RES, 'nvn_swizzle(&s->t.d, lv, 0, src + s->off[lv], (size_t)s->pitch[lv], img);', 'memcpy(img + s->off[lv], src + s->off[lv], (size_t)s->pitch[lv]);'),
