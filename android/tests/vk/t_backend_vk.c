@@ -1047,7 +1047,10 @@ static void c1581_report_probe_timeout(void) {
 static void c1581_cmdpool(void) {
     c1581_report_probe_timeout();
     nvn_gpu_err e = {0};
-    if (!open_backend()) { CHECK(0, "C1581 open"); return; }
+    g_stg_pretouch_off = 1;
+    const int opened_1 = open_backend();
+    g_stg_pretouch_off = 0;
+    if (!opened_1) { CHECK(0, "C1581 open"); return; }
     pthread_mutex_lock(&g_cmdpool_mu);
     memset(g_cmdpool, 0, sizeof g_cmdpool); g_cmdpool_peak = g_cmdpool_resets = g_cmdpool_overflow = 0; g_cmdpool_track = 1;
     pthread_mutex_unlock(&g_cmdpool_mu);
@@ -1073,7 +1076,10 @@ static void c1581_cmdpool(void) {
     CHECK(overflow == 0, "C1581 跟踪异常期望 0 → %u", overflow);
 
     // 前置缓冲已分配但 begin 失败：真实失败回调与 close 仍须销毁整池。
-    if (!open_backend()) { CHECK(0, "C1581 failure open"); return; }
+    g_stg_pretouch_off = 1;
+    const int opened_2 = open_backend();
+    g_stg_pretouch_off = 0;
+    if (!opened_2) { CHECK(0, "C1581 failure open"); return; }
     pthread_mutex_lock(&g_cmdpool_mu);
     memset(g_cmdpool, 0, sizeof g_cmdpool); g_cmdpool_peak = g_cmdpool_resets = g_cmdpool_overflow = 0; g_cmdpool_track = 1;
     pthread_mutex_unlock(&g_cmdpool_mu);
@@ -9397,7 +9403,10 @@ static void stg_round(nvn_gpu_buf scratch, int n, uint64_t bytes0, uint64_t step
 }
 static void c202_arm(int std_flag, const char *tag) {
     g_stg_std_flag = std_flag;
-    if (!open_backend_without_tex_upload_pool()) { g_stg_std_flag = -1; return; }
+    g_stg_pretouch_off = 1;
+    const int opened = open_backend_without_tex_upload_pool();
+    g_stg_pretouch_off = 0;
+    if (!opened) { g_stg_std_flag = -1; return; }
     nvn_gpu_buf scratch = make_buf(64, NVN_GPU_MEM_SHARED, NULL);
     uint32_t fence = 1; struct stg_stats s, p;
     int std_on = std_flag != 0;   // 缺省档（-1）与显式 1 都是「只留标准块」
@@ -9488,7 +9497,9 @@ static void c210_wait_returned(uint64_t target, const char *what) {
 static void c210_arm(int batch_on) {
     enum { DST = 24 << 20, A1N = 6292456, A1O = 12, A2N = 100, A2O = 6300000, B1N = 100000, B1O = 7000000, B2N = 300000, B2O = 7200000 };
     g_xfer_batch_off = !batch_on;
+    g_stg_pretouch_off = 1;
     const int opened = open_backend();
+    g_stg_pretouch_off = 0;
     g_xfer_batch_off = 0;
     CHECK(opened, "C210 开会话：batch=%d", batch_on);
     if (!opened) return;

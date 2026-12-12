@@ -1403,6 +1403,7 @@ static void tex_stg_note_miss(void);
 static void tex_stg_open(void);
 static void tex_stg_spec(const struct s2a_vk_device *dev);
 static void tex_stg_prewarm(void);
+static void seg_prewarm(void);
 static void tex_stg_drain_locked(void);
 static void tex_batch_flush(struct nvn_gpu_cmd_s *c);
 static void seg_drain(void) {
@@ -1461,6 +1462,7 @@ static pthread_mutex_t g_dset_mu = PTHREAD_MUTEX_INITIALIZER;   // 保护下面�
 static struct dset_bin *g_dset_bins;   // 登记表：本会话登记过的全部表项（头插的单链表）
 static uint32_t g_dset_nbins, g_dset_npools, g_dset_pools_cap;
 static VkDescriptorPool *g_dset_pools, g_dset_cur;
+static int g_dset_cur_empty;   // g_dset_cur 尚未分配过组（含会话预热建的空池；持 g_dset_mu 读写）
 static int g_dset_on, g_dset_closed = 1, g_dset_test_reject, g_dset_test_failreg;   // g_dset_test_failreg：用例注入，下 n 次登记表项当作内存不够（生产恒为 0，持 g_dset_mu 读写）
 static uint32_t g_dset_gen;   // 回收表代际：每次开会话 +1（持 g_dset_mu 改）
 static uint64_t g_dset_new, g_dset_reuse, g_dset_put, g_dset_freed, g_dset_taken;   // 开会话起累计：向驱动新分的组 / 从表里复用的组 / 段完成放回的组 / 放弃的段还给池的组 / 交给 alloc_sets 的组（复用 + 新分的第一组）
@@ -1536,6 +1538,7 @@ static int dset_new_pool(void) {   // 持 g_dset_mu
     if (vkCreateDescriptorPool(g.d, &dpi, NULL, &p) != VK_SUCCESS) return 0;
     g_dset_pools[g_dset_npools++] = p;
     g_dset_cur = p;
+    g_dset_cur_empty = 1;
     s2a_dr_pool_create(p);
     return 1;
 }
@@ -1550,7 +1553,7 @@ static int dset_refill(struct dset_bin *b, VkDescriptorSet *first, VkDescriptorP
     VkDescriptorSetLayout lay[DSET_BATCH]; VkDescriptorSet sets[DSET_BATCH];
     for (int i = 0; i < DSET_BATCH; i++) lay[i] = b->dsl;
     uint32_t want = b->solo ? 1 : b->batch ? b->batch : 1;
-    int fresh = 0;   // 本次调用里用的是新建的池：分不出来就说明这一批（一组）本身超过了空池的容量
+    int fresh = g_dset_cur && g_dset_cur_empty;   // 本次调用里用的是空池（新建或会话预热）：分不出来就说明这一批（一组）本身超过了空池的容量
     for (int tries = 0; tries < 4; tries++) {
         if (!g_dset_cur) { if (!dset_new_pool()) return 0; fresh = 1; }
         VkDescriptorSetAllocateInfo ai;
@@ -1563,6 +1566,7 @@ static int dset_refill(struct dset_bin *b, VkDescriptorSet *first, VkDescriptorP
         const int inj = __atomic_load_n(&g_dset_test_reject, __ATOMIC_RELAXED);   // 用例注入（见 nvn_vk_dbg_dset_inject），生产恒为 0
         VkResult r = (inj == 2 || (inj == 1 && want > 1)) ? VK_ERROR_OUT_OF_POOL_MEMORY : vkAllocateDescriptorSets(g.d, &ai, sets);
         if (r == VK_SUCCESS) {
+            g_dset_cur_empty = 0;
             *first = sets[0]; *from = g_dset_cur;
             for (uint32_t i = 1; i < want; i++) if (!dset_bin_push(b, sets[i], g_dset_cur)) break;   // 内存不够只会少留几组：留不下的随池一起销毁
             g_dset_new += want;
@@ -1576,6 +1580,7 @@ static int dset_refill(struct dset_bin *b, VkDescriptorSet *first, VkDescriptorP
             return 0;
         }
         g_dset_cur = VK_NULL_HANDLE;   // 当前池分满：它留在 g_dset_pools 里（组还有在用的），下一轮换新池
+        g_dset_cur_empty = 0;
     }
     return 0;
 }
@@ -1748,6 +1753,7 @@ static void dset_open(void) {
     __atomic_store_n(&g_dset_on, on, __ATOMIC_RELAXED); g_dset_closed = 0;
     g_dset_gen++;   // 新会话的表是空的：上个会话里管线记的表项指针全部作废
     g_dset_new = g_dset_reuse = g_dset_put = g_dset_freed = g_dset_taken = g_dset_sigmiss = g_dset_capped = 0; g_dset_cap = DSET_MAX_SETS;
+    g_dset_cur_empty = 0;
     __atomic_store_n(&g_dset_busy, 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_dset_mu);
 }
@@ -1757,7 +1763,7 @@ static void dset_close(void) {   // 会话收尾：所有段都完成了、设�
     for (struct dset_bin *b = g_dset_bins, *nx; b; b = nx) { nx = b->next; free(b->free); free(b); }
     g_dset_bins = NULL; g_dset_nbins = 0;
     for (uint32_t i = 0; i < g_dset_npools; i++) { s2a_dr_pool_destroy(g_dset_pools[i]); vkDestroyDescriptorPool(g.d, g_dset_pools[i], NULL); }
-    free(g_dset_pools); g_dset_pools = NULL; g_dset_npools = g_dset_pools_cap = 0; g_dset_cur = VK_NULL_HANDLE;
+    free(g_dset_pools); g_dset_pools = NULL; g_dset_npools = g_dset_pools_cap = 0; g_dset_cur = VK_NULL_HANDLE; g_dset_cur_empty = 0;
     pthread_mutex_unlock(&g_dset_mu);
 }
 
@@ -4040,6 +4046,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     texsub_open(g.d);
     g_open = 1;
     tex_stg_prewarm();   // 只在这里轻触；不放进首个游戏帧（nvk_stg_pretouch=0 可关闭）
+    seg_prewarm();       // 同上：预热 256 KiB 段暂存块 / 命令池 / GPU 时间戳池 / 首张描述符增长池
     return rc(NVN_GPU_OK);
 }
 
@@ -4639,6 +4646,129 @@ static struct nvn_gpu_buf_s *new_staging(struct nvn_gpu_cmd_s *c, uint64_t reque
     }
     c->staging[c->nstaging++].buf = b;
     return b;
+}
+
+// 会话开启预热段级热池（debug.s2a.nvk_seg_prewarm，缺省 1；nvk_stg_pretouch=0 同关，保冷起步单测）：
+// 1) g_seg_stg：32 × VK_ARENA_MIN（8 MiB）标准暂存块，逐页轻触触发物理页映射，消除首景 UBO / 顶点流 / 池镜像冷分配与缺页；
+// 2) g_seg_cmd：8 组命令池 + 主命令缓冲，消除首景连续开段的冷建池；
+// 3) g_seg_q：8 个两槽 GPU 时间戳查询池（仅设备支持逐帧 GPU 时间 g.gt_bits > 0 时）；
+// 4) g_dset_cur：1 个 1024 组描述符增长池（仅 nvk_dset_rec=1 时），消除首次绑定建池毛刺。
+// VK_EXT_memory_budget 可用且剩余 < 暂存预算×3 时缩减/跳过暂存预热；任何创建失败只停预热、不报错，
+// 且不递增运行期统计（g_seg_stg_kept / g_stg_wr / SEGC_NEWPOOL_N）。会话关闭时由 g.bufs / seg_drain / dset_close 全量回收。
+enum { SEG_PREWARM_STG_N = 32, SEG_PREWARM_CMD_N = 8, SEG_PREWARM_GTQ_N = 8 };
+int nvn_gpu_memory_budget(uint64_t *usage, uint64_t *budget);
+static void seg_prewarm(void) {
+    if (!g_open || g.closing) return;
+    if (!nvn_plat_flag("nvk_seg_prewarm", 1) || !nvn_plat_flag("nvk_stg_pretouch", 1)) return;
+    uint32_t stg_made = 0, cmd_made = 0, gtq_made = 0, dp_made = 0;
+    const int reuse_on = nvn_plat_flag("nvk_seg_reuse", 1) != 0;
+    if (reuse_on) {
+        uint32_t stg_want = SEG_PREWARM_STG_N;
+        uint64_t use = 0, bud = 0;
+        if (nvn_gpu_memory_budget(&use, &bud) && bud > use) {
+            const uint64_t avail = bud - use;
+            const uint64_t want_bytes = (uint64_t)stg_want * VK_ARENA_MIN;
+            if (avail < want_bytes * 3) stg_want = (uint32_t)((avail / 3) / VK_ARENA_MIN);
+        }
+        const int cached_on = nvn_plat_flag("nvk_stage_cached", 1) != 0;
+        for (uint32_t i = 0; i < stg_want; i++) {
+            nvn_gpu_err e = {0};
+            nvn_gpu_buf b = NULL;
+            if (!nvn_gpu_ok(buf_create_impl(VK_ARENA_MIN, NVN_GPU_MEM_SHARED, NULL, cached_on, &b, &e)) || !b || !b->mapped) {
+                if (b) nvn_gpu_buf_release(b, NULL, NULL);
+                break;
+            }
+            volatile uint8_t *p = b->mapped;
+            for (uint64_t o = 0; o < b->bytes; o += 4096) p[o] = 0;
+            int kept = 0;
+            pthread_mutex_lock(&g_seg_mu);
+            if (!g_seg_closed && g_seg_nstg < SEGPOOL_STG_BIG_N) {
+                g_seg_stg[g_seg_nstg++] = b;
+                kept = 1;
+            }
+            pthread_mutex_unlock(&g_seg_mu);
+            if (!kept) { nvn_gpu_buf_release(b, NULL, NULL); break; }
+            stg_made++;
+        }
+
+        VkCommandPoolCreateInfo pci;
+        memset(&pci, 0, sizeof pci);
+        pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        pci.queueFamilyIndex = g.dev->queue_family;
+        for (uint32_t i = 0; i < SEG_PREWARM_CMD_N; i++) {
+            VkCommandPool pool = VK_NULL_HANDLE;
+            VkCommandBuffer cb = VK_NULL_HANDLE;
+            if (vkCreateCommandPool(g.d, &pci, NULL, &pool) != VK_SUCCESS) break;
+            VkCommandBufferAllocateInfo ai;
+            memset(&ai, 0, sizeof ai);
+            ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            ai.commandPool = pool;
+            ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            ai.commandBufferCount = 1;
+            if (vkAllocateCommandBuffers(g.d, &ai, &cb) != VK_SUCCESS) {
+                vkDestroyCommandPool(g.d, pool, NULL);
+                break;
+            }
+            int kept = 0;
+            pthread_mutex_lock(&g_seg_mu);
+            if (!g_seg_closed && g_seg_ncmd < SEGPOOL_CMD_N) {
+                g_seg_cmd[g_seg_ncmd].pool = pool;
+                g_seg_cmd[g_seg_ncmd].cb = cb;
+                g_seg_cmd[g_seg_ncmd].init_cb = VK_NULL_HANDLE;
+                g_seg_ncmd++;
+                kept = 1;
+            }
+            pthread_mutex_unlock(&g_seg_mu);
+            if (!kept) { vkDestroyCommandPool(g.d, pool, NULL); break; }
+            cmd_made++;
+        }
+
+        if (g.gt_bits) {
+            VkQueryPoolCreateInfo qi;
+            memset(&qi, 0, sizeof qi);
+            qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = 2;
+            for (uint32_t i = 0; i < SEG_PREWARM_GTQ_N; i++) {
+                VkQueryPool qp = VK_NULL_HANDLE;
+                if (vkCreateQueryPool(g.d, &qi, NULL, &qp) != VK_SUCCESS) break;
+                int kept = 0;
+                pthread_mutex_lock(&g_seg_mu);
+                if (!g_seg_closed && g_seg_nq < SEGPOOL_Q_N) {
+                    g_seg_q[g_seg_nq].q = qp;
+                    g_seg_q[g_seg_nq].n = 2;
+                    g_seg_q[g_seg_nq].t = VK_QUERY_TYPE_TIMESTAMP;
+                    g_seg_nq++;
+                    kept = 1;
+                }
+                pthread_mutex_unlock(&g_seg_mu);
+                if (!kept) { vkDestroyQueryPool(g.d, qp, NULL); break; }
+                gtq_made++;
+            }
+        }
+    }
+    if (__atomic_load_n(&g_dset_on, __ATOMIC_RELAXED)) {
+        pthread_mutex_lock(&g_dset_mu);
+        if (!g_dset_closed && !g_dset_cur && dset_new_pool()) dp_made = 1;
+        pthread_mutex_unlock(&g_dset_mu);
+    }
+    char m[160];
+    snprintf(m, sizeof m, "段池预热：暂存 %u 块（%u KiB）、命令池 %u、时间戳池 %u、描述符池 %u",
+             stg_made, (unsigned)((uint64_t)stg_made * (VK_ARENA_MIN >> 10)), cmd_made, gtq_made, dp_made);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", m);
+}
+
+void nvn_vk_dbg_seg_prewarm_state(uint32_t out[4]) {
+    if (!out) return;
+    pthread_mutex_lock(&g_seg_mu);
+    out[0] = g_seg_nstg;
+    out[1] = g_seg_ncmd;
+    out[2] = g_seg_nq;
+    pthread_mutex_unlock(&g_seg_mu);
+    pthread_mutex_lock(&g_dset_mu);
+    out[3] = g_dset_npools;
+    pthread_mutex_unlock(&g_dset_mu);
 }
 
 nvn_gpu_rc nvn_gpu_arena_alloc(nvn_gpu_cmd ch, uint64_t bytes, uint32_t align, nvn_gpu_slice *out, nvn_gpu_err *err) {
