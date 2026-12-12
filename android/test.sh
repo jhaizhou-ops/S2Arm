@@ -26,6 +26,9 @@ elif [ ! "${PY+x}" ]; then
     PY="$HOME/.s2arm/venv/bin/python3"
 fi
 export PY S2A_PY="$PY"
+# 变异测试（graphics/nvn/tests/*_mutation_test.py）经 tools/cc_cache.py 编译：本局各测试共享不变源的目标文件（12-12，同一批 rp_*.c 原先每个测试各编一遍）。
+#   放在本局独有的 $out 下，随局删；调用方已给就沿用（门禁拆子步时给同一局的各子步同一个目录）
+export S2A_CC_CACHE_DIR="${S2A_CC_CACHE_DIR:-$out/cc-cache}"
 # 环境下限（bash 5 / Python = PYTHON_MINIMUM，tools/env_floor.sh）：错环境跑出的红是假红，不够就不跑
 source "$repo_dir/tools/env_floor.sh"; s2a_env_floor "$repo_dir" "$PY" || exit 2
 # JDK 17：与宿主构建同一个解析器（tools/jdk17.sh：S2A_JAVAC → JAVA_HOME → macOS java_home -v 17 → Homebrew → 发行版 → PATH，只认真报 17 的）。
