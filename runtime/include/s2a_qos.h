@@ -46,15 +46,27 @@ typedef enum {
 } s2a_qos_role;
 
 static inline int s2a_qos_perf_cores(void);
-// 能效核模式（S2A_ECORE=1）：强制所有线程使用 QOS_CLASS_UTILITY，交 XNU 调度器优先排到能效核（小核），
-// 并在 hle_nvn.c / nvn_mtl.m 跳过 THREAD_TIME_CONSTRAINT_POLICY（免得实时声明强行把线程钉在性能核顶高频烧电）。
+// 能效核模式（S2A_ECORE）两档：
+//   =1：强制所有线程使用 QOS_CLASS_UTILITY，交 XNU 调度器优先排到能效核（小核），
+//       并在 hle_nvn.c / nvn_mtl.m 跳过 THREAD_TIME_CONSTRAINT_POLICY（免得实时声明强行把线程钉在性能核顶高频烧电）。
+//   =critical（关键路径豁免，12-12 时之笛 0400486024DEC000 真机日志 iPhone19,4 / b9264cd4b）：一帧的两条腿——游戏主线程
+//       （S2A_QOS_GAME_MAIN）与 NVN 提交线程（S2A_QOS_SUBMIT）——保留表值（USER_INTERACTIVE），其余角色照 =1 落 UTILITY。
+//       依据（同一重场景同机对照）：=1 把提交线程压到能效核 1.44–1.87 GHz、22–31 ms/帧；无 ECORE 时它在性能核 3.21 GHz、
+//       12.3 ms/帧，重场景 50–57 帧 → 18–33 帧。豁免的两条腿恰好对应 iPhone 的 2 个性能核。豁免的只有 QoS 落位这一件事：
+//       实时声明（rt_on / DM_RT_SUBMIT / 显示链接）只看 ==1，critical 下照常声明——帧路径的截止期信号保留；
+//       音频缺省同理落电源档分支（gfxmode.c：critical 不命中 ==1，掌机补 interactive）。
 // 每次现读环境（仅在线程创建 / 队列初始化 / 设置重载时调，不在热路径），多款容器同进程切开关重启游戏立即生效。
 static inline int s2a_qos_ecore(void) {
     const char *e = getenv("S2A_ECORE");
     return e && !strcmp(e, "1");
 }
+static inline int s2a_qos_ecore_critical(void) {
+    const char *e = getenv("S2A_ECORE");
+    return e && !strcmp(e, "critical");
+}
 static inline qos_class_t s2a_qos(s2a_qos_role r) {
     if (s2a_qos_ecore()) return QOS_CLASS_UTILITY;
+    if (s2a_qos_ecore_critical() && r != S2A_QOS_GAME_MAIN && r != S2A_QOS_SUBMIT) return QOS_CLASS_UTILITY;
     switch (r) {
     case S2A_QOS_GAME_MAIN: case S2A_QOS_SUBMIT: case S2A_QOS_ENCODE: case S2A_QOS_UB_COPY: case S2A_QOS_PRESENT:
     case S2A_QOS_MTL_FEEDBACK: case S2A_QOS_PREEMPT_WATCHDOG: case S2A_QOS_INPUT:

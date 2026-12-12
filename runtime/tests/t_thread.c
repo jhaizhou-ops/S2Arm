@@ -2048,6 +2048,11 @@ int main(void) {
         CHECK(s2a_test_guest_qos(0, 0x7) == QOS_CLASS_UTILITY, "S2A_ECORE=1：其余游戏线程应为 UTILITY，实 %#x", s2a_test_guest_qos(0, 0x7));
         unsetenv("S2A_ECORE");
         CHECK(s2a_test_guest_qos(1, 0x7) == QOS_CLASS_USER_INTERACTIVE, "取消 S2A_ECORE 后游戏主线程应恢复 USER_INTERACTIVE，实 %#x", s2a_test_guest_qos(1, 0x7));
+        // S2A_ECORE=critical（关键路径豁免，12-12 时之笛真机日志）：游戏主线程保留 USER_INTERACTIVE，其余游戏线程照 =1 落 UTILITY（期望按规则写死）
+        setenv("S2A_ECORE", "critical", 1); unsetenv("S2A_GAME_MAIN_QOS"); unsetenv("S2A_GUEST_QOS");
+        CHECK(s2a_test_guest_qos(1, 0x7) == QOS_CLASS_USER_INTERACTIVE, "S2A_ECORE=critical：游戏主线程在豁免名单，应为 USER_INTERACTIVE，实 %#x", s2a_test_guest_qos(1, 0x7));
+        CHECK(s2a_test_guest_qos(0, 0x7) == QOS_CLASS_UTILITY, "S2A_ECORE=critical：其余游戏线程应为 UTILITY，实 %#x", s2a_test_guest_qos(0, 0x7));
+        unsetenv("S2A_ECORE");
     }
     {   // SleepThread 按时醒（10-25 数码宝贝断续：utility QoS 下 nanosleep 睡 31 ms 平均多睡 103 ms）：本线程降 utility，睡 30 ms，
         //   判挂的定时器（见 timer_ok）；实测多睡只报数。放最后：本线程 QoS 改了不影响前面各例

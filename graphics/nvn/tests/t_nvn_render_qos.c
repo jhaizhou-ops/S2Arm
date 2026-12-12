@@ -9,6 +9,8 @@
 //   ⑤ 负对照（开关）：DM_NVN_RENDER_QOS=0 重起本程序，USER_INITIATED 的线程提交后仍 USER_INITIATED
 //   ⑥ 全进程一张表（runtime/include/s2a_qos.h）按取值原则：一帧关键路径（提交 / 编码 / 影子拷贝 / 上屏 / 完成回调 / 游戏主线程）USER_INTERACTIVE；
 //      预取 / 预热不落 UTILITY（能效核上慢约 4 倍，卡顿线实测）；其余游戏线程性能核 ≥ 4 时 USER_INTERACTIVE、否则 USER_INITIATED
+//   ⑦ S2A_ECORE=critical（关键路径豁免）：豁免名单只有 SUBMIT / GAME_MAIN（保留 USER_INTERACTIVE），其余角色照 =1 落 UTILITY；
+//      critical 不关提档机制：UTILITY 线程提交一次仍读到 USER_INTERACTIVE
 #include "nvn_protos.h"
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -72,6 +74,15 @@ int main(int argc, char **argv) {
         checks++; if (s2a_qos(S2A_QOS_GAME_OTHER) != (pc >= 4 ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED)) { bad++; printf("✗ ⑥ 其余游戏线程档与性能核 %d 个不符\n", pc); }
     }
     dup2(saved, 2);
+    {   // ⑦ S2A_ECORE=critical（关键路径豁免）：期望按规则写死——豁免名单只有 SUBMIT / GAME_MAIN（iPhone 的 2 个性能核给一帧的两条腿），
+        //    其余角色（编码 / 影子拷贝 / 上屏 / 完成回调 / 其余游戏线程 / 预取）照 =1 落 UTILITY；提档机制照旧走通
+        setenv("S2A_ECORE", "critical", 1);
+        checks++; if (s2a_qos(S2A_QOS_SUBMIT) != QOS_CLASS_USER_INTERACTIVE || s2a_qos(S2A_QOS_GAME_MAIN) != QOS_CLASS_USER_INTERACTIVE) { bad++; printf("✗ ⑦ critical：SUBMIT / GAME_MAIN 应为 USER_INTERACTIVE（%#x / %#x）\n", (unsigned)s2a_qos(S2A_QOS_SUBMIT), (unsigned)s2a_qos(S2A_QOS_GAME_MAIN)); }
+        static const s2a_qos_role yield[] = {S2A_QOS_ENCODE, S2A_QOS_UB_COPY, S2A_QOS_PRESENT, S2A_QOS_MTL_FEEDBACK, S2A_QOS_GAME_OTHER, S2A_QOS_SHADER_PREFETCH};
+        for (size_t i = 0; i < sizeof yield / sizeof *yield; i++) { checks++; if (s2a_qos(yield[i]) != QOS_CLASS_UTILITY) { bad++; printf("✗ ⑦ critical：让位角色 %d 应为 UTILITY（%#x）\n", (int)yield[i], (unsigned)s2a_qos(yield[i])); } }
+        job j7 = run(QOS_CLASS_UTILITY, 0); want("⑦ critical：UTILITY 线程提交后仍提到 USER_INTERACTIVE", j7.got == QOS_CLASS_USER_INTERACTIVE, &j7);
+        unsetenv("S2A_ECORE");
+    }
     {   // ⑤ 开关负对照：DM_NVN_RENDER_QOS=0 起子进程
         char cmd[2048]; snprintf(cmd, sizeof cmd, "DM_NVN_RENDER_QOS=0 '%s' --off", argv[0]);
         FILE *p = popen(cmd, "r"); char line[64] = ""; if (p) { if (!fgets(line, sizeof line, p)) line[0] = 0; pclose(p); }

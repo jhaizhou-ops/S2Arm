@@ -14598,7 +14598,8 @@ __attribute__((visibility("default"))) void s2a_warm_play_now(void) { atomic_sto
 //   11-06 卡顿线 iPhone 旷野之息冷装同包三臂（b1fd0aa24）：2 路 utility 编完 4819 条 179.7 s、头 2 分钟 3 路 utility 4512 条 159.4 s、
 //   2 路 default 5143 条 45.6 s（系统缓存命中三臂相近 1721 / 1635 / 1589）——utility 被排到能效核是慢的主因，加线程几乎不帮；
 //   同停菜单同时长（约 554 s）的整局整机 3 路 utility 2.35 W / 2 路 default 2.37 W，能耗差 1% 内。首遇现建（user-initiated）仍排在它前面
-#define WARM_BG_QOS (s2a_qos_ecore() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT)
+//   critical 档（关键路径豁免）同样落 UTILITY：豁免名单只有游戏主线程与提交线程（s2a_qos.h 的 S2A_ECORE=critical），预热工人不在其中
+#define WARM_BG_QOS (s2a_qos_ecore() || s2a_qos_ecore_critical() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT)
 #ifndef WARM_HOLD_US
 #define WARM_HOLD_US 500000   // 窗外低余量时等多久再看
 #endif

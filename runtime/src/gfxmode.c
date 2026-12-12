@@ -151,7 +151,7 @@ static void decide(void) {
     //   显式给的 S2A_AUDIO_SCHED 照用
     if (mode == S2A_GFX_DIRECT && !getenv("S2A_AUDIO_SCHED")) {
         const char *ec = getenv("S2A_ECORE");
-        if (ec && !strcmp(ec, "1")) {
+        if (ec && !strcmp(ec, "1")) {   // 只 ==1 命中：critical（关键路径豁免）豁免的是帧路径线程的 QoS 落位，音频不在其中——照下面的电源档缺省（掌机 interactive）
             if (!setenv("S2A_AUDIO_SCHED", "utility", 0)) g_default_audio_sched = 1;
             LOG("音频调度缺省：utility（S2A_ECORE=1 能效核模式）");
         } else {
