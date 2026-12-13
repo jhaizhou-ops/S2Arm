@@ -738,11 +738,21 @@ int s2a_compile_request_build(const struct s2a_compile_request_input *in,
     } else {
         (void)append_gap(gaps, gaps_size, "program.textureArrayLength", "NVN 纹理描述符池容量");
     }
-    if (in->handle_table_entries) {
+    // 贴图句柄表（键 2）与用户常量缓冲真实长度（键 3..18）同出一个对象：翻译器按 textureBufferLengths
+    // 建各数组的真实长度，QueryTextureArrayLengthFromBuffer 才有事实。两样都没有（total 0）就不出这个键。
+    if (in->handle_table_entries || in->ubo_length_count) {
         sb_puts(&b, ",");
         sb_json_string(&b, "textureBufferLengths");
         sb_puts(&b, ":{");
-        sb_key_u32(&b, "2", in->handle_table_entries);
+        int first = 1;
+        if (in->handle_table_entries) { sb_key_u32(&b, "2", in->handle_table_entries); first = 0; }
+        for (int i = 0; i < in->ubo_length_count; i++) {
+            char k[8];
+            snprintf(k, sizeof k, "%u", (unsigned)in->ubo_length_entries[i]);
+            if (!first) sb_puts(&b, ",");
+            sb_key_u32(&b, k, in->ubo_length_words[i]);
+            first = 0;
+        }
         sb_puts(&b, "}");
     }
     sb_puts(&b, ",");

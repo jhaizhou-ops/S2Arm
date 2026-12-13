@@ -20,7 +20,10 @@
 #define FD_STAGE_MAX_TEXTURES 64
 #define FD_STAGE_MAX_IMAGES 16
 /* Replay's RP_TEXARR_MAX; validate before the 16-bit backend layout count. */
-#define FD_MAX_ARRAY_ELEMENTS 64
+// 从 64 放宽到 512：任务对话界面的 fs 有 234 项的贴图句柄数组（片头 112 项）。
+//   这是宿主解析层的单数组上限，必须与回放层 RP_TEXARR_MAX / RP_TEXARR_TOTAL 联动；
+//   只抬回放层会在这一层静默拒掉整份程序，表现为界面黑屏 + 左下角马赛克。
+#define FD_MAX_ARRAY_ELEMENTS 512
 /* Parsed layout needs more descriptors than the replay layer can bind per array. */
 #define NVK_PROGRAM_ARRAY_UNSUPPORTED (-2)
 #define FD_GRAPHICS_STAGE_COUNT 3
@@ -82,6 +85,10 @@ struct fd_binding {
     uint8_t tex_ubo, samp_src;
     uint16_t samp_val;
     uint8_t samp_pool;
+    // 句柄数组（888 片头，v2 的 texCount / texStride，宿主映射 NVN_RB_TEXUA）：tex_ubo = 1 且 tex_count > 1 时，
+    //   tex_u 处的字是数组首项，第 k 项 = tex_u.offset + 4k（tex_stride = 1 = 每项一个 32 位组合句柄：低 20 位贴图号、高 12 位采样器号）。
+    //   tex_count 必须等于 count（解析器据此放行 count > 1）；0 = 不是数组。目前只接 stride 1。
+    uint16_t tex_count; uint8_t tex_stride;
     struct fd_ubo_word tex_u, samp_u;
     int16_t ubo_slot;         // kind==0 的 NVN 用户槽（cbuf - 3，clamp 到 0）
     uint8_t is_support;       // kind==0 且 stage=="program"（SupportBuffer）

@@ -231,7 +231,7 @@ namespace S2A.DirectCompiler
             ResolvePoolSlots(translated, allocator);
             ResolveStorageSlots(translated, allocator);
 
-            bool v2 = allocator.Bindings.Any(b => b.SamplerSlot >= 0 || b.ConstSampler >= 0 || b.Pool != null);   // 新字段（samp_slot / constSampler / pool）都按 v2 写：v1 宿主不认就整份拒
+            bool v2 = allocator.Bindings.Any(b => b.SamplerSlot >= 0 || b.ConstSampler >= 0 || b.Pool != null || b.ArrayCount > 0);   // 新字段（samp_slot / constSampler / pool / texCount）都按 v2 写：v1 宿主不认就整份拒
             byte[] content = WriteContent(program, profile, translated, allocator, queries, v2, layerSelect);
             string contentHash = "sha256-" + Convert.ToHexStringLower(Sha256.HashData(content));
             return WriteEnvelope(session, generation, requestId, content, contentHash, v2, linkMapVs, linkMapFs);
@@ -481,11 +481,14 @@ namespace S2A.DirectCompiler
                     // #1594 片 3：贴图字在游戏 UBO（c3..c18）、采样器是着色器里的立即数采样器池下标（类型 3）。结果给游戏 UBO 来源 uboSlot（NVN UBO 号 = cbuf − 3）/
                     //   uboOffset（贴图字的字节偏移 = 字 × 4）、没有 slot，再加 constSampler = 池下标（可选字段，按 v2 写）。
                     //   绝不只给 uboSlot / uboOffset：宿主对这种写法按「组合句柄」把采样器取成同一个字的高 12 位（那里不是采样器号），静默错绑。
-                    //   形态判据同 c2 的类型 3：数组、池下标超出句柄里 12 位的范围，具名报未接，什么都不填。
+                    //   形态判据同 c2 的类型 3：池下标超出句柄里 12 位的范围，具名报未接，什么都不填。
+                    //   句柄数组（888 片头）：count == 反射数组长（>1）时放行——数组第 k 项 = 该字起第 k 个字（步长 1 字，组合句柄）；
+                    //   其余 count / ArrayLength 对不上的形态仍具名报未接。
                     //   计算阶段（#1594 片 10）与图形阶段同一份合同：宿主计算侧解析（compute_const_sampler）与回放派发（rp_dispatch 的 NVN_RB_TEXU）
                     //   都按同一个 const_samp_id 取采样器；游戏 UBO 来源的组合句柄（非类型 3）在计算阶段仍由宿主具名拒，这里不碰。
                     //   字偏移不用另查 64 KiB：类型 3 句柄的字只有 14 位（0..16383 = 字节 0..65532），装不下 64 KiB 以外的字。
-                    string shape = binding.Count != 1 || resolved.ArrayLength > 1 ? "constant sampler array" :
+                    bool constUboArray = resolved.ArrayLength > 1 && binding.Count == resolved.ArrayLength;
+                    string shape = (binding.Count != 1 || resolved.ArrayLength > 1) && !constUboArray ? "constant sampler array" :
                                    constUboSampler > MaxConstSampler ? "constant sampler index above 4095" : null;
                     if (shape != null)
                         throw new DirectCompileException("UNSUPPORTED_PROGRAM",
@@ -495,6 +498,7 @@ namespace S2A.DirectCompiler
                     binding.UboSlot = constUboCbuf - UserUboFirstCbuf;
                     binding.UboOffset = constUboWord * 4;
                     binding.ConstSampler = constUboSampler;
+                    if (constUboArray) { binding.ArrayCount = resolved.ArrayLength; binding.ArrayStride = 1; }
                     continue;
                 }
                 if (binding.Kind == "texture" && !resolved.Separate &&
@@ -520,10 +524,14 @@ namespace S2A.DirectCompiler
                     //   与 iOS NVN_RB_TEXU，结果给 uboSlot（NVN UBO 号 = cbuf − 3，同存储绑定的 uboSlot）和 uboOffset（句柄字的字节偏移
                     //   = HandleIndex × 4），不给 slot（slot 只指 c2 句柄表 / 组合槽）。回放在绑定时读当时的 UBO 字解出贴图号 / 采样器号。
                     //   编译期事实是这个 (stage, handle, cbufSlot) 的精确事实（NeedTexture 不借组合槽事实，缺就 MISSING_FACT）。
-                    //   只接单个、非分离的采样贴图；分离对（第 4 片）、句柄数组（第 5 片）、贴图缓冲、图像仍如实报未接。
+                    //   只接单个、非分离的采样贴图；分离对（第 4 片）、贴图缓冲、图像仍如实报未接。
+                    //   句柄数组（第 5 片，888 片头）：count == 反射数组长（>1）时放行，填 ArrayCount / ArrayStride（1 = 组合句柄每项一个字），
+                    //   数组第 k 项 = uboOffset 起第 k 个字；末尾元素也必须落在用户常量缓冲的 64 KiB 窗内。
+                    bool userUboArray = resolved.ArrayLength > 1 && binding.Count == resolved.ArrayLength;
                     string shape = binding.Kind != "texture" ? "image" : binding.Source == "buffer-texture" ? "buffer texture" :
-                        resolved.Separate ? "separate" : binding.Count != 1 || resolved.ArrayLength > 1 ? "array" :
-                        resolved.HandleIndex < 0 || (long)resolved.HandleIndex * 4 + 4 > UserUboMaxBytes ? "offset outside 64 KiB" : null;
+                        resolved.Separate ? "separate" : (binding.Count != 1 || resolved.ArrayLength > 1) && !userUboArray ? "array" :
+                        resolved.HandleIndex < 0 || (long)resolved.HandleIndex * 4 + 4 > UserUboMaxBytes ? "offset outside 64 KiB" :
+                        userUboArray && (long)(resolved.HandleIndex + resolved.ArrayLength) * 4 > UserUboMaxBytes ? "array outside 64 KiB" : null;
                     if (shape != null)
                         throw new DirectCompileException("UNSUPPORTED_PROGRAM",
                             WithHandleDetail(binding.Stage + ": texture handle from cbuf slot " + resolved.CbufSlot + " is not implemented (" + shape + ")",
@@ -531,6 +539,7 @@ namespace S2A.DirectCompiler
                     binding.Slot = -1;
                     binding.UboSlot = resolved.CbufSlot - UserUboFirstCbuf;
                     binding.UboOffset = resolved.HandleIndex * 4;
+                    if (userUboArray) { binding.ArrayCount = resolved.ArrayLength; binding.ArrayStride = 1; }
                     continue;
                 }
                 if (resolved.CbufSlot >= 0)
@@ -883,6 +892,12 @@ namespace S2A.DirectCompiler
                         // 句柄在游戏 UBO 里（ResolvePoolSlots）：没有 slot，只有这两个来源字段
                         writer.WriteNumber("uboSlot", binding.UboSlot);
                         writer.WriteNumber("uboOffset", binding.UboOffset);
+                        // 句柄数组（888 片头，NVN_RB_TEXUA）：数组长与每项的 4 字节字数（1 = 组合句柄），宿主按 texCount 放行 count>1 并逐字读
+                        if (binding.ArrayCount > 0)
+                        {
+                            writer.WriteNumber("texCount", binding.ArrayCount);
+                            writer.WriteNumber("texStride", binding.ArrayStride);
+                        }
                     }
                     if (binding.Kind == "storage")
                     {

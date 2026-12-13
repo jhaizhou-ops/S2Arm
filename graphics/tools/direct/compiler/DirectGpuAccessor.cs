@@ -42,6 +42,10 @@ namespace S2A.DirectCompiler
         public int NvnSlot = -1, UboPtr = -1, UboSlot = -1, UboOffset = -1;
         // 类型 1 句柄两半都在游戏 UBO（D-H78E）：采样器那一半的 NVN UBO 号 / 字节偏移；有它时贴图按 uboHandle + pair 写，采样器取同一对字的高 12 位。
         public int UboSamplerSlot = -1, UboSamplerOffset = -1;
+        // 句柄数组（NVN_RB_TEXUA）：贴图句柄不是单字而是用户 UBO 里从 UboOffset 起的 ArrayCount 个连续字。
+        //   ArrayCount = 0 表示不是数组（单句柄走上面的 UboOffset）；ArrayStride 以 4 字节字计（1 = 组合句柄每项一个字，2 = 分离句柄对，目前只发 1）。
+        //   宿主回放逐字读句柄解贴图 / 采样器；写请求时对应 texCount / texStride 两个键（v2）。
+        public int ArrayCount, ArrayStride;
         public bool Writable;
         public DirectBinding(string stage, string kind, string source, int set, int binding, int count, int slot = -1)
         { Stage = stage; Kind = kind; Source = source; Set = set; Binding = binding; Count = count; Slot = slot; }

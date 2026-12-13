@@ -906,6 +906,16 @@ static void ubo_default_fact_note(int st, unsigned cbuf, unsigned word, long id)
              ubo_st_name(st), cbuf, word, id, (int)rp_S.tex_base, (int)rp_S.tex_pool_n);
     nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
 }
+// 用户常量缓冲真实长度（ubo_len_fact）每局首次发布时打一行，便于真机验证；之后静默，避免刷屏。
+static _Atomic uint64_t g_ubo_len_fact;
+static int ubo_len_fact_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_ubo_len_fact", 1) ? 1 : 0; return v; }   // 编译路径每份程序都要问，读一次缓存
+static void ubo_len_fact_note(int count, unsigned slot, unsigned words) {
+    if (!count) return;
+    if (atomic_fetch_add(&g_ubo_len_fact, 1) != 0) return;
+    char b[160];
+    snprintf(b, sizeof b, "ubo_len_fact 发布 %d 个 slot 长度（首 %u=%u 字）", count, slot, words);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
+}
 // 一笔图形请求内同号只查登记表一次。存有效视图的事实，含缺项；各槽仍独立决定如何处理缺项。
 struct texture_snapshot {
     int id;
@@ -1143,6 +1153,16 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
         e->cls = b->texel_buffer ? NVN_GPU_RES_TBUF : NVN_GPU_RES_TEX_SAMP;
         e->src_kind = b->texel_buffer ? NVN_RB_TBUFU : NVN_RB_TEXU;
         e->src_reg = b->tex_u.slot; e->src_off = b->tex_u.offset;
+        return 1;
+    }
+    // 句柄数组在游戏用户常量缓冲里（888 片头，NVN_RB_TEXUA，v2 的 texCount/texStride）：src_reg / src_off = 数组首项的常量槽与
+    //   字节偏移，count = 数组长；回放逐笔从常量缓冲按 4 字节字读 count 个句柄（低 20 位贴图号、高 12 位采样器号），
+    //   未登记给零贴图，同 c2 数组（rp_draw.c NVN_RB_TEXA 的 dummy 口径）。数组首字之后第 k 项 = src_off + 4k。
+    if (b->kind == 2 && b->tex_ubo && b->tex_count > 1) {
+        e->cls = NVN_GPU_RES_TEX_SAMP;
+        e->src_kind = NVN_RB_TEXUA;
+        e->src_reg = b->tex_u.slot; e->src_off = b->tex_u.offset;
+        e->count = b->tex_count;
         return 1;
     }
     // 贴图数组：着色器按运行时下标取句柄，数组第 k 项 = 驱动句柄表的第 (src_reg + k) 个 8 字节项（核心按项逐个绑）
@@ -1412,7 +1432,10 @@ static _Atomic uint64_t g_lp_link_refused;   // 出包预编程序因两段接�
 //   读扫描位图 5×2 的 64 位（80 字节）再加 88 字节：注册时一次算好，热路径只走置位项。
 //   存储访问预计算字段（sbo_ssbo_mask / sbo_ssbo_prew / 阶段与写标记）再加 24 字节，共 13544 字节。
 //   C1 落位零表（#2830）再加 296 字节，共 13840 字节。
-_Static_assert(sizeof(void *) != 8 || sizeof(struct rp_prog) <= 13840, "rp_prog inline layout grew");
+// 句柄数组（NVN_RB_TEXUA）：RP_PROG_ENT_MAX 128→256，内联表 3 阶段 × 128 项 ×
+//   （ent 24 字节 + dtt/dcls/difmt/sampler_unused/rs_norm/rs_si 各 1 字节）= 9216 + 2304 = 11520 字节，
+//   上限按 13840 + 11520 = 25360 取整到 25600；编译后以 sizeof 打印为准再收紧。
+_Static_assert(sizeof(void *) != 8 || sizeof(struct rp_prog) <= 25600, "rp_prog inline layout grew");
 static int lp_fixed_binding(const nvn_gpu_layout_ent *ent, const struct fd_stage *stage) {
     if (ent->count != 1) return 0;
     switch (ent->src_kind) {
@@ -2820,6 +2843,26 @@ static struct entry *work_run(const struct work_snap *s, enum nvn_lf_event lf_re
         memcpy(in.textures, s->f.tex, (size_t)s->f.ntex * sizeof in.textures[0]);
         in.texture_count = s->f.ntex;
         in.handle_table_entries = HANDLE_TABLE_ENTRIES;
+        // 用户常量缓冲（c3..c18）的真实字节数：QueryTextureArrayLengthFromBuffer 的事实来源。
+        // 长度本来就在现场（绑定时的 UBO 范围 .size），以前没进编译请求：缺事实让整份程序编译失败并被永久判死（片头/对话黑屏）。
+        // rp_S 的读写都在提交线程，这里和 fill_facts / input_sig 同一线程，不用快照。
+        if (ubo_len_fact_on()) {
+            for (int st = 0; st < s->nst; st++) {
+                if (!(s->stages & (1u << st))) continue;
+                for (unsigned reg = 0; reg < 16; reg++) {
+                    const p_bind_buf *u = &rp_S.ubo[st][reg];
+                    uint64_t words = u->size / 8;
+                    if (!u->addr || u->size < 8 || !words || words > (1u << 20)) continue;
+                    const unsigned slot = reg + 3;
+                    int dup = 0;
+                    for (int i = 0; i < in.ubo_length_count; i++) if (in.ubo_length_entries[i] == slot) { dup = 1; break; }
+                    if (dup) continue;   // 同一 slot 多阶段：首见即固定（各阶段绑同一个缓冲，长度一致）
+                    in.ubo_length_entries[in.ubo_length_count] = slot;
+                    in.ubo_length_words[in.ubo_length_count++] = (uint32_t)words;
+                }
+            }
+            ubo_len_fact_note(in.ubo_length_count, in.ubo_length_entries[0], in.ubo_length_words[0]);
+        }
         if (s->stages & 0x18u) {
             const struct s2a_source_entry_view *tes = &s->views[NVN_GPU_SH_TES];
             // NVN1 域着色器控制段存 GL 枚举。布局与 iOS TessCtl.Nvn1 一致。

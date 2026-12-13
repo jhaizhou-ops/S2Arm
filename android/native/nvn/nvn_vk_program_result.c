@@ -129,11 +129,27 @@ static int ubo_texture_parse(struct s2a_jv b, struct fd_binding *dst, char *why,
     //   组合句柄一个字里低 20 位是贴图号、高 12 位是采样器号，所以采样器取同一个字（FD_SAMP_UBO，samp_u = tex_u；回放按 >> 20 取）
     struct s2a_jv us = { NULL, 0 }, uo = { NULL, 0 };
     if (!has_u && dst->kind == 2 && !s2a_jv_obj_find(b, "uboSlot", &us)) {   // 存储绑定也带 uboSlot（地址来源），只认贴图
-        uint32_t sl = 0, off = 0;
+        uint32_t sl = 0, off = 0, cnt = 0, stride = 0;
+        struct s2a_jv tc = { NULL, 0 }, tst = { NULL, 0 };
         if (has_s) return fail(why, why_size, "texture uboSlot form takes no separate sampler object");
-        if (dst->slot >= 0 || dst->count != 1) return fail(why, why_size, "texture uboSlot only on a single texture without slot");
+        if (dst->slot >= 0) return fail(why, why_size, "texture uboSlot only on a texture without slot");
         if (s2a_jv_u32(us, &sl) || sl >= 16) return fail(why, why_size, "texture uboSlot outside 0..15");
         if (s2a_jv_obj_find(b, "uboOffset", &uo) || s2a_jv_u32(uo, &off) || off > 0xffff || (off & 3)) return fail(why, why_size, "texture uboOffset missing / not a word offset");
+        // 句柄数组（NVN_RB_TEXUA）：texCount = 数组长（≥2）、texStride = 每项的 4 字节字数（只接 1 = 组合句柄）。
+        //   两个键必须成对出现，且长度等于编译器给的描述符数组长度 count；texCount 缺省 = 单句柄（旧的 count==1 口径不变）。
+        if (!s2a_jv_obj_find(b, "texCount", &tc)) {
+            if (s2a_jv_u32(tc, &cnt)) return fail(why, why_size, "texture texCount invalid");
+        }
+        if (!s2a_jv_obj_find(b, "texStride", &tst)) {
+            if (s2a_jv_u32(tst, &stride) || stride != 1) return fail(why, why_size, "texture texStride unsupported (only 1)");
+        }
+        if (cnt) {
+            if (cnt < 2 || cnt > 0xffff) return fail(why, why_size, "texture texCount outside 2..65535");
+            if ((uint32_t)dst->count != cnt) return fail(why, why_size, "texture texCount must equal count");
+            dst->tex_count = (uint16_t)cnt; dst->tex_stride = (uint8_t)stride;
+        } else if (dst->count != 1) {
+            return fail(why, why_size, "texture uboSlot only on a single texture without slot");
+        }
         memset(&dst->tex_u, 0, sizeof dst->tex_u); dst->tex_u.slot = (uint8_t)sl; dst->tex_u.offset = (uint16_t)off;
         dst->tex_ubo = 1; dst->samp_src = FD_SAMP_UBO; dst->samp_u = dst->tex_u;
         return 0;
@@ -358,8 +374,11 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
                 struct s2a_jv uh = { NULL, 0 };
                 int ubo_flat = dst->tex_ubo && s2a_jv_obj_find(b, "uboHandle", &uh);   // 找不到 uboHandle = 平铺写法
                 int c2_form = !dst->tex_ubo && dst->slot >= 90 && dst->slot < 346 && !(dst->slot & 1);
+                // 句柄数组（888 片头）：平铺 UBO 写法且 texCount == count 时放行 count > 1（回放按 NVN_RB_TEXUA 逐字读）；
+                //   c2 分离贴图表的数组编译器不发（DirectShaderCompiler 具名拒），这里也不放。
+                int ubo_flat_array = ubo_flat && dst->tex_count == dst->count;
                 if (!v2 || dst->kind != 2 || has_samp || s2a_jv_u32(csamp, &csamp_v) || csamp_v > 4095 ||
-                    dst->count != 1 || !(c2_form || ubo_flat))
+                    (dst->count != 1 && !ubo_flat_array) || !(c2_form || ubo_flat))
                     return fail(why, why_size, "invalid constant sampler source");
                 if (c2_form) dst->tex_slot = (int16_t)(128 + (dst->slot - 90) / 2);
                 else memset(&dst->samp_u, 0, sizeof dst->samp_u);   // 平铺写法把采样器字默认成贴图字本身；常量采样器不读任何字

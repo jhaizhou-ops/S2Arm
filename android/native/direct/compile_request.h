@@ -105,6 +105,9 @@ struct s2a_compile_texture_src {
 // Five graphics stages, each with 40 combined and 128 separate texture slots.
 #define S2A_COMPILE_TEXTURE_MAX 840
 
+// 用户常量缓冲长度事实的上限：图形 5 阶段 × 16 槽，按 slot（c3..c18）去重后最多 16 条。
+#define S2A_COMPILE_UBO_LEN_MAX 16
+
 struct s2a_compile_request_input {
     uint64_t session;
     uint64_t generation;
@@ -128,6 +131,12 @@ struct s2a_compile_request_input {
     // 驱动的贴图句柄表（常量缓冲 2）有多少个 8 字节项；0 = 不给（请求里不出 textureBufferLengths）。
     // 着色器按运行时下标取句柄时，翻译器把它变成长度为这个数的贴图数组（BindlessToArray）。
     uint32_t handle_table_entries;
+    // 用户常量缓冲（c3..c18）的真实字节数 / 8（8 字节项，同句柄表口径），作为 textureBufferLengths 的其余键
+    // （键 = slot = reg + 3）；0 条 = 不输出。长度本来就在现场（绑定的 UBO 范围），原来没进请求：
+    // QueryTextureArrayLengthFromBuffer 缺事实会让整份程序编译失败并被永久判死，这里把真实长度补进去。
+    uint32_t ubo_length_entries[S2A_COMPILE_UBO_LEN_MAX];
+    uint32_t ubo_length_words[S2A_COMPILE_UBO_LEN_MAX];
+    int ubo_length_count;
 };
 
 struct s2a_compile_outcome {
