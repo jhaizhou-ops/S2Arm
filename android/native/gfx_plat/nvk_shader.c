@@ -1524,8 +1524,12 @@ static void load_cold_fragment(struct rp_prog *p, const nvn_gpu_shader_src *sour
 //   调用方照旧 mark_bad 退回现编。离线库 / 跨局缓存 / 现编结果传 0。
 uint32_t nvn_vk_max_vertex_output_components(void) __attribute__((weak));
 uint32_t nvn_vk_lp_dynset_limit(void) __attribute__((weak));
+int nvn_vk_gpl_stage_sets_on(void) __attribute__((weak));
 static inline uint32_t nvk_lp_dynset_limit(void) {
     return nvn_vk_lp_dynset_limit ? nvn_vk_lp_dynset_limit() : 0u;
+}
+static inline int nvk_gpl_stage_sets_on(void) {
+    return nvn_vk_gpl_stage_sets_on ? nvn_vk_gpl_stage_sets_on() : 0;
 }
 static _Atomic uint64_t g_lp_link_padded;
 static _Atomic uint64_t g_lp_link_refused;   // 出包预编程序因两段接口对不上退回现编的份数（本局）
@@ -5062,7 +5066,9 @@ static void lp_warm_marker(char dir[512], uint8_t mark[32], const char *root,
     s2a_sha256 sha;
     s2a_sha256_init(&sha);
     s2a_sha256_update(&sha, domain, strlen(domain) + 1);
-    if (nvk_lp_dynset_limit() > 0)
+    if (nvk_gpl_stage_sets_on())
+        s2a_sha256_update(&sha, "gpl-sets-v2", sizeof "gpl-sets-v2");
+    else if (nvk_lp_dynset_limit() > 0)
         s2a_sha256_update(&sha, "dynset-v1", sizeof "dynset-v1");
     s2a_sha256_update(&sha, name + 8, 64);
     s2a_sha256_update(&sha, cache->uuid, sizeof cache->uuid);
