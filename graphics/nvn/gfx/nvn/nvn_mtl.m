@@ -4119,6 +4119,7 @@ static void *alias_del_locked(const alias_key *k) {
 // Engage frees pools on scene changes and rebuilds on new ones, so the old pools' render targets and other private textures stayed in the table forever (about 0.8 GB more GPU memory over 850 s of the title demo), and linear textures built directly on a pool also kept the whole pool buffer alive.
 // Also, when a pool object's address is reused, old entries would hand a texture on the old storage to the new pool's texture at the same offset and description. Evicted textures go through deferred release; if the serial table still holds one, that is just one more reference
 static void treg_drop_pool_views(const void *pool);
+static void alias_release_locked(id o);
 static void pool_dirty(int samp, int id_);   // a registration changed what the ID names: a pool table entry is looked up again (pool_gpu)
 static void pool_gpuw_drop(const void *pool);   // with tex_cpu_content
 static void bcal_drop_pool(const void *pool);   // g_bcal (below, with gpw_mark)
@@ -4161,7 +4162,7 @@ void nvn_be_alias_drop_pool(const void *pool) {
             nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k); vpw_del_locked(k);
             id o = CFBridgingRelease(old);
             if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
-            defer_obj_release(o);
+            alias_release_locked(o);
             n++;
         }
         alias_pool_free_cb(pl);
@@ -4298,6 +4299,16 @@ static int serial_holds(nvn_hmap *m, id o) {
     if (m == &g_alias) return alias_has(o);
     void *tp = rev_tex_key(o);
     return tp && nvn_hm_get(&g_rev[rev_tbl(m)], &tp) != NULL;
+}
+// Called under g_smu after detaching the alias. A live name can still
+// sample this texture after the pool's shared entry goes away. Return
+// ownership to its package before testing the remaining serials.
+static void alias_release_locked(id o) {
+    if (pkg_unshare(o) || serial_holds(&g_by_serial, o) ||
+        serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o))
+        defer_obj_unref(o);
+    else
+        defer_obj_release(o);
 }
 // Storage written over by another texture (Switch / Ryujinx semantics: textures over the same memory share its bytes; once another texture's GPU write lands there, the
 //   earlier one's content is gone, and Ryujinx's texture cache drops the overlapped host texture). 11-05 Ocarina of Time on Switch 2: its shadow map changes size nearly
@@ -7097,7 +7108,7 @@ static id<MTLTexture> vpkg_gpu_written(const tex_t *t) {   // → the table's te
     if (ex != mt) {
         if (ex) {
             id o = CFBridgingRelease(alias_del_locked(&ak));
-            if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
+            alias_release_locked(o);
         }
         alias_take_over(&ak);
         alias_put_locked(&ak, mt);
@@ -8886,8 +8897,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct, int initial_clear) {
                 void *ao = alias_del_locked(&ak);
                 if (ao) {
                     id o = CFBridgingRelease(ao);
-                    if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o);
-                    else defer_obj_release(o);
+                    alias_release_locked(o);
                 }
                 g_ser_gen++;
             }
