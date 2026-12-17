@@ -58,6 +58,31 @@ static void read_planes(NVNtexture *t, float *depth, uint8_t *stencil) {
     [b endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status == MTLCommandBufferStatusCompleted && !cb.error);
     for (int y=0;y<SIZE;y++) { memcpy(depth+y*SIZE,(const uint8_t *)d.contents+y*256,SIZE*4); memcpy(stencil+y*SIZE,(const uint8_t *)s.contents+y*256,SIZE); }
 }
+// No draw, no clear. The bytes skipped at store must be exactly the bytes
+// charged at load, including when only one plane of D32F_S8 was attached.
+static void plane_bytes(NVNtexture *ds, int mode, uint32_t bytes_per_pixel) {
+    nvn_be_sub_begin(); state_reset(); rp_flush();
+    memset(&R.rt,0,sizeof R.rt);
+    R.has_rt=1; R.rt.depth=(const tex_t *)ds;
+    R.clear_d=R.clear_s=0;
+    uint64_t rd=g_bw_load, wr=g_bw_store, skipped=g_udc_saved_bytes;
+    REQUIRE(rp_begin_ex(mode));
+    uint64_t expect=(uint64_t)SIZE*SIZE*bytes_per_pixel;
+    REQUIRE(g_bw_load-rd==expect && g_bw_store-wr==expect);
+    uint64_t total=0;
+    for(int i=0;i<g_nsd;i++) total+=g_sd[i].bytes;
+    if(total!=expect) fprintf(stderr,"mode %d: charged %llu, store entries %llu\n",mode,
+                              (unsigned long long)expect,(unsigned long long)total);
+    REQUIRE(total==expect);
+    rp_end();
+    if(udc_on()) {
+        REQUIRE(g_bw_store==wr);
+        REQUIRE(g_udc_saved_bytes-skipped==expect);
+    }
+    uint64_t fence=nvn_be_sub_commit();
+    REQUIRE(nvn_be_wait(fence,10000000000ull) && !mtl_last_commit_error());
+}
+
 int main(void) { @autoreleasepool {
     setup(); NVNtexture color[NCOLOR], ds;
     for (int i=0;i<NCOLOR;i++) make_image(&color[i],NVN_FORMAT_RGBA8);
@@ -81,5 +106,8 @@ int main(void) { @autoreleasepool {
     }
     float depth[SIZE*SIZE]; uint8_t stencil[SIZE*SIZE]; read_planes(&ds,depth,stencil);
     for (int p=0;p<SIZE*SIZE;p++) { REQUIRE(depth[p] == 0.25f); REQUIRE(stencil[p] == 0x3c); }
+    plane_bytes(&ds,0,5);
+    plane_bytes(&ds,3,1);
+    plane_bytes(&ds,4,4);
     printf("✓ t_nvn_sd_cap checks=%u backend=%s tbdr=%s\n",checks,getenv("NXGAL_BE") ?: "default",getenv("DM_NVN_TBDR") ?: "0"); return 0;
 } }

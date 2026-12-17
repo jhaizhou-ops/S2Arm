@@ -9488,9 +9488,10 @@ __attribute__((weak)) uint64_t guest_ns(void) { return 0; }          // Same as 
 static uint64_t att_bytes(id<MTLTexture> t, NSUInteger level) {
     if (!t) return 0;
     NSUInteger w = MAX(t.width >> level, 1), h = MAX(t.height >> level, 1);
-    NSUInteger bpp = t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ? 5 : t.pixelFormat == MTLPixelFormatRGBA16Float || t.pixelFormat == MTLPixelFormatRG32Float ? 8 :
-                     t.pixelFormat == MTLPixelFormatRGBA32Float ? 16 : t.pixelFormat == MTLPixelFormatR8Unorm || t.pixelFormat == MTLPixelFormatStencil8 ? 1 :
-                     t.pixelFormat == MTLPixelFormatRG8Unorm || t.pixelFormat == MTLPixelFormatR16Float ? 2 : 4;
+    MTLPixelFormat format = t.pixelFormat;
+    NSUInteger bpp = format == MTLPixelFormatDepth32Float_Stencil8 ? 5 : format == MTLPixelFormatRGBA16Float || format == MTLPixelFormatRG32Float ? 8 :
+                     format == MTLPixelFormatRGBA32Float ? 16 : format == MTLPixelFormatR8Unorm || format == MTLPixelFormatStencil8 ? 1 :
+                     format == MTLPixelFormatRG8Unorm || format == MTLPixelFormatR16Float ? 2 : 4;
     return (uint64_t)w * h * bpp * t.sampleCount;
 }
 // The render attachment selects a particular mip, while MTLTexture.width/height still describe the base level. Empty attachments do not take part in the bounds.
@@ -10473,43 +10474,62 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && zskip_zero_clear(i) && !bcrt_is(pd.colorAttachments[i].texture)) {
         g_zskip_cand_ok[i] = 1; g_zskip_cand[i] = (zskip_zero){R.rt.color[i]->serial, (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_levels ? R.rt.cview[i].base_level : 0), (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_layers ? R.rt.cview[i].min_layer : 0)};
     }
-    // Bandwidth ledger: attachments with Load count as load, all attachments count as store (currently always Store)
+    // Charge loads and provisional stores once. sd_finish must retire exactly
+    // the bytes charged here when it can discard a store, including a single
+    // plane of a combined depth/stencil attachment.
     int nload = 0, natt = 0;
+    g_nsd = 0; g_pass_geo = 0;
     for (int i = 0; i < R.rt.n; i++) {
         MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i];
-        if (!c.texture) continue;
-        uint64_t b = att_bytes(c.texture, c.level); natt++; g_bw_store += b; if (c.loadAction == MTLLoadActionLoad) { g_bw_load += b; nload++; }
+        id<MTLTexture> color = c.texture;
+        if (!color) continue;
+        NSUInteger level = c.level;
+        uint64_t bytes = att_bytes(color, level);
+        int load = c.loadAction == MTLLoadActionLoad;
+        natt++; g_bw_store += bytes;
+        if (load) { g_bw_load += bytes; nload++; }
         if (R.rt.has_cview[i] && R.rt.cview[i].set_format) PD("V %llu c%d view format %#x (base texture NVN format %#x)", g_stat_pass + 1, i, R.rt.cview[i].format, R.rt.color[i]->d.format);
         PD("P %llu c%d ser=%llu fmt=%lu %lux%lu ms%lu lv%lu sl%lu %s mtl=%p", g_stat_pass + 1, i, R.rt.color[i]->serial, (unsigned long)c.texture.pixelFormat,
            (unsigned long)c.texture.width, (unsigned long)c.texture.height, (unsigned long)c.texture.sampleCount, (unsigned long)c.level, (unsigned long)c.slice,
            c.loadAction == MTLLoadActionClear ? "clear" : c.loadAction == MTLLoadActionDontCare ? "dontcare" : "load", (__bridge void *)(c.texture.parentTexture ? c.texture.parentTexture : c.texture));
+        if (i < 8 && !bcrt_is(color)) {
+            g_sd[g_nsd++] = (sd_att){.ser = R.rt.color[i]->serial, .bytes = bytes, .lv = (uint32_t)level,
+                .sl = (uint32_t)(color.textureType == MTLTextureType3D ? c.depthPlane : c.slice),
+                .idx = i, .load = load, .wrote = R.clear_c[i] != 0, .lskip = (uint8_t)(g_noload_mask >> i & 1)};
+            c.storeAction = MTLStoreActionUnknown;
+        }
     }
-    {   // Depth and stencil planes are counted separately (combined format 5 bytes = depth 4 + stencil 1; when only one is attached only that one is counted)
-        id<MTLTexture> dt = pd.depthAttachment.texture, stt = pd.stencilAttachment.texture;
-        uint64_t whole = att_bytes(dt ? dt : stt, dt ? pd.depthAttachment.level : pd.stencilAttachment.level);
-        int comb = (dt ? dt : stt).pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
-        uint64_t db = dt ? (comb ? whole / 5 * 4 : whole) : 0, sb = stt && stt != dt ? (comb ? whole / 5 : whole) : stt ? whole - db : 0;
-        if (dt) { natt++; g_bw_store += db; if (pd.depthAttachment.loadAction == MTLLoadActionLoad) { g_bw_load += db; nload++; } }
-        if (stt) { natt += !dt; g_bw_store += sb; if (pd.stencilAttachment.loadAction == MTLLoadActionLoad) { g_bw_load += sb; nload += !dt; } }
+    {
+        MTLRenderPassDepthAttachmentDescriptor *d = pd.depthAttachment;
+        MTLRenderPassStencilAttachmentDescriptor *s = pd.stencilAttachment;
+        id<MTLTexture> dt = d.texture, stt = s.texture;
+        uint64_t db = dt ? att_bytes(dt, d.level) : 0;
+        uint64_t sb = !stt ? 0 : stt == dt && s.level == d.level ? db : att_bytes(stt, s.level);
+        if (dt && dt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) db = db / 5 * 4;
+        if (stt && stt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) sb /= 5;
+        if (dt && dt == stt && dt.pixelFormat == MTLPixelFormatStencil8) db = 0;
+        if (dt) {
+            int load = d.loadAction == MTLLoadActionLoad;
+            natt++; g_bw_store += db;
+            if (load) { g_bw_load += db; nload++; }
+            g_sd[g_nsd++] = (sd_att){.ser = R.rt.depth->serial, .bytes = db, .lv = (uint32_t)d.level,
+                .sl = (uint32_t)d.slice, .idx = -1, .depth = 1, .load = load, .wrote = R.clear_d != 0};
+            d.storeAction = MTLStoreActionUnknown;
+        }
+        if (stt) {
+            int load = s.loadAction == MTLLoadActionLoad;
+            natt += !dt; g_bw_store += sb;
+            if (load) { g_bw_load += sb; nload += !dt; }
+            g_sd[g_nsd++] = (sd_att){.ser = R.rt.depth->serial, .bytes = sb, .lv = (uint32_t)s.level,
+                .sl = (uint32_t)s.slice, .idx = -1, .depth = 2, .load = load, .wrote = R.clear_s != 0};
+            s.storeAction = MTLStoreActionUnknown;
+        }
         if (dt) PD("P %llu d ser=%llu fmt=%lu %lux%lu %s", g_stat_pass + 1, R.rt.depth->serial, (unsigned long)dt.pixelFormat,
                    (unsigned long)dt.width, (unsigned long)dt.height, pd.depthAttachment.loadAction == MTLLoadActionClear ? "clear" : "load");
         else if (stt) PD("P %llu s ser=%llu fmt=%lu %lux%lu %s (stencil only)", g_stat_pass + 1, R.rt.depth->serial, (unsigned long)stt.pixelFormat,
                    (unsigned long)stt.width, (unsigned long)stt.height, pd.stencilAttachment.loadAction == MTLLoadActionClear ? "clear" : "load");
     }
     if (natt && nload == natt) g_pass_full_rw++;
-    g_nsd = 0; g_pass_geo = 0;
-    {
-        for (int i = 0; i < R.rt.n && i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i]; if (!c.texture || bcrt_is(c.texture)) continue;
-            g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.color[i]->serial; g_sd[g_nsd].bytes = att_bytes(c.texture, c.level); g_sd[g_nsd].lv = (uint32_t)c.level; g_sd[g_nsd].sl = (uint32_t)(c.texture.textureType == MTLTextureType3D ? c.depthPlane : c.slice); g_sd[g_nsd].idx = i; g_sd[g_nsd].load = c.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_c[i] != 0; g_sd[g_nsd].lskip = (uint8_t)(g_noload_mask >> i & 1); g_nsd++;
-            c.storeAction = MTLStoreActionUnknown; }
-        id<MTLTexture> dt = pd.depthAttachment.texture, stt = pd.stencilAttachment.texture;
-        uint64_t db = att_bytes(dt, pd.depthAttachment.level), sb = 0;
-        if (stt) { int comb = stt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; sb = att_bytes(stt, pd.stencilAttachment.level) / (comb ? 5 : 1); if (stt == dt) db -= sb; }   // Combined format 5 bytes = depth 4 + stencil 1 (when only stencil is attached, only 1 is counted)
-        if (dt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = db; g_sd[g_nsd].lv = (uint32_t)pd.depthAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.depthAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 1; g_sd[g_nsd].load = pd.depthAttachment.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_d != 0; g_nsd++;
-                  pd.depthAttachment.storeAction = MTLStoreActionUnknown; }
-        if (stt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = sb; g_sd[g_nsd].lv = (uint32_t)pd.stencilAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.stencilAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 2; g_sd[g_nsd].load = pd.stencilAttachment.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_s != 0; g_nsd++;
-                   pd.stencilAttachment.storeAction = MTLStoreActionUnknown; }
-    }
     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
     {   // Pass info (same convention as the former per-draw fetch: colors take each attachment's base texture format; sample count takes the last color attachment, or depth if there is depth)
         uint64_t ser = g_pass.serial + 1; memset(&g_pass, 0, sizeof g_pass); g_pass.serial = ser; g_pass.draw0 = g_stat_draw;
