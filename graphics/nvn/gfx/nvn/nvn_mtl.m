@@ -21941,6 +21941,39 @@ enum { FB4_LISTED, FB4_PRE_BLOCKED, FB4_PRE_REFUSED, FB4_DIRTY_REFUSED, FB4_LOAD
 static const char *const g_fb4_name[FB4_N] = {"forced by DM_NVN_FB list", "pass not open, deferred replay / merge", "pass not open, refused", "drawn in this pass, refused", "loaded, refused", "pass open, slot not loaded (cleared / don't-care)"};
 static uint64_t g_fb4[FB4_N];
 static inline int fbr(int r) { g_fbr[r]++; return 0; }
+// The registered canvas, actual storage and requested screen must already agree.
+// This draw must not be the one that grows or changes an attachment. Do not infer
+// the canvas from the previous pass, which may have had a different size or scale.
+static int wd_depth_plane_ready(const tex_t *ref) {
+    if (g_wd != S2A_WIDEN_ALL || g_wd_reaspects || g_wd_gen != s2a_screen_gen() || rs_on() ||
+        !S.has_vp || !ref || !ref->serial || !R.has_rt || R.rt.n <= 0 || R.rt.n > 8 ||
+        S.vp[0][0] || S.vp[0][1] || S.vp[0][2] != ref->d.width || S.vp[0][3] != ref->d.height)
+        return 0;
+    static int control = -1;
+    if (control < 0) control = getenv("S2A_AB_KEEP_SNAPSHOTS") != NULL;
+    if (control) return 0;
+    uint32_t w, h;
+    pthread_mutex_lock(&g_wd_mu);
+    w = wd_tex_r(ref); h = wd_tex_h(ref);
+    int same = w > ref->d.width || h > ref->d.height;
+    for (int i = -1; same && i < R.rt.n; ++i) {
+        const tex_t *t = i < 0 ? R.rt.depth : R.rt.color[i];
+        if (!t) continue;
+        same = t->serial && t->d.target == NVN_TEXTURE_TARGET_2D && t->d.samples <= 1 &&
+               t->d.width == ref->d.width && t->d.height == ref->d.height &&
+               wd_tex_r(t) == w && wd_tex_h(t) == h;
+    }
+    pthread_mutex_unlock(&g_wd_mu);
+    if (!same) return 0;
+    for (int i = -1; i < R.rt.n; ++i) {
+        const tex_t *t = i < 0 ? R.rt.depth : R.rt.color[i];
+        if (!t) continue;
+        id<MTLTexture> actual = tex_mtl(t);
+        if (!actual || actual.width != w || actual.height != h || rs_cw(actual) != w || rs_ch(actual) != h ||
+            actual.sampleCount != 1 || actual.textureType != MTLTextureType2D) return 0;
+    }
+    return g_wd_gen == s2a_screen_gen();
+}
 static int fb_tile_try(NvProg *pr, NvShader *fs, int k, int reg, id<MTLTexture> tv, int pre, int prim) {   // pre：遍还没开（开遍前定，调用方让这一槽开遍时载入）
     NvShader *vs = pr->sh[0];
     if (!fb_tile_on() || (pre ? g_enc != nil : !g_enc) || k < 0 || k >= 8) return fbr(FBR_STATE);
@@ -23963,11 +23996,10 @@ static int depth_storage_disjoint(const tex_t *a, const tex_t *b) {
     return a->off <= b->off ? (uint64_t)b->off - (uint64_t)a->off >= a->L.size
                              : (uint64_t)a->off - (uint64_t)b->off >= b->L.size;
 }
-// The fragment stage reads depth as a texture. If nothing uses depth or
-// stencil as an attachment the original texture can be sampled directly.
-// Limit this to a single draw; a later render-target bind that continues
-// the pass will check the missing planes before drawing.
-static int sample_without_depth(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
+// A single color draw with neither depth nor stencil use can leave the
+// original planes in memory, including when the shader samples the depth
+// texture. A later same-target continuation rechecks the missing planes.
+static int single_color_without_depth(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (g_enc || !R.has_rt || !R.rt.depth || !g_exec_next || S.ds.dt || S.ds.dw || S.ds.st ||
         R.clear_d || R.clear_s || g_nlc || S.rast_discard || g_mtk.on || g_geo_program || g_fz.active || g_hoist_n ||
         g_defer_replaying || g_defer_nact || g_fbc.forcing || g_wd > 0 || rs_on() || tbdr_on() || geo_run_active() ||
@@ -23976,14 +24008,9 @@ static int sample_without_depth(NvProg *pr, const p_draw *dw, const p_draw_idx *
         (dw ? (dw->ind || dw->tfc) : (!di || di->ind))) return 0;
     const tex_t *depth = R.rt.depth;
     if (!depth->serial || !depth_read_base(depth, R.rt.has_dview, &R.rt.dview)) return 0;
-    int sampled = 0, active = 0;
+    int active = 0;
     const nvn_refl *rf = &pr->sh[1]->rf;
-    for (int i = 0; i < rf->nb; i++) {
-        const nvn_rbind *b = &rf->b[i];
-        if (b->kind == NVN_RB_TEX && b->reg < NTEX &&
-            h_ser(tex_slot_h(S.tex[1], S.img[1], b->reg)) == depth->serial) { sampled = 1; break; }
-    }
-    if (!sampled) return 0;
+    if (g_wd > 0 && !wd_depth_plane_ready(depth)) return 0;
     for (int st = 0; st <= 1; st++) {
         const nvn_refl *stage = &pr->sh[st]->rf;
         for (int i = 0; i < stage->nb; i++)
@@ -24239,7 +24266,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (g_enc && g_rp_aw) { long fx = 0, fy = 0; if (R.has_sc) rpa_far(g_pass.rs, &fx, &fy);
         if (!R.has_sc || fx > (long)g_rp_aw || fy > (long)g_rp_ah) rp_end(); }   // leaves the pass's render area (see g_rp_aw; storage pixels)
 
-    int omit_depth = sample_without_depth(pr, dw, di);
+    int omit_depth = single_color_without_depth(pr, dw, di);
     fb_prepare_draw(pr, prep, dw ? dw->prim : di->prim, omit_depth);   // same-pass feedback sampling: copy the snapshot first (see fb_prepare)
     // Any valid attachment and mip contains (0, 0). When the scissor
     // includes it, this preliminary emptiness check cannot reject the draw.

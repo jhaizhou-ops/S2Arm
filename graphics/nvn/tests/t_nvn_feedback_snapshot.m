@@ -238,19 +238,19 @@ static void unused_depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, te
     view_t changed = {.set_format=1};
     CHECK(!depth_read_base(depth,1,&changed), "changed view format needs the snapshot path");
     int known=reader->sh[1]->rf.color_known;
-    for (int k=0; k<8; k++) {
+    for (int sample=0; sample<=1; sample++) for (int k=0; k<8; k++) {
         nvn_be_sub_begin(); state_reset();
         clear(b,160,192,224); clear(out,0,0,0);
         targets(NULL,NULL,out); R.rt.depth=depth;
         R.clear_d=1; R.cd=0.75; rp_flush();
         dsnap_stale();
-        S.prog=bind_stages(reader_p,0x1f); S.tex[1][0]=4; S.tex[1][1]=2;
+        S.prog=bind_stages(reader_p,0x1f); S.tex[1][0]=sample?4:2; S.tex[1][1]=2;
         S.ds.dt=k==1; S.ds.df=NVN_DEPTH_FUNC_ALWAYS; S.ds.dw=k==2;
         S.ds.st=k==5; g_pso_dirty=g_dss_dirty=1;
         reader->sh[1]->color_outputs_only=k!=3;
         reader->sh[1]->rf.color_known=k==7?0:known;
         if (k==4) { R.clear_d=1; R.cd=0.25; }
-        uint64_t old=g_fb_depth;
+        uint64_t old=g_fb_depth, omitted=g_stat_ds_omit;
         if (k==6) {
             struct { op_hdr h0; p_draw d0; op_hdr h1; p_draw d1; op_hdr end; } more={
                 cmd.h,cmd.d,cmd.h,cmd.d,cmd.end
@@ -258,9 +258,20 @@ static void unused_depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, te
             nvn_be_exec((const uint8_t *)&more);
         } else nvn_be_exec((const uint8_t *)&cmd);
         rp_flush(); finish();
-        CHECK(g_fb_depth-old==(uint64_t)(k!=0), "depth sample %d: copies %llu (expected %d)",k,
-              (unsigned long long)(g_fb_depth-old),k!=0);
-        pixels("color read from depth",out,k==4?64:191,160,k==4?64:191);
+        CHECK(g_fb_depth-old==(uint64_t)(sample && k!=0), "depth sample=%d case=%d: copies %llu (expected %d)",sample,k,
+              (unsigned long long)(g_fb_depth-old),sample && k!=0);
+        CHECK(g_stat_ds_omit-omitted==(uint64_t)(k==0), "depth sample=%d case=%d: omitted %llu (expected %d)",sample,k,
+              (unsigned long long)(g_stat_ds_omit-omitted),k==0);
+        if (sample) pixels("color read from depth",out,k==4?64:191,160,k==4?64:191);
+        else pixels("unused depth, both inputs are color",out,160,160,192);
+        if (!sample && k==0) {
+            // Read the original depth value from a later submission without clearing it again.
+            nvn_be_sub_begin(); state_reset(); clear(out,0,0,0);
+            targets(NULL,NULL,out); S.prog=bind_stages(reader_p,0x1f);
+            S.tex[1][0]=4; S.tex[1][1]=2; g_pso_dirty=g_dss_dirty=1;
+            nvn_be_exec((const uint8_t *)&cmd); rp_flush(); finish();
+            pixels("unused depth was preserved",out,191,160,191);
+        }
     }
     reader->sh[1]->rf.color_known=known;
     reader->sh[1]->color_outputs_only=0;
