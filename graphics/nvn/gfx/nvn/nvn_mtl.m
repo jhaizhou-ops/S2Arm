@@ -9445,7 +9445,7 @@ static void rr_reset(void);
 static id<MTL4RenderCommandEncoder> g_enc;
 static int enc_open(void) { return g_enc != nil; }
 // Target info of the current render pass: determined once from the attachments at rp_begin and shared by all draws in the pass (pipeline key, depth-stencil, viewport / scissor all depend only on it)
-static struct { uint32_t cfmt[8], dfmt, sfmt, samples; int hd, hs; NSUInteger tw, th; uint64_t serial, draw0, reg_gen, ser_gen, range_dirty; int range_external, range_depth_nonro, layered; __unsafe_unretained id<MTLTexture> range_color, range_depth; rs_xy_t rs; NSUInteger cw, ch; } g_pass;   // rs: canvas → storage ratio of this pass's first attachment, per axis (rs_xy), cw / ch: tw / th in canvas units (internal resolution, nvn_rscale.inc; 1 / tw / th when not scaled)
+static struct { uint32_t cfmt[8], dfmt, sfmt, samples; int hd, hs; NSUInteger tw, th; uint64_t serial, draw0, reg_gen, ser_gen, range_dirty; int range_external, range_depth_nonro, layered; __unsafe_unretained id<MTLTexture> color0, range_depth; rs_xy_t rs; NSUInteger cw, ch; } g_pass;   // rs: canvas → storage ratio of this pass's first attachment, per axis (rs_xy), cw / ch: tw / th in canvas units (internal resolution, nvn_rscale.inc; 1 / tw / th when not scaled)
 static void vis_skip_floor(void) {   // the skipped draw's whole target, pixels x samples (g_vis_floor)
     if (!g_vis_counting) return;
     uint64_t px = (uint64_t)g_pass.tw * g_pass.th * (g_pass.samples > 1 ? g_pass.samples : 1);
@@ -10534,6 +10534,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     {   // Pass info (same convention as the former per-draw fetch: colors take each attachment's base texture format; sample count takes the last color attachment, or depth if there is depth)
         uint64_t ser = g_pass.serial + 1; memset(&g_pass, 0, sizeof g_pass); g_pass.serial = ser; g_pass.draw0 = g_stat_draw;
         for (int i = 0; i < R.rt.n && i < 8; i++) { id<MTLTexture> t = R.rt.color[i] ? pd.colorAttachments[i].texture : nil;
+            if (!i) g_pass.color0 = t;
             if (t) { g_pass.cfmt[i] = (uint32_t)t.pixelFormat; g_pass.samples = (uint32_t)t.sampleCount; } }
         id<MTLTexture> dt = R.rt.depth ? pd.depthAttachment.texture : nil, stt = R.rt.depth ? pd.stencilAttachment.texture : nil;   // Depth / stencil attachments are fetched separately (possibly only one of them is attached)
         g_pass.hd = dt && dt.pixelFormat != MTLPixelFormatStencil8; g_pass.hs = stt != nil;
@@ -10548,7 +10549,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
             if (!rs_xy_one(g_pass.rs)) { rs_canvas(a, al, &g_pass.cw, &g_pass.ch); if (g_pass.cw > (NSUInteger)ceil(g_pass.tw / g_pass.rs.x - 1e-9)) g_pass.cw = (NSUInteger)ceil(g_pass.tw / g_pass.rs.x - 1e-9); if (g_pass.ch > (NSUInteger)ceil(g_pass.th / g_pass.rs.y - 1e-9)) g_pass.ch = (NSUInteger)ceil(g_pass.th / g_pass.rs.y - 1e-9); } }
         size_abi_target(pd.colorAttachments, pd.depthAttachment, pd.stencilAttachment, &R.rt);
         if (rt_range_on()) { g_pass.reg_gen = reg0; g_pass.ser_gen = ser0; }
-        if (rt_range_on()) { g_pass.range_dirty=dirty0; g_pass.range_color=pd.colorAttachments[0].texture; g_pass.range_depth=pd.depthAttachment.texture; }
+        if (rt_range_on()) { g_pass.range_dirty=dirty0; g_pass.range_depth=pd.depthAttachment.texture; }
         g_enc_pso = nil; g_enc_dss = nil; g_ed.ok = 0;
     }
     if (g_vis_on) {
@@ -20516,7 +20517,7 @@ static int rt_range_same(const p_set_rt *a, const p_set_rt *b) {
     id<MTLTexture> color=tex_mtl(b->color[0]), depth=tex_mtl(b->depth);
     int lv=b->cview[0].base_level;
     return mip_extent(color.width,lv) == g_pass.tw && mip_extent(color.height,lv) == g_pass.th &&
-        color == g_pass.range_color && depth == g_pass.range_depth && color.textureType == MTLTextureType2D &&
+        color == g_pass.color0 && depth == g_pass.range_depth && color.textureType == MTLTextureType2D &&
         depth.textureType == MTLTextureType2D && color.sampleCount == 1 && depth.sampleCount == 1 &&
         g_pass.reg_gen == g_reg_gen && g_pass.ser_gen == g_ser_gen && g_pass.range_dirty == nvn_dirty_now();
 }
@@ -22381,6 +22382,45 @@ static int fb_depth_alias_match(int tid, uint64_t ser, const alias_key *sampled)
     rmu_lock(); void *tv = NULL; tex_fast_rid(tid, &tv); id<MTLTexture> t = (__bridge id<MTLTexture>)tv; rmu_unlock();
     return ds && t && (ds.parentTexture ?: ds) == (t.parentTexture ?: t);
 }
+// 单张数组贴图、连续两次自采样。上一笔的完整副本仍在本次提交中，
+// 中间只有一个未结束的单层颜色遍。重新复制这个遍可能写过的那一层和一级，
+// 其他层级保留原副本。记录里不持有资源，原图来自活动的遍，副本由快照池持有。
+static struct {
+    uint64_t sub, epoch, reg, gen, blit, draw, seq, pass, copy;
+    uint32_t level, slice;
+} g_fb_array;
+
+static int fb_array_eligible(NvProg *pr, id<MTLTexture> base) {
+    if (g_m3 || g_rlane || g_fz.active || g_defer_replaying || g_defer_natq ||
+        R.rt.n != 1 || R.rt.depth || R.clear_c[0] || R.clear_d || R.clear_s || g_nlc ||
+        !pr->sh[0] || !pr->sh[1] || pr->sh[2] || pr->sh[3] || pr->sh[4] || pr->sh[0]->layer_out ||
+        base.textureType != MTLTextureType2DArray || base.storageMode != MTLStorageModePrivate ||
+        base.buffer) return 0;
+    // 回收堆在贴图存续期间由它独占，外部放置堆可能有重叠的资源。
+    if (base.heap && !objc_getAssociatedObject(base, &g_rh_owner_key)) return 0;
+    // 间接写贴图的程序不参加。缓冲更新的落地不会修改独立的私有贴图。
+    for (int st = 0; st < 2; st++) {
+        const nvn_refl *rf = &pr->sh[st]->rf;
+        for (int i = 0; i < rf->nb; i++)
+            if (rf->b[i].rw || rf->b[i].kind == NVN_RB_IMG || rf->b[i].kind == NVN_RB_GMEM) return 0;
+    }
+    return 1;
+}
+
+static int fb_array_refresh(id<MTLTexture> base, id<MTLTexture> t, id<MTLTexture> snap,
+                            uint64_t ser, int lv, int sl) {
+    return g_enc && g_pass.color0 == base && !g_pass.layered && !g_pass_geo && !g_pass.hd && !g_pass.hs &&
+           g_pass.samples == 1 && g_nsd == 1 && !g_sd[0].depth && !g_sd[0].idx && g_sd[0].ser == ser &&
+           g_sd[0].lv == (uint32_t)lv && g_sd[0].sl == (uint32_t)sl &&
+           g_fb_array.level == g_sd[0].lv && g_fb_array.slice == g_sd[0].sl &&
+           g_fb_array.sub == g_sub_serial && g_fb_array.epoch == g_pkg_epoch &&
+           g_fb_array.reg == g_reg_gen && g_fb_array.gen == g_ser_gen && g_fb_array.blit == g_blit_seq &&
+           g_fb_array.draw == g_pass.draw0 && g_fb_array.draw + 1 == g_stat_draw &&
+           g_fb_array.pass + 1 == g_stat_pass && g_fb_array.copy + 1 == g_fb_count &&
+           g_fb_array.seq == g_fb_seq && g_fb_array.seq + 1 == g_draw_seq &&
+           g_fb_src[0] == t && (g_fb_use[0] == snap || g_fb_use[0].parentTexture == snap);
+}
+
 static void fb_prepare_draw(NvProg *pr, uint8_t prep, int prim, int omit_depth);
 static void fb_prepare(NvProg *pr, uint8_t prep) { fb_prepare_draw(pr, prep, -1, 0); }
 static void fb_prepare_draw(NvProg *pr, uint8_t prep, int prim, int omit_depth) {
@@ -22575,12 +22615,21 @@ static void fb_prepare_draw(NvProg *pr, uint8_t prep, int prim, int omit_depth) 
             id<MTLTexture> snap = q < ncopy ? csnap[q] : nil; int fresh = !snap;
             if (!snap) {   // first view of this subresource in the draw: copy it (copies of other subresources go to other slots)
                 snap = fb_snap_shape(tt == MTLTextureType2D ? MTLTextureType2D : MTLTextureType2DArray, base.pixelFormat, base.width, base.height, tl, nl, nsh, ncopy); if (!snap) continue;
+                int array = nsh > 1 && tt == MTLTextureType2DArray && vt == tt && !tl && !ts &&
+                    !listed && !alias && !ncopy && !g_fb_n && !k && nl == base.mipmapLevelCount &&
+                    nsh == base.arrayLength && fb_array_eligible(pr, base);
+                int refresh = array && fb_array_refresh(base, t, snap, ser, lv, sl);
                 if (g_enc) rp_end();
                 id<MTL4ComputeCommandEncoder> e = blit();
-                for (NSUInteger l = 0; l < nl; l++) {
+                if (array) g_fb_array = (typeof(g_fb_array)){g_sub_serial, g_pkg_epoch, g_reg_gen, g_ser_gen,
+                    g_blit_seq, g_stat_draw, g_draw_seq, g_stat_pass, g_fb_count, (uint32_t)lv, (uint32_t)sl};
+                NSUInteger first = refresh ? (NSUInteger)sl : 0, count = refresh ? 1 : nsh;
+                for (NSUInteger l = refresh ? (NSUInteger)lv : 0; l < nl; l++) {
                     NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
-                    for (NSUInteger s = 0; s < nsh; s++) enc_b_copy_texture(e, base, ts + s, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, s, l, MTLOriginMake(0, 0, 0));
-                    g_fb_bytes += (uint64_t)w * h * nsh * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u); }
+                    for (NSUInteger s = first; s < first + count; s++) enc_b_copy_texture(e, base, ts + s, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, s, l, MTLOriginMake(0, 0, 0));
+                    g_fb_bytes += (uint64_t)w * h * count * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u);
+                    if (refresh) break;
+                }
                 cbase[ncopy] = base; csnap[ncopy] = snap; ckey[ncopy][0] = tl; ckey[ncopy][1] = nl; ckey[ncopy][2] = ts; ckey[ncopy][3] = nsh; ncopy++; g_fb_count++; }   // g_fb_count: ④ copies (one per real subresource and draw)
             MTLTextureType stp = tt == MTLTextureType2D ? MTLTextureType2D : vt;   // the view the draw needs (cube / cube array on the snapshot's 2D array storage)
             id<MTLTexture> use = fb_narrow_view(snap, t, stp, 0, nl, 0, nsh);

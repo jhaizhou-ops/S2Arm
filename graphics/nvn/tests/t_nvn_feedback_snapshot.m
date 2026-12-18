@@ -86,6 +86,90 @@ static void finish(void) {
     REQUIRE(nvn_be_wait(fence,10000000000ull)); REQUIRE(!mtl_last_commit_error());
 }
 
+// A fresh whole snapshot must be identical to a reused array with its
+// previously rendered plane refreshed. Give every plane independent data.
+static void array_feedback(NvProg *program, pool_t *pool, const p_draw *triangle, int forced) {
+    tex_t a = {.magic=MAGIC('T','E','X',0), .serial=nvn_new_serial(), .pool=pool, .off=655360};
+    a.d = (nvn_texdesc){.target=NVN_TEXTURE_TARGET_2D_ARRAY, .format=NVN_FORMAT_RGBA8,
+            .flags=NVN_TEXTURE_FLAGS_IMAGE, .width=8, .height=8, .depth=4, .levels=2};
+    a.mem=pool->mem+a.off;
+    nvn_tex_layout(&a.d,&a.L); nvn_be_tex_init(&a);
+    id<MTLTexture> image=tex_mtl(&a);
+    REQUIRE(image && image.arrayLength==4 && image.mipmapLevelCount==2);
+    nvn_be_reg_tex(11,&a,NULL);
+
+    NSError *err=nil;
+    id<MTLLibrary> lib=[g_dev newLibraryWithSource:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Data {texture2d_array<float,access::read> src [[id(0)]];};\n"
+        "fragment float4 next_pixel(constant Data& d [[buffer(0)]]) {\n"
+        " float4 v=d.src.read(uint2(0),1,0);\n"
+        " return float4(v.r+1.f/255.f,d.src.read(uint2(0),2,1).g,d.src.read(uint2(0),0,0).b,1);\n"
+        "}\n" options:nil error:&err];
+    if(!lib)fprintf(stderr,"MSL %s\n",err.localizedDescription.UTF8String);
+    REQUIRE(lib);
+    NvProg *pr=[NvProg new]; pr->sh[0]=program->sh[0];
+    NvShader *fs=shader(lib,@"next_pixel",1); pr->sh[1]=fs;
+    strlcpy(fs->key,"acacacacacacacac_b",sizeof fs->key);
+    fs->rf.nb=1; fs->rf.b[0].dtt=MTLTextureType2DArray; fs->rf.color_mask=1;
+    prog_t p={.magic=MAGIC('P','R','O','G'), .serial=nvn_new_serial()}; serial_put(p.serial,pr);
+
+    enum { plane=8*256, bytes=8*plane, whole=4*(8*8+4*4)*4, single=8*8*4 };
+    id<MTLBuffer> data=[g_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue=[g_dev newCommandQueue]; REQUIRE(data && queue);
+    nvn_be_sub_begin(); state_reset(); S.prog=bind_stages(&p,0x1f); S.tex[1][0]=11;
+    for (int i=0;i<8;i++) {
+        int w=8>>(i%2);
+        p_clear_tex init={.tex=&a,.has_view=1,.value_type=CLEAR_TEX_FLOAT,.mask=15,
+            .view={.set_levels=1,.base_level=i%2,.nlevels=1,.set_layers=1,.min_layer=i/2,.nlayers=1},
+            .r={0,0,0,w,w,1}};
+        for(int c=0;c<4;c++) init.c.f[c]=(24+8*i)/255.f;
+        clear_tex(&init);
+    }
+    memset(&R.rt,0,sizeof R.rt); R.has_rt=1; R.rt.n=1; R.rt.color[0]=&a;
+    R.rt.has_cview[0]=1;
+    R.rt.cview[0]=(view_t){.set_levels=1,.base_level=0,.nlevels=1,.set_layers=1,.min_layer=1,.nlayers=1};
+    args_dirty_all(); g_pso_dirty=1;
+    for (int n=0;n<9;n++) {
+        if (n==3) rp_end();
+        if (n==4) {
+            // Mutating a different layer and mip must invalidate the saved input.
+            p_clear_tex change={.tex=&a,.has_view=1,.value_type=CLEAR_TEX_FLOAT,.mask=15,
+                .view={.set_levels=1,.base_level=1,.nlevels=1,.set_layers=1,.min_layer=2,.nlayers=1},
+                .r={0,0,0,4,4,1}};
+            for (int c=0;c<4;c++) change.c.f[c]=103/255.f;
+            clear_tex(&change);
+        }
+        if (n==6) { finish(); nvn_be_sub_begin(); args_dirty_all(); g_pso_dirty=1; }
+        if (n==7) { rp_end(); R.rt.cview[0].min_layer=2; args_dirty_all(); g_pso_dirty=1; }
+        uint64_t before=g_fb_bytes;
+        draw(triangle,NULL);
+        unsigned expected=!forced && !g_m3 && (n==1 || n==2 || n==5 || n==8) ? single : whole;
+        CHECK(g_fb_n==1 && g_fb_bytes-before==expected,"array feedback draw %d copied %llu bytes, expected %u",n,
+            (unsigned long long)(g_fb_bytes-before),expected);
+    }
+    finish();
+    memset(data.contents,0,bytes);
+    id<MTLCommandBuffer> cb=[queue commandBuffer]; id<MTLBlitCommandEncoder> bl=[cb blitCommandEncoder];
+    for(int i=0;i<8;i++) {
+        int w=8>>(i%2);
+        [bl copyFromTexture:image sourceSlice:i/2 sourceLevel:i%2 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(w,w,1) toBuffer:data destinationOffset:i*plane destinationBytesPerRow:256
+            destinationBytesPerImage:256*w];
+    }
+    [bl endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status==MTLCommandBufferStatusCompleted);
+    const uint8_t *raw=data.contents;
+    unsigned wrong=0, first[4]={47,103,24,255}, next[4]={48,103,24,255};
+    for(int i=0;i<8;i++) {
+        int w=8>>(i%2);
+        for(int y=0;y<w;y++)for(int x=0;x<w;x++)for(int c=0;c<4;c++)
+            wrong+=raw[i*plane+y*256+x*4+c]!=(i==2?first[c]:i==4?next[c]:i==5?103u:(unsigned)(24+8*i));
+    }
+    CHECK(!wrong,"four layers and two mip levels, wrong channels=%u, final=%u,%u,%u,%u",
+        wrong,raw[2*plane],raw[2*plane+1],raw[2*plane+2],raw[2*plane+3]);
+}
+
+
 static void pending_clear_draw(const p_draw *triangle) {
     struct {
         op_hdr h0; p_clear_color c0;
@@ -628,6 +712,7 @@ int main(int argc, char **argv) {
         CHECK(program->sh[1]->fb_tex==2 && notex->sh[1]->fb_tex==1 && g_fb_n==0,
               "fb_prepare fb_tex cache: textured=%u (expect 2), untextured=%u (expect 1)",
               program->sh[1]->fb_tex, notex->sh[1]->fb_tex);
+        array_feedback(program,pool,&triangle,all);
         unlink(map); unlink(user);
     }
     printf("%s t_nvn_feedback_snapshot %s: %u checks, %u failures\n",failures?"✗":"✓",all?"snap-all":"default",checks,failures);
