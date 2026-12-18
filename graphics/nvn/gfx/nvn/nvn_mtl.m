@@ -1935,6 +1935,9 @@ static vis_list *vis_snapshot(void) {
 // A write anywhere is left for a list that cannot grow (no memory) and a full wide list. Ported from nxnative 6d5ed7184 (MIT)
 enum { PEND_HB_BITS = 13, PEND_HB = 1 << PEND_HB_BITS, PEND_SPAN = 8, PEND_WIDE = 256 };
 static uint64_t *g_pend_lo, *g_pend_hi; static int g_npend, g_pend_over, g_pend_cap; static uint8_t *g_pend_kind; static uint32_t *g_pend_upd;   // kind: 1 inline update, 2 copy, 3 fill
+// 每次提交只扩大写入的外边界。完全在边界之外的查询无需查页表、宽写或零长写。
+// 端点按 pend_last 的严格相交条件比较，零长写在查询内部仍可命中。
+static uint64_t g_pend_min = UINT64_MAX, g_pend_max;
 static int32_t g_pend_head[PEND_HB]; static uint32_t g_pend_hgen[PEND_HB], g_pend_gen = 1;   // a bucket's chain is valid when its generation is this submission's
 typedef struct { int32_t e, next; } pend_node;
 static pend_node *g_pend_node; static int g_npnode, g_pnode_cap;
@@ -2082,7 +2085,7 @@ static void sbw_note(uint64_t lo, uint64_t n, int src) {
 static int sbw_hits(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_nsbw_wide; i++) if (lo < g_sbw_wide[i].hi && g_sbw_wide[i].lo < hi) return 1;
     if (!g_nsbw) return 0; for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++) { int k = sbw_slot(pg, 0); if (k >= 0 && (g_sbwp[k].src & SBW_GPU)) return 1; } return 0; }
 static inline unsigned pend_bucket(uint64_t page) { return (unsigned)((page * 0x9E3779B97F4A7C15ull) >> (64 - PEND_HB_BITS)); }
-static void pend_reset(void) { g_npend = g_pend_over = g_nupd = g_npnode = g_nwide = g_nsbw = g_sbw_over = g_nsbw_wide = g_npseg = g_pseg_over = g_npzero = 0; if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); memset(g_psp, 0, sizeof g_psp); memset(g_sbwp, 0, sizeof g_sbwp); memset(g_sbw_memo, 0, sizeof g_sbw_memo); g_pend_gen = 1; } }
+static void pend_reset(void) { g_pend_min = UINT64_MAX; g_pend_max = 0; g_npend = g_pend_over = g_nupd = g_npnode = g_nwide = g_nsbw = g_sbw_over = g_nsbw_wide = g_npseg = g_pseg_over = g_npzero = 0; if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); memset(g_psp, 0, sizeof g_psp); memset(g_sbwp, 0, sizeof g_sbwp); memset(g_sbw_memo, 0, sizeof g_sbw_memo); g_pend_gen = 1; } }
 static void vc_gpu_write(uint64_t dst, uint64_t n);   // kept index ranges under the written range are not trusted again (ix_range)
 static void gpw_clear(uint64_t lo, uint64_t n);   // guest bytes the GPU wrote into memory itself are current again (see gpw_mark)
 static int pend_add(uint64_t dst, uint64_t n, int kind) {
@@ -2099,11 +2102,12 @@ static int pend_add(uint64_t dst, uint64_t n, int kind) {
         for (uint64_t pg = p0; pg <= p1 && n && !g_pseg_over; pg++) { uint64_t a0 = pg << 12; pseg_put(pg, (unsigned)((dst > a0 ? dst : a0) - a0), (unsigned)((end < a0 + 4096 ? end : a0 + 4096) - a0), e); } }
     else if (g_nwide < PEND_WIDE) g_pend_wide[g_nwide++] = e;
     else { g_pend_over = 1; return -1; }
+    if (dst < g_pend_min) g_pend_min = dst;
+    if (dst + n > g_pend_max) g_pend_max = dst + n;
     g_pend_lo[e] = dst; g_pend_hi[e] = dst + n; g_pend_kind[e] = (uint8_t)kind; g_pend_upd[e] = 0; return g_npend++;
 }
 // The newest queued write overlapping [a, a+n): its index, -1 for none, -2 when it cannot be told (overflow)
-static int pend_last(uint64_t a, uint64_t n) {
-    if (g_pend_over) return -2;
+static int pend_index(uint64_t a, uint64_t n) {
     int best = -1; uint64_t p0 = a >> 12, p1 = (a + (n ? n : 1) - 1) >> 12;
     for (int i = 0; i < g_nwide; i++) { int e = g_pend_wide[i]; if (e > best && a < g_pend_hi[e] && a + n > g_pend_lo[e]) best = e; }
     if (p1 - p0 >= PEND_SPAN) { for (int e = g_npend - 1; e > best; e--) if (a < g_pend_hi[e] && a + n > g_pend_lo[e]) return e; return best; }
@@ -2119,6 +2123,11 @@ static int pend_last(uint64_t a, uint64_t n) {
     for (uint64_t pg = p0; pg <= p1; pg++) { unsigned b = pend_bucket(pg); if (g_pend_hgen[b] != g_pend_gen) continue;
         for (int k = g_pend_head[b]; k >= 0 && g_pend_node[k].e > best; k = g_pend_node[k].next) { int e = g_pend_node[k].e; if (a < g_pend_hi[e] && a + n > g_pend_lo[e]) { best = e; break; } } }
     return best;
+}
+static inline int pend_last(uint64_t a, uint64_t n) {
+    if (g_pend_over) return -2;
+    if (a >= g_pend_max || a + n <= g_pend_min) return -1;
+    return pend_index(a, n);
 }
 static int pend_hits(uint64_t a, uint64_t n) { return pend_last(a, n) != -1; }
 // The n bytes at a as the last write queued in this submission leaves them, when that write is an inline update covering them all → 1; otherwise → 0 and *kind = what wrote them (0 = too many writes to tell)
