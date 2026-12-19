@@ -88,6 +88,28 @@ int main(void) {
             CHECK(f0 && f1 && f2 && f0 != f1 && f0 != f2 && chg == 0,
                 "⑧ fb_snap_shape 同槽位交替 1440x810 / 720x405 50 轮不重建（换了 %d 次，期望 0），不同槽位隔离", chg);
         }
+        {   // 不同绘制反复取六种尺寸，集中在一个槽。其余槽空闲时不应反复重建。
+            id<MTLTexture> shapes[6] = {nil};
+            int rebuilt = 0, shared = 0;
+            for (int pass = 0; pass < 4; pass++) {
+                for (int j = 0; j < 6; j++) {
+                    g_draw_seq++;
+                    id<MTLTexture> t = fb_snap_shape(MTLTextureType2D, MTLPixelFormatRGBA8Unorm, 96 + j, 48, 0, 1, 1, 0);
+                    REQUIRE(t && t.width == 96u + j);
+                    if (pass) rebuilt += shapes[j] != t;
+                    else shapes[j] = t;
+                }
+            }
+            g_draw_seq++;
+            id<MTLTexture> distinct[4] = {nil};
+            for (int j = 0; j < 4; j++) {
+                distinct[j] = fb_snap_shape(MTLTextureType2D, MTLPixelFormatRGBA8Unorm, 96, 48, 0, 1, 1, j);
+                REQUIRE(distinct[j]);
+                for (int i = 0; i < j; i++) shared += distinct[i] == distinct[j];
+            }
+            CHECK(!rebuilt, "six shapes under budget: %d unexpected reallocations", rebuilt);
+            CHECK(!shared, "four equal shapes in one draw use distinct storage");
+        }
         {   // ⑨ 快照池合计上限（PR #2230 复审）：4 槽 × 4 种 1080p RGBA16F（每张约 16.6 MB，16 张约 265 MB），每次取当一笔新绘制。
             //   期望（手算）：合计保留 ≤ FB_SNAP_CAP（96 MB，最多容 5 张）→ 因上限放掉 ≥ 11 张；刚取的那张留着（同参数再取是同一张）；改前合计约 265 MB、放掉 0
             uint64_t ev0 = g_fbsnap_cap_evict; id<MTLTexture> last = nil;

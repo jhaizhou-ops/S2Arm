@@ -21877,38 +21877,64 @@ static id<MTLTexture> fb_narrow_view(id<MTLTexture> base, id<MTLTexture> t, MTLT
 // A snapshot of the shape a sampled view has: `nl` levels from level tl of the base and `ns` slices (a 2D array / cube base; 1 otherwise). The mip chain is kept because
 // the shader's LOD means the same in the snapshot as in the attachment (fb_prepare ④ copies every level and slice into it). One per slot of the draw: distinct sources of one draw
 // never share a snapshot, even with the same shape (10-27 #570 follow-up, xy0v0 ae42eb856: two same-format same-size attachments read the second one's copy); kept across draws
-// 快照池合计上限（PR #2230 复审）：每槽 4 路、只替换不释放，最坏 16 张整屏快照（1080p RGBA16F 带 mip 一张约 22 MB，合计约 354 MB，原先 4 张约 88 MB）。
-//   iPhone 上贴着内存上限跑的款扛不住这一块：所有槽位合计保留的快照按 allocatedSize 记，超过 FB_SNAP_CAP 就从最久没用的放起，直到回到上限以下；
-//   本笔绘制已取用的（used_draw = g_draw_seq）不放。fb_report 每 300 帧报保留字节与因上限放掉的张数
-enum { FB_SNAP_CAP = 96u << 20 };
+// Preserve the slot in the lookup key, but let an active slot keep more shapes
+// when others are idle. The total number of entries and byte limit stay fixed.
+// Eviction never takes a texture used by the current draw (#570, #2230).
+enum { FB_SNAP_CAP = 96u << 20, FB_SNAP_ENTRIES = 16 };
 static uint64_t g_fbsnap_bytes, g_fbsnap_cap_evict;
+typedef struct {
+    __strong id<MTLTexture> t;
+    uint64_t used, used_draw, bytes;
+    int slot;
+    MTLTextureType type;
+    MTLPixelFormat format;
+    NSUInteger width, height, levels, layers;
+} fb_snap_entry;
+static fb_snap_entry *fb_snap_victim(fb_snap_entry *pool, int allow_empty) {
+    fb_snap_entry *old = NULL;
+    for (int i = 0; i < FB_SNAP_ENTRIES; i++) {
+        fb_snap_entry *e = &pool[i];
+        if (!e->t) { if (allow_empty) return e; continue; }
+        if (e->used_draw != g_draw_seq && (!old || e->used < old->used)) old = e;
+    }
+    return old;
+}
+static void fb_snap_drop(fb_snap_entry *e) {
+    if (!e->t) return;
+    defer_obj_release(e->t);
+    g_fbsnap_bytes -= e->bytes;
+    e->t = nil; e->bytes = 0;
+}
 static id<MTLTexture> fb_snap_shape(MTLTextureType tt, MTLPixelFormat pf, NSUInteger bw, NSUInteger bh, NSUInteger tl, NSUInteger nl, NSUInteger ns, int slot) {   // tt: the base's type (2D / 2D array); a cube / cube array view is made from the 2D array snapshot by fb_narrow_view, never as a cube base (see tex_desc)
-    enum { FB_SNAP_WAYS = 4 };
-    static struct { __strong id<MTLTexture> t; uint64_t used, used_draw, bytes; } pool[4][FB_SNAP_WAYS];
+    static fb_snap_entry pool[FB_SNAP_ENTRIES];
     static uint64_t tick;
     NSUInteger w = mip_extent(bw, tl), h = mip_extent(bh, tl), al = tt == MTLTextureType2D ? 1 : ns;
-    int lru = 0;
-    for (int i = 0; i < FB_SNAP_WAYS; i++) {
-        id<MTLTexture> p = pool[slot][i].t;
-        if (p && p.textureType == tt && p.pixelFormat == pf && p.width == w && p.height == h && p.mipmapLevelCount == nl && p.arrayLength == al) {
-            pool[slot][i].used = ++tick; pool[slot][i].used_draw = g_draw_seq; return p;
+    for (int i = 0; i < FB_SNAP_ENTRIES; i++) {
+        fb_snap_entry *e = &pool[i];
+        if (e->slot == slot && e->type == tt && e->format == pf && e->width == w && e->height == h &&
+            e->levels == nl && e->layers == al && e->t) {
+            e->used = ++tick; e->used_draw = g_draw_seq;
+            return e->t;
         }
-        if (pool[slot][i].used < pool[slot][lru].used) lru = i;
     }
+    fb_snap_entry *dst = fb_snap_victim(pool, 1);
+    if (!dst) return nil;
     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
     d.textureType = tt; d.pixelFormat = pf; d.width = w; d.height = h; d.mipmapLevelCount = nl;
     d.arrayLength = al;
     d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView; d.storageMode = MTLStorageModePrivate;
     id<MTLTexture> t = [g_dev newTextureWithDescriptor:d]; if (!t) return nil; res_add(t);
-    if (pool[slot][lru].t) { defer_obj_release(pool[slot][lru].t); g_fbsnap_bytes -= pool[slot][lru].bytes; }
-    pool[slot][lru].t = t; pool[slot][lru].used = ++tick; pool[slot][lru].used_draw = g_draw_seq; pool[slot][lru].bytes = (uint64_t)t.allocatedSize;
-    g_fbsnap_bytes += pool[slot][lru].bytes;
-    while (g_fbsnap_bytes > FB_SNAP_CAP) {   // 合计超上限：放最久没用的（本笔绘制取用的不放）
-        int vs = -1, vw = -1;
-        for (int s2 = 0; s2 < 4; s2++) for (int w2 = 0; w2 < FB_SNAP_WAYS; w2++)
-            if (pool[s2][w2].t && pool[s2][w2].used_draw != g_draw_seq && (vs < 0 || pool[s2][w2].used < pool[vs][vw].used)) { vs = s2; vw = w2; }
-        if (vs < 0) break;   // 只剩本笔绘制在用的：这一笔要的就是这么多，下一笔再收
-        defer_obj_release(pool[vs][vw].t); pool[vs][vw].t = nil; g_fbsnap_bytes -= pool[vs][vw].bytes; pool[vs][vw].bytes = 0; pool[vs][vw].used = 0; g_fbsnap_cap_evict++;
+    fb_snap_drop(dst);
+    dst->t = t; dst->slot = slot; dst->used = ++tick; dst->used_draw = g_draw_seq;
+    dst->type = t.textureType; dst->format = t.pixelFormat;
+    dst->width = t.width; dst->height = t.height; dst->levels = t.mipmapLevelCount; dst->layers = t.arrayLength;
+    dst->bytes = t.allocatedSize;
+    g_fbsnap_bytes += dst->bytes;
+    while (g_fbsnap_bytes > FB_SNAP_CAP) {
+        fb_snap_entry *victim = fb_snap_victim(pool, 0);
+        if (!victim) break;
+        fb_snap_drop(victim);
+        g_fbsnap_cap_evict++;
     }
     return t;
 }
