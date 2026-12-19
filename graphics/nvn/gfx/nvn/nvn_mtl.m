@@ -9644,6 +9644,7 @@ static void defer_fallback(void);
 static int g_el_w, g_el_h, g_el_draws; static char g_el_key[12];
 static int enc_label_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_ENC_LABEL"); v = e && atoi(e); } return v; }
 static int g_nbcrt; static void bcrt_flush(void);   // shadows of block-compressed render targets used by the open pass (see bcrt_attach)
+static void rtdup_finish_stores(void);
 static int g_rtdup_n; static void rtdup_flush(void);   // 同一张贴图挂两个颜色槽：后一个槽画进的影子，遍末把它写过的通道并回原贴图（见 rtdup_attach）
 static int g_unb; static p_set_rt g_unb_rt; static uint64_t g_unb_n, g_unb_land;   // a held empty binding (see unb_on)
 static void mesh_wait_note_pass(void) {   // the open pass ends: what it leaves for mesh_wait_before. Here, not when it begins: a wait inside it clears what the passes before left
@@ -9665,6 +9666,7 @@ static void rp_end(void) { if (!g_rlane) geo_run_flush(); if (g_enc) { AP_B;
 #ifdef NVN_RT_RANGE_TEST
     int ranged=g_rt_range_active && !g_rt_range_pending;
 #endif
+    if (g_rtdup_n) rtdup_finish_stores();
     sd_finish(); mesh_wait_note_pass(); enc_r_end_pass(g_enc); zskip_commit_clears(); g_enc = nil; g_rt_merged = 0; g_mtk_pass_mesh = g_mtk_pass_plain = 0; g_rt_range_active = g_rt_range_pending = 0; ts_after(); ms_after(); if (g_lp.count) lp_finish(); fz_end();
     if (g_nubd && g_nubd >= ubd_lazy()) ubd_flush();   // the inline updates deferred in this pass, in order (see mtl_sub_update); across passes they wait for the next copy or dispatch (blit_raw)
     if (g_rtdup_n) rtdup_flush();   // 第二个槽写过的通道并回原贴图（见 rtdup_attach）
@@ -9723,8 +9725,18 @@ static bcrt_t g_bcrt[8];
 static __strong id<MTLTexture> g_bcrt_sh[8]; static __strong id<MTLBuffer> g_bcrt_buf[8];
 // 同一张贴图挂两个颜色槽的影子（rtdup_attach），按本遍的附件号记：on 已挂影子、j 同贴图的更早槽、dst 原贴图（附件实际用的视图）及级 / 层、
 //   wmask 本遍槽 i 写过的通道并集（遍末并回这些通道）、jmask 槽 j 写过的通道并集（与 wmask 相交 = 两槽写了同一通道，红 213）
-typedef struct { int on, j; __strong id<MTLTexture> dst, shadow; NSUInteger level, slice; uint32_t wmask, jmask; } rtdup_t;
+typedef struct { int on, j; __strong id<MTLTexture> dst, shadow; NSUInteger level, slice; uint32_t wmask, jmask; uint64_t store_bytes; } rtdup_t;
 static rtdup_t g_rtdup[8];
+// 影子只由 rtdup_flush 读，读的条件就是最终的写通道掩码非空。
+// 下一遍重新清除、拷入或免加载，不沿用这遍的内容。原附件仍按原来的规则写回。
+static void rtdup_finish_stores(void) {
+    for (int i = 1; i < 8; i++) {
+        rtdup_t *e = &g_rtdup[i];
+        if (!e->store_bytes) continue;
+        [g_enc setColorStoreAction:(e->wmask ? MTLStoreActionStore : MTLStoreActionDontCare) atIndex:(NSUInteger)i];
+        if (!e->wmask) g_bw_store -= e->store_bytes;
+    }
+}
 static int rtdup_is(id<MTLTexture> t) { if (!t || !g_rtdup_n) return 0; for (int i = 0; i < 8; i++) if (g_rtdup[i].on && g_rtdup[i].shadow == t) return 1; return 0; }
 // Shadows (block / depth ones and the duplicate-slot ones of rtdup_attach) stay out of the load-skip / store-elision / zero-source bookkeeping keyed by the texture's serial
 static int bcrt_is(id<MTLTexture> t) { for (int i = 0; i < g_nbcrt; i++) if (t && g_bcrt[i].shadow == t) return 1; return rtdup_is(t); }
@@ -9882,7 +9894,7 @@ static const char *g_rtdup_why[8];   // why this pass's duplicate slot i has no 
 static __strong id<MTLTexture> g_rtdup_sh[8];   // the shadows, kept per slot and reused while format and size match (as g_bcrt_sh)
 static uint64_t g_rtdup_made, g_rtdup_merged;
 // 槽 i 与更早的槽 j 是同一张贴图的同一级同一层：槽 i 挂一张影子（j 挂上的格式、该级尺寸，RenderTarget | ShaderRead，Private）。影子与 j 起点一致：
-//   j 开遍清除（含槽 i 自己的清除，rp_begin_ex 已转给 j）则影子按同一颜色清除，否则开遍前把原贴图那一级那一层 blit 进影子、Load。总是 Store。
+//   j 开遍清除（含槽 i 自己的清除，rp_begin_ex 已转给 j）则影子按同一颜色清除，否则开遍前把原贴图那一级那一层 blit 进影子、Load。遍末只有需并回时才 Store。
 //   本遍槽 i 写过的通道记在 wmask（udc_note_draw / udc_encode / clear_color_tri），遍末 rtdup_flush 只把这些通道并回原贴图。返回 1 = a 现挂影子
 static uint64_t g_rtdup_skipped;   // shadows attached without the copy in (slot proven unwritten to the pass end)
 static int rtdup_attach(MTLRenderPassColorAttachmentDescriptor *a, int i, int j, int clear_only) {
@@ -9909,7 +9921,7 @@ static int rtdup_attach(MTLRenderPassColorAttachmentDescriptor *a, int i, int j,
     else { enc_b_copy_texture(blit(), dst, sl, lv, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), sh, 0, 0, MTLOriginMake(0, 0, 0)); a.loadAction = MTLLoadActionLoad; }
     a.texture = sh; a.level = 0; a.slice = 0; a.depthPlane = 0;
     a.storeAction = a.loadAction == MTLLoadActionDontCare ? MTLStoreActionDontCare : MTLStoreActionStore;
-    g_rtdup[i] = (rtdup_t){1, j, dst, sh, lv, sl, 0, 0}; g_rtdup_n++;
+    g_rtdup[i] = (rtdup_t){1, j, dst, sh, lv, sl, 0, 0, 0}; g_rtdup_n++;
     // An untouched shadow is not a producer of feedback for this slot.
     g_fb_dirty[i] = a.loadAction == MTLLoadActionClear;
     static int once; if (!once++) MLOG("color slot %d holds the same texture as slot %d (ser=%llu): drawn into a %lux%lu shadow (Metal format %lu), its written channels merged back after the pass (first case pass %llu)",
@@ -10487,6 +10499,10 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
         uint64_t bytes = att_bytes(color, level);
         int load = c.loadAction == MTLLoadActionLoad;
         natt++; g_bw_store += bytes;
+        if (g_rtdup_n && i < 8 && g_rtdup[i].on && color == g_rtdup[i].shadow) {
+            if (c.storeAction == MTLStoreActionDontCare) g_bw_store -= bytes;   // 开遍时已判免写，统计也不计入
+            else { c.storeAction = MTLStoreActionUnknown; g_rtdup[i].store_bytes = bytes; }
+        }
         if (load) { g_bw_load += bytes; nload++; }
         if (R.rt.has_cview[i] && R.rt.cview[i].set_format) PD("V %llu c%d view format %#x (base texture NVN format %#x)", g_stat_pass + 1, i, R.rt.cview[i].format, R.rt.color[i]->d.format);
         PD("P %llu c%d ser=%llu fmt=%lu %lux%lu ms%lu lv%lu sl%lu %s mtl=%p", g_stat_pass + 1, i, R.rt.color[i]->serial, (unsigned long)c.texture.pixelFormat,
@@ -21129,7 +21145,7 @@ static void defer_replay(void) {
 static void defer_fallback(void) {
     if (g_defer_replaying || !defer_has_active()) return;
     g_defer_fallbacks++; MLOG("【红】 deferred pass merge: groups still not replayed at the end of the submission; falling back to each group's original P target");
-    if (g_enc) { enc_r_end(g_enc); g_enc = nil; if (g_rtdup_n) rtdup_flush(); if (g_nbcrt) bcrt_flush(); }
+    if (g_enc) { if (g_rtdup_n) rtdup_finish_stores(); enc_r_end(g_enc); g_enc = nil; if (g_rtdup_n) rtdup_flush(); if (g_nbcrt) bcrt_flush(); }
     typeof(S) save; memcpy(&save, &S, sizeof S); p_set_rt rt = R.rt; g_defer_replaying = 1;
     for (int gi, after = 0; (gi = defer_next(0, after)) >= 0;) { defer_t *d = &g_defer_slots[gi]; after = d->born; g_defer_cur = d; R.rt = d->p_rt; R.has_rt = 1; memcpy(R.clear_c, d->clear_c, 8); memcpy(R.cc, d->cc, sizeof R.cc);
         R.clear_d = d->clear_d; R.clear_s = d->clear_s; R.cd = d->cd; R.cs = d->cs;
