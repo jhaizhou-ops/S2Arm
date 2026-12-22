@@ -708,13 +708,11 @@ def vec_pieces(msl, j):
     if len(slow) != 1: return f'不内联的函数应有 1 个，实有 {len(slow)}'
     entry = fns['<入口>'][2]
     used = {k: calls(entry, k) for k in fns if k != '<入口>' and calls(entry, k)}
-    full = [k for k in used if calls(fns[k][2], slow[0])]
-    piece = [k for k in used if k not in full]
-    if [used[k] for k in full] != [1]: return f'入口调查表的访问函数 {[(k, used[k]) for k in full]}，应 1 个调 1 次（第一个字）'
-    if [used[k] for k in piece] != [3]: return f'入口调不查表的访问函数 {[(k, used[k]) for k in piece]}，应 1 个调 3 次（后三个字）'
-    return None if not re.search(r'_s\d+\b', fns[piece[0]][1]) else f'后三个字的函数 {piece[0]} 还带池表参数（{fns[piece[0]][1]}）'
-refl('LDG.128 原始读：只第一个字查表，后三个字用它选中的项', True, [LDC64(8, 0x510), LDG64(10, 8), LDG128(0, 10)], vec_pieces,
-     '对齐的 16 字节在同一页、同一项（宿主的项由整页的池组成）；修前四个字各调一次整个查表函数')
+    if list(used.values()) != [1] or not calls(fns[next(iter(used))][2], slow[0]): return f'入口调用 {used}，应只调 1 个查表的访问函数 1 次（四个字一起读）'
+    n = len(re.findall(r'reinterpret_cast<device \w+', fns[next(iter(used))][2]))
+    return None if n == 4 else f'访问函数里有 {n} 处读，应 4 处'
+refl('LDG.128 原始读：只第一个字查表，四个字在同一条分支里一次读完', True, [LDC64(8, 0x510), LDG64(10, 8), LDG128(0, 10)], vec_pieces,
+     '对齐的 16 字节在同一页、同一项（宿主的项由整页的池组成）；修前后三个字各调一次访问函数、各判一次跳过')
 
 
 # ==== 原始池表（11-06 时之笛，上游参考实现（MIT）b1d7c707 / 0f510fd5）：地址从内存读来的全局访问，翻译器追不到具体存储缓冲，按宿主的原始池表查池
@@ -769,6 +767,15 @@ case('LDG.128 原始读：先读 A、再从 B 读四个字（R7 不用）', True
 case('LDG.128 原始读：不常驻池 B 的四个字一起跳过、只记位 9', True, lohi(G1 + 0x10) + lohi(G1 + PS + 0x20),
      RAW_HEAD + [LDGO(0, 10, 0), LDG128(4, 12), MOVR(1, 4), MOVR(2, 5), MOVR(3, 6)], [0xa0000004, 0, 0, 0, 0, 0, (1 << 5) | (1 << 9), B40],
      '第一个字的项是冷项：查找记位、跳过；后两个字不能借缓存里 A 的差值', ('pool', 5000, G1, 1, 1))
+case('LDG.128 原始读：两次向量读交替 A、B，后一次不盖掉前一次的后续字', False, lohi(G1 + 0x10) + lohi(G1 + PS + 0x20),
+     RAW_HEAD + [LDG128(16, 10), LDG128(20, 12), MOVR(0, 17), MOVR(1, 19), MOVR(2, 21), MOVR(3, 23)], [0xa0000005, 0xa0000007, 0xb0000009, 0xb000000b, 0, 0],
+     '后续字放在着色器共用的私有字里：第一次读的值要在第二次读之前取走', ('pool', 5000, G1, 1))
+case('LDG.128 原始读：常驻的 A 之后读不常驻的 B，后续字是 0 不是 A 的旧值', False, lohi(G1 + 0x10) + lohi(G1 + PS + 0x20),
+     RAW_HEAD + [LDG128(16, 10), LDG128(20, 12), MOVR(0, 19), MOVR(1, 21), MOVR(2, 22), MOVR(3, 23)], [0xa0000007, 0, 0, 0, 0, 0, (1 << 5) | (1 << 9), B40],
+     '跳过时后续字的私有字也要清 0', ('pool', 5000, G1, 1, 1))
+case('LDG.64 原始读：目的寄存器就是地址寄存器', False, lohi(G1 + 0x10) + lohi(G1 + PS + 8),
+     RAW_HEAD + [LDG64(10, 10), LDG64(12, 12), MOVR(0, 10), MOVR(1, 11), MOVR(2, 12), MOVR(3, 13)], [0xa0000004, 0xa0000005, 0xb0000002, 0xb0000003, 0, 0],
+     '两个字的读；第二个字用读之前的地址', ('pool', 5000, G1, 1))
 case('STG.128 原始写：写进 B 四个字再读回、写记录置 B 的位', True, lohi(G1 + 0x10) + lohi(G1 + PS + 0x40) + [0x11, 0x22, 0x33, 0x44],
      RAW_HEAD + [MOVC(4, 4), MOVC(5, 5), MOVC(6, 6), MOVC(7, 7), STG128(12, 4, 0), LDG128(0, 12)], [0x11, 0x22, 0x33, 0x44, 1 << 5, 1 << 5],
      'B = 第 101 项 → 写记录第 3 字位 5；第一个字记写记录，后三个字同一项', ('pool', 100, G1, 1))

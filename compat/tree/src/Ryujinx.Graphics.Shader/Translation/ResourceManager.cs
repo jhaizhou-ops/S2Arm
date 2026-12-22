@@ -170,9 +170,10 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
-        // S2Arm（11-07）：the second to fourth words of one Ampere LDG / STG .64 / .128 (InstEmitAmpereMem ALdg / AStg) → the operation of its first word, for the raw pool table
-        // path (GlobalToStorage.TryGenerateRawStorageOp: a naturally aligned vector access is in one entry, so only its first word looks the entry up)
-        public Dictionary<Operation, Operation> RawVectorHeads { get; } = [];
+        // S2Arm（11-07）：the second to fourth words of one Ampere LDG / STG .64 / .128 (InstEmitAmpereMem ALdg / AStg) → the operation of its first word and its index, for the raw pool table
+        // path (GlobalToStorage.TryGenerateRawStorageOp: a naturally aligned vector access is in one entry, so only its first word looks the entry up;
+        // a load reads all of its words there)
+        public Dictionary<Operation, (Operation Head, int Word)> RawVectorHeads { get; } = [];
 
         // S2A (from the upstream reference implementation, MIT): a private word of the raw global memory range cache (GlobalToStorage.TryGenerateRawStorageOp: the entry chosen last, its range and delta; S2Arm 11-07: one cache for the whole shader), zero at the start
         public int AddRawLastEntryMemory()
