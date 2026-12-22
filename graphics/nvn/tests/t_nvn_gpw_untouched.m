@@ -107,6 +107,66 @@ static void check_bounds(uint8_t *p, size_t size) {
     gpw_clear((uintptr_t)p, size);
 }
 
+// 交错的 18 页有内容、19 页从未写过。两端各只取部分页，按相交范围逐块手算期望。
+static void mixed_pages(uint8_t *p, size_t pg) {
+    const size_t len = 37 * pg, first = pg - 9, end = len - 513;
+    gpw_clear((uintptr_t)p, len);
+    REQUIRE(!touched(p, len) && !(pg % 512));
+    for (size_t i = pg; i < len; i += 2 * pg)
+        for (size_t j = 0; j < pg; j++) p[i + j] = (uint8_t)((i + j) / 512 + 17 * j);
+    uint64_t before = g_gob_untouched, lookups = g_gob_test_queries;
+    mark(p + first, end - first);
+    if (pg <= 64 * 512 && (64 * 512) % pg == 0)
+        CHECK(g_gob_test_queries - lookups == 37, "交错页地址转换 %llu 次，期望 37", (unsigned long long)(g_gob_test_queries - lookups));
+    unsigned bad = 0, zeros = 0;
+    for (size_t i = 0; i < len; i += 512) {
+        uint64_t g = ((uintptr_t)p + i) >> 9, key = g >> 9;
+        const gpw_blk *b = nvn_hm_get(&g_gpw, &key);
+        int hit = b && (b->bits[(g >> 6) & 7] >> (g & 63) & 1);
+        int want = i < end && i + 512 > first;
+        if (hit != want) bad++;
+        if (!want || !hit) continue;
+        uint8_t data[512] = {0};
+        if (i / pg % 2) {
+            for (size_t j = 0; j < sizeof data; j++) data[j] = (uint8_t)(i / 512 + 17 * (i % pg + j));
+        } else zeros++;
+        if (b->h[g & 511] != span_hash(data, sizeof data)) bad++;
+    }
+    CHECK(!bad && g_gob_untouched == before + zeros, "交错页跨边界逐块核对，差异 %u，未触碰 %llu 块（期望 %u）",
+          bad, (unsigned long long)(g_gob_untouched - before), zeros);
+    CHECK(touched(p, len) == 18 * pg, "只保留测试已写过的 18 页");
+    size_t bytes = stale_bytes(p, len);
+    p[pg] ^= 1; p[2 * pg - 1] ^= 2; p[3 * pg + 513] ^= 4;
+    CHECK(stale_bytes(p, len) + 3 * 512 == bytes, "修改相邻页首尾和下一页内部只更新相应三块");
+    gpw_clear((uintptr_t)p, len);
+}
+// 覆盖进入和离开写保护映射的页边界，相邻的客体页可对应不相邻的宿主地址。
+static void pending_page_test(size_t pg) {
+    const size_t len = pg * 6;
+    uint8_t *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(p != MAP_FAILED);
+    for (size_t i = 0; i < len; i++) p[i] = (uint8_t)(i / 512 + 19 * i);
+    nvn_dirty_add_range(p, len);
+    REQUIRE(lazy_on());
+    REQUIRE(nvn_dirty_lw_arm_wo(p + 2 * pg, pg, 10342));
+    REQUIRE(nvn_dirty_lw_host(p + 2 * pg) && !nvn_dirty_lw_host(p + 3 * pg));
+    const size_t first = pg - 11, past = len - 523;
+    mark(p + first, past - first);
+    unsigned bad = 0;
+    for (size_t off = 0; off < len; off += 512) {
+        uint64_t g = ((uintptr_t)p + off) >> 9, key = g >> 9;
+        const gpw_blk *b = nvn_hm_get(&g_gpw, &key);
+        int hit = b && ((b->bits[(g >> 6) & 7] >> (g & 63)) & 1);
+        if (hit != (off < past && off + 512 > first)) bad++;
+        if (hit && (b->h[g & 511] != span_hash(p + off, 512) || !b->st[g & 511])) bad++;
+    }
+    CHECK(!bad && nvn_dirty_lw_armed(10342), "跨页与受保护别名：逐块核对范围、内容和写戳，%u 处差异", bad);
+    nvn_dirty_lw_release(10342);
+    gpw_clear((uintptr_t)p, len);
+    nvn_dirty_remove_range(p);
+    REQUIRE(!munmap(p, len));
+}
+
 static void pending_notify_test(void) {
     const size_t n = 1u << 20;
     uint8_t *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -248,6 +308,8 @@ int main(void) {
         pending_notify_test();
         pending_range_test(b, M);
         pending_window_test();
+        mixed_pages(a + (8u << 20), pg);
+        pending_page_test(pg);
         printf("%s t_nvn_gpw_untouched: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);
         return failures != 0;
     }

@@ -6619,8 +6619,16 @@ typedef struct { uint64_t a, n, pg; int off; unsigned char v[256]; } gob_win;   
 static uint64_t g_gob_untouched, g_gob_untouched_n;   // 没读的未触碰 GOB 数、有这种 GOB 的记账次数（under g_gpw_mu；诊断行，首 4 次后按 2 的幂）
 static uint64_t gob_zero_hash(void) { static uint64_t h; static dispatch_once_t o; dispatch_once(&o, ^{ static const uint8_t z[512]; h = span_hash(z, sizeof z); }); return h; }
 static gob_win gob_win_new(void) { return (gob_win){.pg = (uint64_t)getpagesize(), .off = s2a_guest_fd() >= 0}; }
-static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_hash(g)；ge：调用方这一趟走到哪个 GOB 为止（决定往前查多少页）
-    const uint8_t *h = host_rd((const uint8_t *)(uintptr_t)(g << 9));
+#if __INCLUDE_LEVEL__ > 0
+static uint64_t g_gob_test_queries;
+#endif
+static inline const uint8_t *gob_host(const uint8_t *p) {
+#if __INCLUDE_LEVEL__ > 0
+    g_gob_test_queries++;
+#endif
+    return host_rd(p);
+}
+static inline int gob_zero_page(gob_win *w, const uint8_t *h, uint64_t g, uint64_t ge) {
     uint64_t pg = w->pg, p = (uint64_t)(uintptr_t)h & ~(pg - 1);
     if (p < w->a || p >= w->a + w->n * pg) {
         uint64_t n = MIN(((ge - g) * 512 + pg - 1) / pg + 1, (uint64_t)sizeof w->v);
@@ -6629,23 +6637,41 @@ static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_has
         pages_mask_readable((uintptr_t)p, n, (uintptr_t)pg, w->v);   // 诊断#f83b30：驻留不等于可读，不可读的页按「没碰过」= 0，不读
         w->a = p; w->n = n;
     }
-    if (!(w->v[(p - w->a) / pg] & (MINCORE_INCORE | MINCORE_PAGED_OUT))) { g_gob_untouched++; return gob_zero_hash(); }
+    return !(w->v[(p - w->a) / pg] & (MINCORE_INCORE | MINCORE_PAGED_OUT));
+}
+static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_hash(g)；ge：调用方这一趟走到哪个 GOB 为止（决定往前查多少页）
+    const uint8_t *h = gob_host((const uint8_t *)(uintptr_t)(g << 9));
+    if (gob_zero_page(w, h, g, ge)) { g_gob_untouched++; return gob_zero_hash(); }
     return span_hash(h, 512);
 }
 static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u = the texture's storage base: [lo, hi) are offsets from it
     uint64_t base = (uint64_t)(uintptr_t)u, u0 = g_gob_untouched, st = 0; gob_win w = gob_win_new();
     const void *m = (const void *)(uintptr_t)(base + lo);
     if (hi > lo && nvn_dirty_span(m, hi - lo)) { nvn_dirty_protect(m, hi - lo); st = nvn_dirty_now(); }   // 先上保护再取戳（同上传）：戳之后的 CPU 写都查得到
-    // Under g_gpw_mu the 512 entries of a block share one map lookup.
-    // Their hashes and page access checks remain independent.
+    // 同页、同一个记账字内的 GOB 只查一次地址和页状态。各块仍分别核对内容、保存写戳。
     for (uint64_t g = (base + lo) >> 9, ge = (base + hi + 511) >> 9; g < ge;) {
         uint64_t k = g >> 9, stop = MIN(ge, (k + 1) << 9);
         gpw_blk *b = nvn_hm_get(&g_gpw, &k);
         if (!b) { if (!(b = calloc(1, sizeof *b))) MDIE("stale-byte table allocation failed"); nvn_hm_put(&g_gpw, &k, b); atomic_fetch_add(&g_gpw_nblk, 1); }
-        for (; g < stop; g++) {
-            unsigned i = (unsigned)(g & 511);
-            b->bits[i >> 6] |= 1ull << (i & 63);
-            b->h[i] = gob_hash_w(&w, g, ge); b->st[i] = st;
+        while (g < stop) {
+            const uint8_t *addr = (const uint8_t *)(uintptr_t)(g << 9);
+            const uint8_t *h = gob_host(addr);
+            unsigned i = (unsigned)(g & 511), bit = i & 63;
+            unsigned count = (unsigned)MIN(stop - g, 64u - bit);
+            // host_rd 只保证单页连续。保护别名、远端影子与原地址都不能跨页沿用。
+            uintptr_t offset = MAX((uintptr_t)h & (w.pg - 1), (uintptr_t)addr & (w.pg - 1));
+            unsigned room = (unsigned)((w.pg - offset) >> 9);
+            count = room ? MIN(count, room) : 1;
+            b->bits[i >> 6] |= (UINT64_MAX >> (64 - count)) << bit;
+            if (gob_zero_page(&w, h, g, ge)) {
+                uint64_t z = gob_zero_hash();
+                g_gob_untouched += count;
+                for (unsigned j = 0; j < count; j++) b->h[i + j] = z;
+            } else {
+                for (unsigned j = 0; j < count; j++) b->h[i + j] = span_hash(h + j * 512, 512);
+            }
+            for (unsigned j = 0; j < count; j++) b->st[i + j] = st;
+            g += count;
         }
     }
     if (g_gob_untouched != u0) { uint64_t k = ++g_gob_untouched_n;
