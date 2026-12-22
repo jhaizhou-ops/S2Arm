@@ -107,6 +107,33 @@ static void check_bounds(uint8_t *p, size_t size) {
     gpw_clear((uintptr_t)p, size);
 }
 
+static void pending_notify_test(void) {
+    const size_t n = 1u << 20;
+    uint8_t *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(p != MAP_FAILED);
+    uintptr_t lo = (uintptr_t)p, hi = lo + n, hint = 0;
+    mark(p, n);
+    uint64_t before = g_gob_untouched;
+    for (int i = 0; i < 135; ++i) REQUIRE(land_window_pending(lo, hi, &hint));
+    uint64_t checked = g_gob_untouched - before;
+    CHECK(checked == 135, "逐片通知 135 次：核对 %llu 个 GOB，期望 135", (unsigned long long)checked);
+    gpw_clear(lo, n - 512);
+    CHECK(land_window_pending(lo, hi, &hint) && hint == hi - 512, "首块已回写，重新找到末块");
+    CHECK(!land_window_pending(lo, hi - 512, &hint), "缩小窗口后不能复用范围外的位置");
+    REQUIRE(land_window_pending(lo, hi, &hint));
+    mark(p, 512);
+    CHECK(land_window_pending(lo, hi, &hint) && hint == hi - 512, "前方有新标记时仍优先复查有效的尾块");
+    p[n - 1] = 9;
+    CHECK(land_window_pending(lo, hi, &hint) && hint == lo, "前次命中块已变，重新找到位于它之前的新写入");
+    p[n - 1] = 0;
+    gpw_clear(lo, 512);
+    CHECK(!land_window_pending(lo, hi, &hint), "已失效的候选块不能因字节还原而复活");
+    mark(p, 512);
+    CHECK(land_window_pending(lo + 7, lo + 11, &hint) && hint == lo + 7, "空过的范围再次写入，命中位置裁到窗口内");
+    gpw_clear(lo, n);
+    REQUIRE(!munmap(p, n));
+}
+
 static void pending_range_test(uint8_t *p, size_t n) {
     const uintptr_t lo = (uintptr_t)p;
     gpw_clear(lo, n);
@@ -218,6 +245,7 @@ int main(void) {
         }
         clear_test(b);
         check_bounds(b, M);
+        pending_notify_test();
         pending_range_test(b, M);
         pending_window_test();
         printf("%s t_nvn_gpw_untouched: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);

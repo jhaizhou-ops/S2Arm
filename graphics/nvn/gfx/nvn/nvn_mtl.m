@@ -7377,6 +7377,13 @@ static int land_put(uint8_t *dst, const uint8_t *src, uint64_t n) {
         o += m; }
     return def;
 }
+static int land_window_pending(uintptr_t lo, uintptr_t hi, uintptr_t *hint) {
+    // 通知可能改变窗口或消掉最后一块。任务内只记位置，每次重查范围、标记及所在 GOB 的 512 字节。
+    // 恰好在起点时直接从头找，首块命中同样立即返回。候选失效时，前面也可能有新写入。
+    if (*hint > lo && *hint < hi && gpw_any_stale((const uint8_t *)*hint, 1)) return 1;
+    *hint = 0;
+    return hi > lo && gpw_stale_x((const uint8_t *)lo, hi - lo, NULL, NULL, 0, hint);
+}
 static void land_finish(land_job *j, int ok) {
     struct { uint8_t *p; uint64_t n; } *df = NULL; uint32_t dn = 0, dc = 0;   // 经别名写好、等全部写完再通知的段
     const int back0 = t_lw_back; t_lw_back = 1;
@@ -7498,8 +7505,9 @@ static void land_finish(land_job *j, int ok) {
         o2 += L[i].sz;
     }
     // 全部写完才解除陷阱：等着的游戏线程从这里放行。主动落 / 上传前落的这张只是和别人同页，那段陷阱里还有没落的内容：只记脏、陷阱留着（解除了，邻居的旧内容就露给游戏）
+    uintptr_t hint = 0;
     for (uint32_t i = 0; i < dn; i++) { uintptr_t wl = 0, wh = 0; int keep = 0;
-        if (j->async != 2 && nvn_dirty_lw_win(df[i].p, &wl, &wh)) { uint64_t *r = NULL, b = 0; keep = gpw_stale((uint8_t *)wl, wh - wl, &r, &b) > 0; free(r); }
+        if (j->async != 2 && nvn_dirty_lw_win(df[i].p, &wl, &wh)) keep = land_window_pending(wl, wh, &hint);
         // 通知会记写：同页仍陈旧的 GOB 要在通知之后重取戳（gpw_host_write_end），否则下次核对把这次落回当成游戏写、邻居的 GPU 内容再也不落
         gpw_host_write_begin(df[i].p, df[i].n);
         if (keep) nvn_dirty_lw_note(df[i].p, df[i].n); else dm_guest_write_prepare(df[i].p, df[i].n);
