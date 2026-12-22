@@ -107,6 +107,34 @@ static void check_bounds(uint8_t *p, size_t size) {
     gpw_clear((uintptr_t)p, size);
 }
 
+// A real write-only window with untouched pages. The first marked GOB is
+// sufficient to keep the window armed, regardless of the rest of its size.
+static void pending_window_test(void) {
+    const size_t n = 1u << 20;
+    uint8_t *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(p != MAP_FAILED);
+    pool_t pool = {.mem = p, .size = n};
+    nvn_dirty_add_range(p, n);
+    g_lazy_off = 0;
+    REQUIRE(lazy_on());
+    mark(p, n);
+    REQUIRE(lazy_try((uintptr_t)&pool, 0, n, 0, 1));
+    uint64_t before = g_gob_untouched;
+    lazy_tick();
+    uint64_t checked = g_gob_untouched - before;
+    CHECK(nvn_dirty_lw_hit(p, n) && checked == 1,
+          "写保护复查首块即命中：核对 %llu 个 GOB，期望 1", (unsigned long long)checked);
+    gpw_clear((uintptr_t)p, n - 512);
+    lazy_tick();
+    CHECK(nvn_dirty_lw_hit(p, n), "仅剩尾块时仍须保留整段写保护");
+    gpw_clear((uintptr_t)p + n - 512, 512);
+    lazy_tick();
+    CHECK(!nvn_dirty_lw_hit(p, n), "最后一块写回后摘掉写保护");
+    lazy_tick();
+    nvn_dirty_remove_range(p);
+    REQUIRE(!munmap(p, n));
+}
+
 int main(void) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0);
@@ -164,6 +192,7 @@ int main(void) {
         }
         clear_test(b);
         check_bounds(b, M);
+        pending_window_test();
         printf("%s t_nvn_gpw_untouched: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);
         return failures != 0;
     }
