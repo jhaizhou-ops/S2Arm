@@ -209,8 +209,10 @@ static void xq_stats(void) {
 }
 // Release parked work now (CPU waits for it, or the watchdog); why = the reason for the red line. Caller holds the submit lock
 static void xq_force(xq_t *e, const char *why) {
-    static int n; if (n++ < 8) MLOG("【红】 cross-queue event waits: queue %p released without its wait (%p, value %u, now %u): %s", e->q, e->val, e->v, e->val ? ev_now(e->val) : 0, why);
-    xq_run(e, 1); xq_drain_ready();
+    // The event may hold already: the CPU wrote it and its thread is still on the way to the submit lock (nvn_be_xq_resume_ready). Then this is that resume, one lock holder early
+    const int met = xq_ready(e);
+    static int n; if (!met && n++ < 8) MLOG("【红】 cross-queue event waits: queue %p released without its wait (%p, value %u, now %u): %s", e->q, e->val, e->v, e->val ? ev_now(e->val) : 0, why);
+    xq_run(e, !met); xq_drain_ready();
 }
 void nvn_be_submit(void *q, const uint64_t *h, int n) {
     g_xq_subs++;

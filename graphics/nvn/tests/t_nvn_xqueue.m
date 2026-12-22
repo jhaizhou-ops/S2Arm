@@ -189,6 +189,17 @@ int main(void) { @autoreleasepool {
     int ok10 = settle();
     VERIFY(!early && y2_early == 0, "⑩ 放行回放后 GPU 仍守着 CPU 写的事件：300 ms 内完成 %d（期望 0）、Y2 = %#x（期望 0）", early, y2_early);
     VERIFY(ok10 && Y2[0] == 0x77 && g_evw_forced == fo10, "⑩ CPU 写 C2 后完成 %d、Y2 = %#x（期望 0x77）、超时放行 %llu 次（期望 0）", ok10, Y2[0], (unsigned long long)(g_evw_forced - fo10));
+    // ⑫ CPU 已写事件、它的线程还没拿到提交锁（nvn_be_xq_resume_ready 未跑），上屏先到：条件已满足，按正常恢复算，不计强制放行、不报红
+    memset(D, 0x88, 4096); memset(Y2, 0, 4096);
+    static volatile uint32_t C3; C3 = 0; nvn_be_event_written(&C3);
+    static stream a12; a12.n = 0; wait_eq(&a12, &C3, 1); copy(&a12, D, Y2, 4096); end(&a12);
+    const uint64_t xf12 = g_xq_forced, xr12 = g_xq_resumes;
+    stream *va12[] = {&a12}; submit(&QA, va12, 1); const int parked12 = g_nxq;
+    C3 = 1; nvn_be_event_written(&C3); nvn_be_xq_flush(&QA, "test ⑫ present");
+    const int ok12 = settle();
+    VERIFY(parked12 == 1 && ok12 && Y2[0] == 0x88 && g_nxq == 0 && g_xq_forced == xf12 && g_xq_resumes == xr12 + 1,
+           "⑫ 事件已写、上屏先到：停住 %d、完成 %d、Y2 = %#x（期望 0x88）、强制放行 %llu 次（期望 0）、正常恢复 %llu 次（期望 1）",
+           parked12, ok12, Y2[0], (unsigned long long)(g_xq_forced - xf12), (unsigned long long)(g_xq_resumes - xr12));
     if (failures) { printf("✗ t_nvn_xqueue：%u 项里 %u 项不符\n", checks, failures); return 1; }
     printf("✓ t_nvn_xqueue：%u 项全过（跨队列事件顺序：等待之后的命令排在满足它的信号之后；同队列后续提交排队；子列表 / 多句柄接着回放；欠着的栅栏；互等报红不死锁；保险放行；状态带过停住点及顶点缓冲寿命；CPU 写的事件也停队列、不让别的队列排在 GPU 等待后面）\n", checks);
     return 0;
