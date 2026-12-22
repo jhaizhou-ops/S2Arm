@@ -623,6 +623,20 @@ static int mesh_stage_reads_images(NvShader *sh) {
         default: break; }
     return 0;
 }
+// Whether the stage reads a texture that was an attachment since the last full consumer barrier (g_rt_since). Only plain slots are compared, any other way to a texture counts as reading one.
+//   What it reads through buffers and the raw pool table is g_mem_since's
+static int mesh_stage_samples_rt(__unsafe_unretained NvShader *sh) {
+    if (sh) for (int i = 0; i < sh->rf.nb; i++) switch (sh->rf.b[i].kind) {
+        case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_IMG: if (g_rt_since_n > 64 || binding_samples_rt(sh, i, g_rt_since, g_rt_since_n)) return 1; break;
+        case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_IMGU: case NVN_RB_IMGA: case NVN_RB_TBUFU: return 1;
+        default: break; }
+    return 0;
+}
+static void mesh_wait_before(id en, __unsafe_unretained NvShader *ts, __unsafe_unretained NvShader *ms) {   // the wait the passes before left out of their end barrier (mesh_wait_late)
+    if (!mesh_wait_late() || !g_pass_relaxed || !(g_mem_since || mesh_stage_samples_rt(ts) || mesh_stage_samples_rt(ms))) return;
+    enc_r_wait_mesh(en);
+    g_pass_relaxed = 0; g_mem_since = 0;   // once a pass: it covers every pass before this one
+}
 static int geo_fs_writes(NvShader *fs);
 static int mesh_run_ok(NvShader *ts, NvShader *ms) {
     __unsafe_unretained NvProg *pr = S.prog ? prog_get(S.prog) : nil;
@@ -1412,6 +1426,7 @@ static void mtk_encode(id en_) {
         enc_r_draw_indexed_indirect(en, MTLPrimitiveTypeTriangle, MTLIndexTypeUInt32, g_mtk.emu + g_mtk.emu_ibo, g_mtk.emu_iblen, g_mtk.emu + 13 * 4);
         return;
     }
+    mesh_wait_before(en, ts, ms);
     if (fault_enc_on()) fault_enc_mark(en, [NSString stringWithFormat:@"task / mesh draw: task %s mesh %s, %s", ts ? ts->key : "-", ms->key, g_mtk.ind ? "indirect" : [NSString stringWithFormat:@"%llu workgroups", (unsigned long long)g_mtk.count].UTF8String]);
     uint64_t first = g_mtk.ind ? g_mtk.ind + 16 : 0;   // indirect: the converted arguments carry it at word 4 (ixc_arrays)
     if (!first) { id<MTLBuffer> b; size_t o = arena_alloc(16, &b); memcpy((uint8_t *)b.contents + o, &g_mtk.first, 4); first = b.gpuAddress + o; }

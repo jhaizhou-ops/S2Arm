@@ -20,6 +20,9 @@ static __typeof__(&nvn_gpu_compute_to_graphics) publish_compute;
 - (void)barrierAfterStages:(MTLStages)a beforeQueueStages:(MTLStages)b visibilityOptions:(MTL4VisibilityOptions)v {
     _after = (NSUInteger)a; _before = (NSUInteger)b; _vis = (NSUInteger)v; _called++;
 }
+- (void)barrierAfterQueueStages:(MTLStages)a beforeStages:(MTLStages)b visibilityOptions:(MTL4VisibilityOptions)v {
+    _after = (NSUInteger)a; _before = (NSUInteger)b; _vis = (NSUInteger)v; _called++;
+}
 - (void)endEncoding { _ended++; }
 @end
 
@@ -208,10 +211,32 @@ int main(int argc,char **argv) {
                     TestBarSpy *spy=[TestBarSpy new];
                     enc_r_end_pass(spy);
                     CHECK(spy.called==1 && spy.ended==1,"relaxed draw pass end emits producer barrier and ends encoder");
-                    MTLStages need_before=MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit;
-                    CHECK((spy.before & need_before)==need_before,"relaxed draw pass end orders Object|Mesh|Fragment|Dispatch|Blit");
+                    MTLStages need_before=MTLStageFragment | MTLStageDispatch | MTLStageBlit;
+                    CHECK((spy.before & need_before)==need_before,"relaxed draw pass end orders Fragment|Dispatch|Blit");
                     CHECK(!(spy.before & MTLStageVertex),"relaxed draw pass end leaves Vertex stage open for overlap");
                     main_barrier_reset();
+                    // Task / mesh stages: ordered by the pass end (DM_NVN_MESH_WAIT_LATE=0, iPhone), or by one wait before the first draw whose stages read what those passes made
+                    MTLStages om=MTLStageObject | MTLStageMesh;
+                    CHECK((spy.before & om)==(mesh_wait_late()?0:om),"pass end orders Object|Mesh only without the late wait");
+                    NvShader *ms=[NvShader new]; ms->stage=0; ms->rf.nb=1; ms->rf.b=calloc(1,sizeof *ms->rf.b);
+                    REQUIRE(ms->rf.b && g_ntreg==0 && !g_treg); g_treg=calloc(8,sizeof *g_treg); REQUIRE(g_treg); g_ntreg=8; g_treg[5].ok=1; g_treg[5].t.serial=77; S.img[0][3]=5;
+                    struct { const char *what; int kind, relaxed, mem, n; uint64_t ser; int wait; } t[]={
+                        {"buffers only, no memory written: no wait",NVN_RB_SBUFP,1,0,1,77,0},
+                        {"memory written by an earlier pass: waits",NVN_RB_SBUFP,1,1,1,77,1},
+                        {"samples an earlier pass's attachment: waits",NVN_RB_IMG,1,0,1,77,1},
+                        {"samples another texture: no wait",NVN_RB_IMG,1,0,1,78,0},
+                        {"more attachments than fit: waits",NVN_RB_IMG,1,0,65,78,1},
+                        {"texture handle from a buffer: waits",NVN_RB_TEXU,1,0,1,78,1},
+                        {"whole texture pool: waits",NVN_RB_TEXP,1,0,1,78,1},
+                        {"pass began with the full barrier: no wait",NVN_RB_IMG,0,1,1,77,0} };
+                    for(unsigned i=0;i<sizeof t/sizeof *t;i++) {
+                        ms->rf.b[0].kind=(uint8_t)t[i].kind; ms->rf.b[0].reg=3; g_pass_relaxed=t[i].relaxed; g_mem_since=t[i].mem; g_rt_since_n=t[i].n; g_rt_since[0]=t[i].ser;
+                        TestBarSpy *w=[TestBarSpy new]; mesh_wait_before(w,nil,ms); mesh_wait_before(w,nil,ms);
+                        unsigned want=mesh_wait_late()?(unsigned)t[i].wait:0;
+                        CHECK(w.called==want,t[i].what);   // twice asked, at most one wait a pass
+                        if(want) CHECK(w.after==(NSUInteger)MTLStageAll && w.before==(NSUInteger)om,"the wait covers every earlier pass, before Object|Mesh");
+                    }
+                    g_ntreg=0; free(g_treg); g_treg=NULL; S.img[0][3]=0; g_rt_since_n=g_mem_since=g_pass_relaxed=0; free(ms->rf.b); ms->rf.b=NULL; ms->rf.nb=0;
                 }
             }
         }

@@ -2283,9 +2283,10 @@ static inline void m3_wait(id e, int render, int relaxed) {
 }
 // Queue barriers without the main replay's profiling/fence state. Present
 // encoders run on their own thread and must not change that state.
-static inline void enc_full_barrier_begin(id e) {
-    [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+static inline void enc_queue_wait(id e, NSUInteger before) {   // these stages of e wait for everything earlier in the queue
+    [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:before visibilityOptions:MTL4VisibilityOptionDevice];
 }
+static inline void enc_full_barrier_begin(id e) { enc_queue_wait(e, MTLStageAll); }
 static inline void enc_full_barrier_end(id e) {
     [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
 }
@@ -2474,6 +2475,22 @@ static inline void m3_bind_dispatch(id e) { m3_table_apply(e, 2, g_m3_tab[2]); }
 static inline void m3_bind_mesh(id e) { m3_table_apply(e, 1, g_m3_tab[1]); m3_table_apply(e, 3, g_m3_tab[3]); m3_table_apply(e, 4, g_m3_tab[4]); }   // a task / mesh draw: fragment, object, mesh (no vertex stage)
 #define BAR_FRAG_ONLY_BITS ((uint32_t)(NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT | NVN_BARRIER_INVALIDATE_TEXTURE_BIT | \
     NVN_BARRIER_INVALIDATE_TEXTURE_DESCRIPTOR_BIT | NVN_BARRIER_INVALIDATE_ZCULL_BIT))
+// Task / mesh stages can read what an earlier draw pass rendered or wrote, with no NVN barrier that names them, so they waited for every pass before: all geometry of a pass stood behind the
+//   fragments of the one before it. Instead the wait goes before the first task / mesh draw that needs it (mesh_wait_before): one that samples an attachment of those passes, or the first after
+//   a pass that wrote memory from a shader or had an attachment in a buffer. Mac with Metal 4 only: Metal 3 keeps its fences, iPhone the end barrier as it was (no per-draw check there)
+#if TARGET_OS_IPHONE
+static inline int mesh_wait_late(void) { return 0; }
+#else
+static inline int mesh_wait_late(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_MESH_WAIT_LATE"); on = !(e && !strcmp(e, "0")); } return on && !g_m3; }
+#endif
+static uint64_t g_rt_since[64]; static int g_rt_since_n;   // serials of the attachments of the draw passes since the last full consumer barrier; 65: more than fit
+static int g_mem_since;      // one of those passes wrote memory from a shader, or an attachment that lies in a buffer
+static int g_pass_relaxed, g_pass_buf_rt;   // the open draw pass: began without the full consumer barrier; has an attachment that lies in a buffer (readable as memory too)
+static void rt_since_add(uint64_t ser) {
+    for (int i = 0; i < g_rt_since_n && i < 64; i++) if (g_rt_since[i] == ser) return;
+    if (g_rt_since_n < 64) g_rt_since[g_rt_since_n] = ser;
+    if (g_rt_since_n <= 64) g_rt_since_n++;
+}
 static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {   // the draw passes (rp_begin_ex); see enc_r_end_pass and the note above nvn_be_barrier_stats
     if (!g_rlane) geo_run_flush();
     enc_close_blit();
@@ -2482,6 +2499,7 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; fault_enc_pass(e, d);
     int frag_only = g_game_barrier && !(g_game_barrier & ~BAR_FRAG_ONLY_BITS);   // fragment-only NVN bits are covered by the end barrier of the pass before (40d24f6d6c)
     int relaxed = g_last_end_relaxed && (!g_game_barrier || frag_only);
+    g_pass_relaxed = relaxed; if (!relaxed) g_rt_since_n = g_mem_since = 0;
     int full = !relaxed;
     if (g_m3) m3_wait(e, 1, relaxed);
     else full = main_barrier_begin(e, relaxed);
@@ -2490,14 +2508,16 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
     enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
 }
 static inline void enc_r_end_pass(id e) {
+    const int late = mesh_wait_late();
     if (g_m3) { m4_end(e); g_last_end_relaxed = 1; return; }   // the fence is updated after the fragment stage either way; the next pass waits before its fragments only (enc_r_begin_pass)
     gp_end(e);
     if (@available(macOS 26.0, iOS 26.0, *)) {
         // Order prior draw-pass writes before subsequent Object/Mesh stages too: task/mesh pipelines can sample render targets or read buffers without a non-fragment NVN barrier; Vertex stays excluded so vertex work can still overlap the previous pass's fragments.
-        [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageObject | MTLStageMesh | MTLStageVertex | MTLStageFragment beforeQueueStages:MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+        [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageObject | MTLStageMesh | MTLStageVertex | MTLStageFragment beforeQueueStages:(late ? 0 : MTLStageObject | MTLStageMesh) | MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
     }
     [e endEncoding]; main_barrier_reset(); g_last_end_relaxed = 1;
 }
+static inline void enc_r_wait_mesh(id e) { if (@available(macOS 26.0, iOS 26.0, *)) enc_queue_wait(e, MTLStageObject | MTLStageMesh); }   // mesh_wait_before (Metal 4)
 static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor *d) {
     if (!g_rlane) geo_run_flush();
     enc_close_blit();
@@ -9460,7 +9480,7 @@ static int g_rt_merged;         // The current pass has already been continued (
 static int g_mtk_pass_mesh, g_mtk_pass_plain;   // DM_NVN_MESH_PASS_SPLIT=2 (nvn_geometry.inc): the open pass holds a mesh / an ordinary draw
 static uint64_t g_rt_merge_n;   // Cumulative continuation count
 static int g_defer_replaying;
-static void fz_end(void);   // Wrap-up of the readable-tile pass merge (defined before draw)
+static int fz_active(void); static void fz_end(void);   // Wrap-up of the readable-tile pass merge (defined before draw)
 static void defer_fallback(void);
 // DM_NVN_ENC_LABEL=1: label every render encoder with 'p<index of the render pass within the frame> <width>x<height> <first 8 digits of the first draw's fragment key> d<draw count>'; in Instruments (xctrace Game Performance / Metal System Trace)
 // the encoder track and the GPU interval table carry this name directly, and shader_map.tsv maps it back to the shader; off by default (one string allocation per pass)
@@ -9475,7 +9495,13 @@ static void rp_end(void) { if (!g_rlane) geo_run_flush(); if (g_enc) { AP_B;
 #ifdef NVN_RT_RANGE_TEST
     int ranged=g_rt_range_active && !g_rt_range_pending;
 #endif
-    sd_finish(); enc_r_end_pass(g_enc); zskip_commit_clears(); g_enc = nil; g_rt_merged = 0; g_mtk_pass_mesh = g_mtk_pass_plain = 0; g_rt_range_active = g_rt_range_pending = 0; ts_after(); ms_after(); if (g_lp.count) lp_finish(); fz_end();
+    sd_finish();
+    if (mesh_wait_late()) {
+        const int two = fz_active() || g_rt_range_active;   // two target sets in one pass: only the first was noted when it began
+        if (two) g_rt_since_n = 65;
+        if (g_pass_swrite || g_pass_buf_rt || two) g_mem_since = 1;   // here, not when the pass begins: a wait inside it clears what the passes before left
+    }
+    enc_r_end_pass(g_enc); zskip_commit_clears(); g_enc = nil; g_rt_merged = 0; g_mtk_pass_mesh = g_mtk_pass_plain = 0; g_rt_range_active = g_rt_range_pending = 0; ts_after(); ms_after(); if (g_lp.count) lp_finish(); fz_end();
     if (g_nubd && g_nubd >= ubd_lazy()) ubd_flush();   // the inline updates deferred in this pass, in order (see mtl_sub_update); across passes they wait for the next copy or dispatch (blit_raw)
     if (g_rtdup_n) rtdup_flush();   // 第二个槽写过的通道并回原贴图（见 rtdup_attach）
     if (g_nbcrt) bcrt_flush();   // blocks drawn into shadows go back into their compressed textures
@@ -10311,6 +10337,11 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }   // the copy encoder the shadows' blocks were moved in with (bcrt_attach)
     ser_gate();
     g_enc = enc_r_begin_pass(pd);
+    g_pass_buf_rt = 0;
+    if (mesh_wait_late()) for (int i = -1; i < R.rt.n && i < 8; i++) {
+        __typeof__(R.rt.depth) t = i < 0 ? R.rt.depth : R.rt.color[i]; if (!t) continue;
+        rt_since_add(t->serial); if (tex_mtl(t).buffer) g_pass_buf_rt = 1;
+    }
     args_dirty_all();
     g_stat_pass++;
     { id<MTLTexture> lt = pd.colorAttachments[0].texture ?: pd.depthAttachment.texture;   // 本窗口画过的最大渲染目标（11-02 塞尔达户外落 30：看动态分辨率有没有把渲染尺寸抬上去）
@@ -19318,6 +19349,7 @@ typedef struct {
     uint8_t cov2[8];                     // Physical attachments covered by the first draw of the later pass
 } fuse_t;
 static fuse_t g_fz; static uint64_t g_fz_n, g_fz_draws, g_fz_fallback;
+static int fz_active(void) { return g_fz.active; }
 typedef struct { int idx; p_draw dw; p_draw_idx di; p_scissor sc; int has_sc; void *S_; uint8_t pm[8]; } defer_snap;   // pm: group P target index → logical color number of this draw (identity for its own draws; a composed mapping for absorbed upstream groups)
 typedef struct {
     int active, at_q, in_p, n, reason, reason_op, logged, reset_between; uint64_t born;   // born: creation serial (replay is ordered by it, not by slot)
