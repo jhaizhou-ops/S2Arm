@@ -107,6 +107,32 @@ static void check_bounds(uint8_t *p, size_t size) {
     gpw_clear((uintptr_t)p, size);
 }
 
+static void pending_range_test(uint8_t *p, size_t n) {
+    const uintptr_t lo = (uintptr_t)p;
+    gpw_clear(lo, n);
+    mark(p, n);
+    CHECK(!gpw_any_stale(p + 7, 0), "未对齐的空范围不命中");
+    uint64_t *empty = NULL, bytes = 1;
+    CHECK(!gpw_stale(p + 7, 0, &empty, &bytes) && !empty && !bytes, "枚举空范围返回空表和零字节");
+    free(empty);
+    p[511] ^= 1;
+    uint64_t gen = g_gpw_gen;
+    CHECK(gpw_any_stale(p + 1, 512) && g_gpw_gen == gen + 1,
+          "首块内容变化后继续找，命中第二块的首字节，失效记录只删一次");
+    CHECK(!gpw_any_stale(p, 512), "不能用紧邻范围外的标记判定命中");
+    CHECK(stale_bytes(p, n) == n - 512, "存在性检查后仍能枚举其余全部区间");
+    gpw_clear(lo, n);
+    mark(p, 512);
+    p[0] ^= 1;
+    CHECK(!gpw_any_stale(p + 511, 1), "单字节查询也须核对整个 512 字节块");
+    p[0] ^= 1;
+    CHECK(!gpw_any_stale(p, n), "恢复原字节不能复活已删标记");
+    mark(p + n - 512, 512);
+    CHECK(!gpw_any_stale(p, n - 512) && gpw_any_stale(p + 19, n - 512 - 18),
+          "跨多块只看最后一个相交字节");
+    gpw_clear(lo, n);
+}
+
 // A real write-only window with untouched pages. The first marked GOB is
 // sufficient to keep the window armed, regardless of the rest of its size.
 static void pending_window_test(void) {
@@ -192,6 +218,7 @@ int main(void) {
         }
         clear_test(b);
         check_bounds(b, M);
+        pending_range_test(b, M);
         pending_window_test();
         printf("%s t_nvn_gpw_untouched: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);
         return failures != 0;

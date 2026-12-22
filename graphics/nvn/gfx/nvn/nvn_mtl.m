@@ -7062,11 +7062,14 @@ static void gpw_remark(uint64_t lo, uint64_t n) {   // [lo, lo + n) 刚落进一
         unsigned i = (unsigned)(g & 511); if (b->bits[i >> 6] >> (i & 63) & 1) b->h[i] = gob_hash_w(&w, g, ge); }
     pthread_mutex_unlock(&g_gpw_mu);
 }
-static int gpw_stale_x(const uint8_t *mem, uint64_t size, uint64_t **runs, uint64_t *bytes, int land) {
-    uint64_t a = (uint64_t)(uintptr_t)mem, e = a + size, *r = NULL; int n = 0, cap = 0; *runs = NULL; *bytes = 0;
-    if (!atomic_load_explicit(&g_gpw_nblk, memory_order_relaxed)) return 0;
+// 保护窗口只问还有没有陈旧内容（first 非空），核实一块就够了。查过但内容已变的块照常销账，
+// 没找到仍须查完整段。实际回写仍枚举全部区间、核对写戳（land），不使用 first。
+static int gpw_stale_x(const uint8_t *mem, uint64_t size, uint64_t **runs, uint64_t *bytes, int land, uintptr_t *first) {
+    uint64_t a = (uintptr_t)mem, e = a + size, *r = NULL; int n = 0, cap = 0;
+    if (!first) { *runs = NULL; *bytes = 0; }
+    if (!size || e < a || !atomic_load_explicit(&g_gpw_nblk, memory_order_relaxed)) return 0;
     pthread_mutex_lock(&g_gpw_mu); gob_win w = gob_win_new(); gpw_wc c = {1, 0, 0};
-    for (uint64_t g = a >> 9, ge = (e + 511) >> 9; g < ge;) {
+    for (uint64_t g = a >> 9, ge = ((e - 1) >> 9) + 1; g < ge;) {
         uint64_t k = g >> 9, stop = MIN(ge, (k + 1) << 9);
         gpw_blk *b = nvn_hm_get(&g_gpw, &k);
         if (!b) { g = stop; continue; }
@@ -7076,10 +7079,17 @@ static int gpw_stale_x(const uint8_t *mem, uint64_t size, uint64_t **runs, uint6
             uint64_t mask = 1ull << (i & 63);
             if (!(b->bits[i >> 6] & mask)) continue;
             if (land && gpw_cpu_wrote(&c, b, i, g)) continue;   // 仍陈旧（Metal 贴图里的是 GPU 内容），但这段游戏已写过：不落
-            if (gob_hash_w(&w, g, ge) != b->h[i]) {
+            // 只问有无时，首个候选先按一块查询页状态。块已变才按原窗口批量查后续页。
+            if (gob_hash_w(&w, g, first && !removed ? g + 1 : ge) != b->h[i]) {
                 b->bits[i >> 6] &= ~mask;
                 removed++;
                 continue;
+            }
+            if (first) {
+                *first = MAX(g << 9, a);
+                gpw_removed(k, b, removed);
+                pthread_mutex_unlock(&g_gpw_mu);
+                return 1;
             }
             uint64_t lo = MAX(g << 9, a) - a, hi = MIN((g + 1) << 9, e) - a;
             if (n && r[2 * n - 1] == lo) r[2 * n - 1] = hi;
@@ -7088,10 +7098,16 @@ static int gpw_stale_x(const uint8_t *mem, uint64_t size, uint64_t **runs, uint6
         }
         gpw_removed(k, b, removed);
     }
-    pthread_mutex_unlock(&g_gpw_mu); *runs = r; return n;
+    pthread_mutex_unlock(&g_gpw_mu);
+    if (!first) *runs = r;
+    return n;
 }
-static int gpw_stale(const uint8_t *mem, uint64_t size, uint64_t **runs, uint64_t *bytes) { return gpw_stale_x(mem, size, runs, bytes, 0); }
-static int gpw_stale_land(const uint8_t *mem, uint64_t size, uint64_t **runs, uint64_t *bytes) { return gpw_stale_x(mem, size, runs, bytes, 1); }
+static int gpw_stale(const uint8_t *mem, uint64_t size, uint64_t **runs, uint64_t *bytes) { return gpw_stale_x(mem, size, runs, bytes, 0, NULL); }
+static int gpw_stale_land(const uint8_t *mem, uint64_t size, uint64_t **runs, uint64_t *bytes) { return gpw_stale_x(mem, size, runs, bytes, 1, NULL); }
+static int gpw_any_stale(const uint8_t *mem, uint64_t size) {
+    uintptr_t first;
+    return gpw_stale_x(mem, size, NULL, NULL, 0, &first);
+}
 // A texture's content is in the guest's bit order (what its packed-format swizzle is for, nvn_fmt_to_mtl): built on the pool buffer (tex_linear), packaged (NvPkg), or holding only
 //   what was taken from its storage — no GPU write on record over its bytes (the write ledger, gpw_stale). Anything the GPU wrote into it is in Metal's order
 static int tex_guest_order(const tex_t *t, id<MTLTexture> base) {
@@ -7739,9 +7755,11 @@ static void lazy_tick(void) {   // 每帧一次：被放开（宿主写、权限
     for (uint32_t i = 0; ; i++) { lazy_win w; pthread_mutex_lock(&g_lzw_mu); if (i >= g_lzw_n) { pthread_mutex_unlock(&g_lzw_mu); break; }
         w = g_lzw[i]; int gone = !nvn_dirty_lw_armed(w.id); if (gone) { g_lzw[i] = g_lzw[--g_lzw_n]; i--; } pthread_mutex_unlock(&g_lzw_mu);
         if (!gone && w.wo && !w.served && w.pool->mem) {   // 写陷阱：按轮主动落回已把内容落好（经别名写、陷阱留着），没有要等的了：摘掉，让出槽
-            uint64_t *r = NULL, b = 0; int ns = gpw_stale(w.pool->mem + w.lo, w.hi - w.lo, &r, &b); free(r); if (!ns) nvn_dirty_lw_release(w.id); continue; }
+            if (!gpw_any_stale(w.pool->mem + w.lo, w.hi - w.lo)) nvn_dirty_lw_release(w.id);
+            continue;
+        }
         if (!gone || w.served || !w.pool->mem) continue;
-        uint64_t *r = NULL, b = 0; int ns = gpw_stale(w.pool->mem + w.lo, w.hi - w.lo, &r, &b); free(r); if (!ns) continue;
+        if (!gpw_any_stale(w.pool->mem + w.lo, w.hi - w.lo)) continue;
         if (w.tries < 4 && lazy_try((uint64_t)(uintptr_t)w.pool, w.lo, w.hi, w.tries + 1, w.wo)) continue;
         if (w.wo) continue;   // 只拦写的挂不上：照旧按轮主动落（它本来就读过）
         uintptr_t ta, te; uint64_t tl = w.lo, th = w.hi; if (nvn_dirty_lw_touched(w.id, &ta, &te)) lazy_rel(w.pool, ta, te, &tl, &th);
@@ -7807,7 +7825,9 @@ static void gpu_land_eager(void) {
 #if __INCLUDE_LEVEL__ > 0
         if (g_eager_test_before_gpw) g_eager_test_before_gpw();   // 单测：inflight 已自增、读 storage 前并发 drop（修前读悬垂、修后屏障挡住）
 #endif
-        uint64_t *r = NULL, b = 0; int ns = gpw_stale(pmem + zs[i].off, TL.size, &r, &b); free(r); atomic_fetch_sub_explicit(&g_land_rd_inflight, 1, memory_order_acq_rel); if (!ns) continue;
+        int ns = gpw_any_stale(pmem + zs[i].off, TL.size);
+        atomic_fetch_sub_explicit(&g_land_rd_inflight, 1, memory_order_acq_rel);
+        if (!ns) continue;
         if (!lazy_try(zs[i].pool, (uint64_t)zs[i].off, (uint64_t)zs[i].off + TL.size, 0, 0)) {   // 盖不住：这张照旧主动落，本帧就落
             if (n == cap) { uint32_t nc = cap ? 2 * cap : 64; alias_key *q = realloc(ks, nc * sizeof *q); if (!q) break; ks = q; cap = nc; }
             ks[n++] = zs[i]; pthread_mutex_lock(&g_smu); nvn_hm_put(&g_lazy_rd, &zs[i], (void *)1); nvn_hm_put(&g_eager_at, &zs[i], (void *)(uintptr_t)(f + 1)); pthread_mutex_unlock(&g_smu); }
@@ -7818,7 +7838,9 @@ static void gpu_land_eager(void) {
         pool_t *p = (pool_t *)(uintptr_t)ws[i].pool; nvn_texlayout TL; nvn_tex_layout(&ws[i].d, &TL);
         if (!p || !TL.size || ws[i].off < 0) continue;
         pthread_mutex_lock(&g_smu); void *o = nvn_hm_get(&g_alias, &ws[i]); int ok = o && p->mem && (uint64_t)ws[i].off + TL.size <= p->size && !(p->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) && !nvn_sparse_pool(p); uint8_t *pmem = ok ? p->mem : NULL; if (ok) atomic_fetch_add_explicit(&g_land_rd_inflight, 1, memory_order_acq_rel); else if (!o) atomic_fetch_add_explicit(&g_eager_skip_wn, 1, memory_order_relaxed); pthread_mutex_unlock(&g_smu); if (!ok) continue;   // 同 zn：池解引用在 g_smu 内、别名仍登记时做；inflight 在同一临界区自增，屏障保护随后 gpw_stale 的 storage 读；o 为空=池已 drop 诊断计数
-        uint64_t *r = NULL, b = 0; int ns = gpw_stale(pmem + ws[i].off, TL.size, &r, &b); free(r); atomic_fetch_sub_explicit(&g_land_rd_inflight, 1, memory_order_acq_rel); if (!ns) continue;
+        int ns = gpw_any_stale(pmem + ws[i].off, TL.size);
+        atomic_fetch_sub_explicit(&g_land_rd_inflight, 1, memory_order_acq_rel);
+        if (!ns) continue;
         if (lazy_try(ws[i].pool, (uint64_t)ws[i].off, (uint64_t)ws[i].off + TL.size, 0, 1)) { g_wo_n++; live++; } else g_wo_fail++;
     }
     free(ws); free(zs); lt += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - lt0; if (lazy) { g_lzt_ns += lt; g_lzt_max = MAX(g_lzt_max, lt); g_lzt_n++; }
