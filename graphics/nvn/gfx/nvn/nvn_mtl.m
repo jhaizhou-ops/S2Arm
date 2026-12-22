@@ -5657,8 +5657,10 @@ static void up_blit_add(id<MTLBuffer> src, size_t off, size_t row, size_t image,
 //   hash and the final XOR fold keeps that visible; two changed words cancel only if every chain they land in cancels — a same-chain pair at 2^-64 as
 //   the old chain, a cross-chain pair needs both (2^-128). The tail below 4 words runs on one chain (a change there moves that chain, the others stay).
 //   Values are only compared within a run (marked vs re-read), never persisted — the seeds are free to differ
-static uint64_t span_hash(const uint8_t *m, size_t n) {
+static inline __attribute__((always_inline)) uint64_t span_hash_core(const uint8_t *m, size_t n) {
     uint64_t a = 0x9e3779b97f4a7c15ull ^ n, b = 0xbf58476d1ce4e5b9ull ^ n, c = 0x94d049bb133111ebull ^ n, d = 0x2545f4914f6cdd1dull ^ n, w; size_t i = 0;
+    // 按 4 组交错展开，保持原有逐字运算。给固定长度 GOB 单独生成一次循环，通用入口仍接收任意长度。
+#pragma clang loop unroll_count(4)
     for (; i + 32 <= n; i += 32) {
         memcpy(&w, m + i, 8); a = (a ^ w) * 0xff51afd7ed558ccdull; a ^= a >> 32;
         memcpy(&w, m + i + 8, 8); b = (b ^ w) * 0x2545f4914f6cdd1dull; b ^= b >> 32;
@@ -5669,6 +5671,8 @@ static uint64_t span_hash(const uint8_t *m, size_t n) {
     for (; i < n; i++) a = (a ^ m[i]) * 0x100000001b3ull;
     return a ^ b ^ c ^ d;
 }
+static uint64_t span_hash(const uint8_t *m, size_t n) { return span_hash_core(m, n); }
+static uint64_t gob_bytes_hash(const uint8_t *h) { return span_hash_core(h, 512); }
 // Guest storage bytes as the host can read them (P1-160): a texture's storage address is the guest's (pool->mem + off), and in a far-alias pool (runtime/src/far.c) that address is
 //   unmapped — reading it directly faults once per load into the far-fault emulation, or stops the game where an access cannot be emulated. Read the shadow instead (s2a_far_g2h, the
 //   one address map). Valid for a span inside one host page (a GOB, a page_span piece): the shadow's 2 MiB blocks are page-aligned. Outside the far region the guest address is the host's
@@ -6642,7 +6646,7 @@ static inline int gob_zero_page(gob_win *w, const uint8_t *h, uint64_t g, uint64
 static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_hash(g)；ge：调用方这一趟走到哪个 GOB 为止（决定往前查多少页）
     const uint8_t *h = gob_host((const uint8_t *)(uintptr_t)(g << 9));
     if (gob_zero_page(w, h, g, ge)) { g_gob_untouched++; return gob_zero_hash(); }
-    return span_hash(h, 512);
+    return gob_bytes_hash(h);
 }
 static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u = the texture's storage base: [lo, hi) are offsets from it
     uint64_t base = (uint64_t)(uintptr_t)u, u0 = g_gob_untouched, st = 0; gob_win w = gob_win_new();
@@ -6668,7 +6672,7 @@ static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u 
                 g_gob_untouched += count;
                 for (unsigned j = 0; j < count; j++) b->h[i + j] = z;
             } else {
-                for (unsigned j = 0; j < count; j++) b->h[i + j] = span_hash(h + j * 512, 512);
+                for (unsigned j = 0; j < count; j++) b->h[i + j] = gob_bytes_hash(h + j * 512);
             }
             for (unsigned j = 0; j < count; j++) b->st[i + j] = st;
             g += count;

@@ -107,6 +107,18 @@ static void check_bounds(uint8_t *p, size_t size) {
     gpw_clear((uintptr_t)p, size);
 }
 
+// 固定 512 字节路径与通用路径的结果须逐个偏移一致，包括仅最后一字节非零的情况。
+static void check_gob_hash(void) {
+    uint8_t data[512] = {0};
+    unsigned diff = gob_bytes_hash(data) != gob_zero_hash();
+    for (size_t i = 0; i < sizeof data; i++) {
+        data[i] = 0x81;
+        diff += gob_bytes_hash(data) != span_hash(data, sizeof data);
+        data[i] = 0;
+    }
+    CHECK(!diff, "全零和 512 种单字节变化，固定长度与通用路径差异 %u", diff);
+}
+
 // 交错的 18 页有内容、19 页从未写过。两端各只取部分页，按相交范围逐块手算期望。
 static void mixed_pages(uint8_t *p, size_t pg) {
     const size_t len = 37 * pg, first = pg - 9, end = len - 513;
@@ -308,6 +320,7 @@ int main(void) {
         pending_notify_test();
         pending_range_test(b, M);
         pending_window_test();
+        check_gob_hash();
         mixed_pages(a + (8u << 20), pg);
         pending_page_test(pg);
         printf("%s t_nvn_gpw_untouched: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);
