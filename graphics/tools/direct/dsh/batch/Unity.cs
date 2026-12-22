@@ -119,6 +119,7 @@ static class Unity
     // ================= dmsh_ushare.share =================
     static readonly Regex SigA = PyRe(@"^((?:\[\[[^\]]*\]\]\s*)*)fragment main0_out main0\((.*)\)\n\{\n", RegexOptions.Multiline);
     static readonly Regex SigU = PyRe(@"^((?:\[\[[^\]]*\]\]\s*)*)fragment main0_out_u main0_u\((.*)\)\n\{\n", RegexOptions.Multiline);
+    static readonly Regex SigL = PyRe(@"^((?:\[\[[^\]]*\]\]\s*)*)fragment main0_out main0_late\((.*)\)\n\{\n", RegexOptions.Multiline);   // DshCompiler.EarlyHint
     static readonly Regex RetU = PyRe(@"return (main0_out_u\{[^;]*\});");
     static readonly Regex G = PyRe(@"\bs2a_g(\d+)\b");
     static readonly Regex Braces = PyRe(@"//[^\n]*|/\*.*?\*/|""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|[{}]", RegexOptions.Singleline);
@@ -180,11 +181,12 @@ static class Unity
     public static string Share(string msl, out bool shared)
     {
         shared = false;
-        var a0 = FindEntry(msl, SigA); var u0 = FindEntry(msl, SigU);
+        var a0 = FindEntry(msl, SigA); var u0 = FindEntry(msl, SigU); bool late = false;
+        if (u0 is null) { u0 = FindEntry(msl, SigL); late = u0 is not null; }   // main0_late：返回值与 main0 相同，只有入口属性不同
         if (a0 is not Entry a || u0 is not Entry u || u.Start < a.Close) return msl;
         string body = msl.Substring(a.BodyStart, a.Close - a.BodyStart), ubody = msl.Substring(u.BodyStart, u.Close - u.BodyStart);
         var rets = new HashSet<string>(StringComparer.Ordinal);
-        foreach (Match m in RetU.Matches(ubody)) rets.Add(m.Groups[1].Value);
+        if (late) rets.Add("out"); else foreach (Match m in RetU.Matches(ubody)) rets.Add(m.Groups[1].Value);
         if (rets.Count != 1 || a.Params != u.Params) return msl;
         string ret = rets.First();
         if (Renum(ubody) != Renum(body.Replace("return out;", "return " + ret + ";", StringComparison.Ordinal))) return msl;
@@ -197,7 +199,8 @@ static class Unity
         string impl = keep + "static main0_out main0_impl(" + string.Join(", ", plain) + ")\n{\n" + body + "}\n\n";
         string thin = entryAttr + "fragment main0_out main0(" + a.Params + ")\n{\n    return " + call + ";\n}\n";
         string uAttr = Attrs(u.Attrs, false);
-        string thinU = uAttr + "fragment main0_out_u main0_u(" + u.Params + ")\n{\n    main0_out out = " + call + ";\n    return " + ret + ";\n}\n";
+        string thinU = late ? uAttr + "fragment main0_out main0_late(" + u.Params + ")\n{\n    return " + call + ";\n}\n" :
+            uAttr + "fragment main0_out_u main0_u(" + u.Params + ")\n{\n    main0_out out = " + call + ";\n    return " + ret + ";\n}\n";
         shared = true;
         return string.Concat(msl.Substring(0, a.Start), impl, thin, msl.Substring(a.Close + 2, u.Start - (a.Close + 2))) + thinU + msl.Substring(u.Close + 2);
     }

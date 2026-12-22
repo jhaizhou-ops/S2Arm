@@ -511,6 +511,8 @@ namespace S2A.Dsh
                 full = DshFlat.GiantFix(full).Item1;   // 巨型着色器的尾部阶梯压平（同 dmsh_build.py giant_fix）
                 if (stage == "ps" || stage == "cs") full = NativeLod(FsSe(full));   // 采样模拟由常量开关并进主入口（FsSe）：出包不再另编 _se 变体库，宿主特化 main0 即得
                 ap = AllocProbe.Add("收尾·res 读 + GiantFix", ap);
+                List<object> binds = null; bool late = false;
+                if (stage == "ps" && fout) { binds = Reflect(stage, src, res); (full, late) = EarlyHint(full, binds); }
                 Save(Key + "_b.metal", full);
                 if (PackOut && (lay != null || fu != null)) Save(Key + "_b.plain.metal", stage == "ps" || stage == "cs" ? NativeLod(FsSe(DshFlat.GiantFix(plain).Item1)) : DshFlat.GiantFix(plain).Item1);   // 出包（dsh_batch）才写
                 ap = AllocProbe.Add("收尾·Save _b / plain", ap);
@@ -526,11 +528,12 @@ namespace S2A.Dsh
                 if (j["tf"] is JsonArray tf2) { refl["entry_tf"] = "main0_tf"; refl["tf_strides"] = tf2.Select(e => (object)(e is JsonArray ea && ea.Count > 0 ? (long)ea[0] : 0L)).ToList(); }
                 if (lay != null) { refl["entry_layer"] = "main0_l"; refl["entry_layer_z"] = "main0_lz"; refl["layer_from"] = lay; }
                 if (fu != null) { refl["entry_u"] = "main0_u"; refl["u_mask"] = (long)uMask; }
+                if (late) refl["entry_late"] = LATE;
                 refl["threadgroup_size"] = j["local"]?.DeepClone();
                 if (stage == "cs") { refl["tensor_mma_abi"] = tensorMma >= 0 ? 1L : 0L; refl["tensor_mma_count"] = (long)tensorMma; }
                 if (spill != 0) { refl["spill"] = (long)spill; refl["spill_slot"] = (long)SPILL_SLOT; }
                 refl["c1"] = Convert.ToHexStringLower(c1); refl["notes"] = notes; refl["drv_reads"] = dr; refl["drv_unfillable"] = Unfillable(dr);
-                var binds = Reflect(stage, src, res);
+                binds ??= Reflect(stage, src, res);
                 refl["bindings"] = binds;
                 if (full.Contains(LBN_MARK, StringComparison.Ordinal) && !src.Contains(".sample_compare(", StringComparison.Ordinal))
                     refl["lb_bias_only"] = true;   // FsLb 只给 sample_compare 生成表后半段的读取；原生偏置时整张表都可用零
@@ -1597,6 +1600,34 @@ namespace S2A.Dsh
         internal const string FC_DECL = "constant int S2A_AT [[function_constant(100)]]; constant bool S2A_AT_ON = is_function_constant_defined(S2A_AT); "
             + "constant bool S2A_MSOFF [[function_constant(101)]]; constant bool S2A_MSOFF_ON = is_function_constant_defined(S2A_MSOFF) ? S2A_MSOFF : false; "
             + "static inline bool s2a_alpha_pass(int f, float a, float r) { return f == 8 || (f == 2 && a < r) || (f == 3 && a == r) || (f == 4 && a <= r) || (f == 5 && a > r) || (f == 6 && a != r) || (f == 7 && a >= r); }";
+        // ---- 池表提示位不改变片元测试的时机 ----
+        //   经原始内存池表读内存的片元，查表时给宿主记一个「这一项用到了」的位（GlobalToStorage Note 的 AtomicOr，常驻判断靠它）。片元有了写，GPU 就不能在着色前
+        //   剔掉被深度挡住的像素，每一层都跑完整个着色器。游戏自己什么都不写、不丢弃、不写深度 / 模板 / 采样掩码的，main0 声明早测，与没有提示位时硬件的时机一样
+        //   （同 PoolArrays 的整池已读标记、翻译器 S2ANotePoolMarkEarlyTests）。深度在着色前写，着色后才定覆盖的状态（alpha 测试、写满采样掩码、alpha 定覆盖）不能用它：
+        //   另留一个不带早测的入口 main0_late（函数体同 main0，编译时由 Unity.Share 共用），宿主按管线状态选（nvn_mtl.m fs_late）
+        internal const string LATE = "main0_late";
+        static readonly Regex s_hintOr = new(@"\batomic_fetch_or_explicit\(\(device atomic_uint\*\)\(reinterpret_cast<device uint\*>\(as_type<ulong>\(", RegexOptions.CultureInvariant);
+        static readonly Regex s_fsSide = new(@"\batomic_\w+_explicit\b|\[\[\s*(?:depth\(|stencil\b)|access::(?:write|read_write)\b|\braster_order_group\b", RegexOptions.CultureInvariant);
+        static readonly Regex s_fsMain = new(@"^((?:\[\[[^\]]*\]\]\s*)*)fragment main0_out main0\((.*)\)\n\{\n", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        /// <summary>→ (源码, 是否改了)。改了的：main0 带 early_fragment_tests，后面接一份不带的 main0_late</summary>
+        internal static (string, bool) EarlyHint(string src, List<object> binds)
+        {
+            var bs = binds.OfType<PyDict>().ToList();
+            if (!bs.Any(b => (string)b.GetValueOrDefault("kind") == "gmem_map") || bs.Any(b => b.GetValueOrDefault("rw") is true)) return (src, false);
+            // 剩下的原子只能是提示位；FsAlphaMs 加的那一处丢弃由函数常量开（宿主那时用 main0_late），别的丢弃是着色器自己的
+            if (!s_hintOr.IsMatch(src) || s_fsSide.IsMatch(s_hintOr.Replace(src, "")) || Regex.Matches(src, @"\bdiscard_fragment\b", RegexOptions.CultureInvariant).Count
+                != Regex.Matches(src, @"if \(S2A_AT_ON && [^\n]*\) discard_fragment\(\);", RegexOptions.CultureInvariant).Count) return (src, false);
+            if (Regex.IsMatch(src, @"\[\[\s*sample_mask\s*\]\]", RegexOptions.CultureInvariant)) return (src, false);
+            var m = s_fsMain.Match(src);
+            if (!m.Success || m.Groups[1].Value.Contains("early_fragment_tests", StringComparison.Ordinal)) return (src, false);
+            int close = -1, depth = 1;
+            for (int i = m.Index + m.Length; i < src.Length; i++) { if (src[i] == '{') depth++; else if (src[i] == '}' && --depth == 0) { close = i; break; } }
+            if (close < 0) return (src, false);
+            string entry = src[m.Index..(close + 1)];
+            string copy = string.Concat(entry.AsSpan(0, m.Groups[1].Length), "fragment main0_out " + LATE + "(", entry.AsSpan(m.Groups[2].Index - m.Index));
+            return (string.Concat(src.AsSpan(0, m.Index), "[[early_fragment_tests]] ", entry, "\n\n") + copy + src[(close + 1)..], true);
+        }
+
         internal const int AREF_SLOT = 30;   // 片元缓冲槽：0 参数块、26 采样模拟表（RED_SLOT）、27 半精度颜色（NVN_HALF_SLOT / GAL_COLOR_ROUND_SLOT）；通用模式片元 28 边框色、29 线宽 / 逻辑运算（gal_internal.h），30 全仓没人用（t_alpha_ms ④ 枚举核）
         internal static string FsAlphaMs(string src)
         {

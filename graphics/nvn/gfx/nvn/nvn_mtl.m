@@ -10462,7 +10462,7 @@ static void shmap_load_once(void) {
     uint8_t tensor, tensor_log;   // HMMA: 1 = spatial stand-in, 2 = none, 3 = native SIMD-group matrix ABI 1; 0 = not checked
     uint16_t tensor_sq;   // S2Arm 11-05: such a shader's HMUL2 Rd, Ra, |Ra| (nvn2_hsq_count): its output is the signed square of what it reads plus the network's residual, the stand-in squares its input (nvn_tensor.inc)
     uint16_t tensor_srgb;   // HSETP2 Rd, Ra, 0.04045 (nvn2_srgb_count): its output is the sRGB decode (to linear) of what it reads plus the network's residual, the stand-in decodes its input (nvn_tensor.inc)
-    id<MTLLibrary> at_lib; NSString *at_main, *at_u; NSMutableDictionary<NSNumber *, id<MTLFunction>> *at_fns; NSMutableArray *pb_specs; uint8_t has_atms, fout_fc, nd_fc; uint8_t pb_av, pb_av_done, pb_bad, pb_stav;   // gap families 34 / 37: a fragment main0 declaring S2A_AT / S2A_MSOFF (Dsh.cs FsAlphaMs): its library and entry names, specialized per (u, at, msoff, output types) on demand (fs_atms_fn); fout_fc: main0 also declares S2A_FU / S2A_FS (Dsh.cs FsFout), its output types are constants too
+    id<MTLLibrary> at_lib; NSString *at_main, *at_u, *at_late; NSMutableDictionary<NSNumber *, id<MTLFunction>> *at_fns; NSMutableArray *pb_specs; uint8_t has_atms, fout_fc, nd_fc; uint8_t pb_av, pb_av_done, pb_bad, pb_stav;   // gap families 34 / 37: a fragment main0 declaring S2A_AT / S2A_MSOFF (Dsh.cs FsAlphaMs): its library and entry names, specialized per (u, at, msoff, output types) on demand (fs_atms_fn); fout_fc: main0 also declares S2A_FU / S2A_FS (Dsh.cs FsFout), its output types are constants too
     NSMutableDictionary<NSNumber *, id> *advb;   // NVN advanced-blend variants (nvn_advblend.inc) by mode: @[library, its main0's constants] ready / @0 being made / NSNull failed (g_atfn_lock)
     int load_depth_zero;   // captured with the identity, also used by its layer variant
     uint8_t lay_ent;   // 12-10：按图层入口载的那一版（shader_get_layer / 预热按种子键 PSO_SKEY_LAYER）：种子键带这一位、补回照它重载
@@ -11197,7 +11197,7 @@ static int sh_fn_constants(NvShader *o, id<MTLLibrary> lib, NSString *main, NSSt
     uint8_t av = 0, st = pb_st_avail(fc); for (int i = 0; i < 8; i++) if (fc[[NSString stringWithFormat:@"s2a_pb%d_c", i]]) av |= (uint8_t)(1u << i);
     o->pb_av = av; o->pb_stav = st; o->pb_av_done = 1;   // fs_pb_avail reads these (the shader is not shared yet); pb_stav: outputs whose blend state is a function constant too (#1369)
     if (!fc.count) return 1;
-    if (fc_has_index(fc, SE_FC)) { o->se_fc = 1; o->se_lib = lib; o->se_name = main; }   // 片元 / 计算：采样模拟在 main0 里由常量开关（se_packed）
+    if (fc_has_index(fc, SE_FC)) { o->se_fc = 1; o->se_lib = lib; o->se_name = o->at_late ?: main; }   // 片元 / 计算：采样模拟在 main0 里由常量开关（se_packed）
     if (stage == 1 && fc[@"S2A_AT"]) { o->has_atms = 1; o->at_lib = lib; o->at_main = main; o->at_u = o->fn_u ? main_u : nil; o->fout_fc = fc[@"S2A_FU"] != nil; o->nd_fc = fc_has_index(fc, 104); }   // gap families 34 / 37 (fs_atms_fn)
     o->native_lb = !g_lb_emu && fc_has_index(fc, LBN_FC);
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; set_native_lod(o, cv);
@@ -11519,6 +11519,7 @@ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero
                 if ([v isKindOfClass:[NSDictionary class]] && v[@"output_control_points"]) { o->tess_ocp = [v[@"output_control_points"] unsignedIntValue]; break; } } }
         else o->tess_ocp = 0;   // domain: ocp无意义
     }
+    if (stage == 1 && [j[@"entry_late"] isKindOfClass:[NSString class]]) o->at_late = fnn(o, j[@"entry_late"]);   // before sh_fn_constants: the sampler-emulation variants take it
     if (!sh_fn_constants(o, lib, fnn(o, entry), o->fn_u ? fnn(o, j[@"entry_u"]) : nil, stage, pc)) return nil;
     if (!shader_args_init(o)) return nil;
     if (o->rf.has_c1 && !t_hydrate) c1_store(o);
@@ -14265,8 +14266,11 @@ typedef struct { uint32_t pb, need, mode; int32_t at, msoff; uint32_t st[8][2]; 
 @implementation NvPbSpec @end
 // 片元写深度 / 模板、这一遍没有那种附件（12-05，Dsh.cs ND_DECL）：S2A_ND 位 0 = 没有深度附件、位 1 = 没有模板附件；不写的着色器（nd_fc = 0）恒 0，不多出特化
 static uint32_t pso_nd_bits(const NvShader *fs, const pso_key *k) { return fs && fs->nd_fc ? (k->dfmt ? 0u : 1u) | (k->sfmt ? 0u : 2u) : 0u; }
+// main0 of a fragment shader whose only writes are the host's pool-table hints runs its depth test early (Dsh.cs EarlyHint), so the hidden-surface removal those writes would turn off
+//   stays. Depth is then written before the shader decides coverage: a pipeline whose coverage it decides (alpha test, full sample mask, alpha to coverage) takes the entry without it
+static int fs_late(const NvShader *fs, const pso_key *k) { return fs && fs->at_late && (k->at || k->msoff || k->a2c); }
 static void fs_pb_key(pb_spec_key *o, const pso_key *k, uint32_t pb, uint32_t need, uint32_t mode, int at, int msoff, uint32_t nd) {
-    memset(o, 0, sizeof *o); o->pb = pb; o->need = need & 0xffffffu; o->mode = mode; o->at = at; o->msoff = msoff != 0; o->nd = nd;
+    memset(o, 0, sizeof *o); o->pb = pb; o->need = need & 0xffffffu; o->mode = mode; o->at = at; o->msoff = (msoff != 0) | (k->a2c != 0) << 1; o->nd = nd;
     for (int i = 0; i < 8; i++) if (pb >> i & 1) { o->st[i][0] = pb_st_rgb(&k->blend[i]); o->st[i][1] = pb_st_a(&k->blend[i]); }
 }
 static NvPbSpec *fs_pb_find(NvShader *fs, const pb_spec_key *key) {   // 调用方持 g_atfn_lock
@@ -14275,9 +14279,10 @@ static NvPbSpec *fs_pb_find(NvShader *fs, const pb_spec_key *key) {   // 调用�
 }
 static id<MTLFunction> fs_pb_fn(NvShader *fs, const pso_key *k, int at, int msoff, uint32_t need, uint32_t pb, uint32_t mode) {
     id<MTLLibrary> lib = fs->has_atms ? fs->at_lib : fs->plib;
-    NSString *name = fs->has_atms ? fs->at_main : fs->fn.name;
+    int late = fs_late(fs, k);
+    NSString *name = fs->has_atms ? (late ? fs->at_late : fs->at_main) : fs->fn.name;
     NSDictionary *afc = nil;
-    if (mode && advb_state(fs, mode, &lib, &afc) == ADVB_READY) name = @"main0"; else mode = 0;
+    if (mode && advb_state(fs, mode, &lib, &afc) == ADVB_READY) name = late && [lib.functionNames containsObject:@"main0_late"] ? @"main0_late" : @"main0"; else mode = 0;
     if (!lib || !name) return nil;
     uint32_t nd = pso_nd_bits(fs, k);
     pb_spec_key key; fs_pb_key(&key, k, pb, need, mode, at, msoff, nd);
@@ -14345,10 +14350,10 @@ static uint16_t pso_color_round_mask(const pso_key *k, NvShader *fs, int merged)
 // S2Arm: the fragment shader's typed-output entry point for this need mask: cached, else loaded from the fallback directory's <key>_t<u>_<s>.metal that an earlier pso_fout_variant wrote (this run or
 // an earlier one: the background prewarm of a recorded pipeline has no guest program to translate from, but the variant is on disk). nil when there is none. Pipelines are built on several threads
 static pthread_mutex_t g_fnt_mu = PTHREAD_MUTEX_INITIALIZER;
-static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, uint32_t need, uint32_t nd);
+static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, int late, uint32_t need, uint32_t nd);
 static id<MTLFunction> fs_typed_fn(NvShader *fs, uint32_t need) {
     // #427: a library whose main0 takes its output types as function constants (Dsh.cs FsFout) is only specialized: no entry from the package's _ft, no source compile on the device
-    if (fs->fout_fc) return fs_atms_fn(fs, 0, 0, 0, need, 0);
+    if (fs->fout_fc) return fs_atms_fn(fs, 0, 0, 0, 0, need, 0);
     pthread_mutex_lock(&g_fnt_mu);
     id f = fs->fn_t[@(need)];
     if (!f) {   // the library first: the package compiles the variants its pipeline seeds need into <key>_ft (dmsh_build.py ft_finish), so a new chain does not turn them into first-use builds
@@ -14643,10 +14648,10 @@ static int vp_ask(const prog_t *p, NvShader *vs, uint32_t miss) {
 //   (1 NEVER … 7 GEQUAL; not given when 0, the test compiled out) and S2A_MSOFF = sample mask written full. Built once per (u, at, msoff, need) and kept; nil when the shader declares none.
 //   need (#427, pso_fout_need): the output types, given as S2A_FU = bits 0–7 (unsigned integer targets) and S2A_FS = bits 8–16 (signed, bit 8 there = dual-source blending) when main0
 //   declares them (fout_fc, Dsh.cs FsFout); nil for a need on a shader without them (the caller goes the old way: main0_u / _ft / a variant compiled on the device)
-static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, uint32_t need, uint32_t nd) {
+static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, int late, uint32_t need, uint32_t nd) {
     if (!fs || !fs->has_atms || (u && !fs->at_u) || (need && !fs->fout_fc)) return nil;
     if (!fs->nd_fc) nd = 0;
-    NSNumber *key = @((uint64_t)need << 16 | (uint64_t)(nd << 10 | u << 9 | at << 1 | (msoff != 0)));
+    NSNumber *key = @((uint64_t)need << 16 | (uint64_t)(nd << 10 | u << 9 | (late != 0) << 8 | at << 1 | (msoff != 0)));
     os_unfair_lock_lock(&g_atfn_lock); id<MTLFunction> f = fs->at_fns[key]; os_unfair_lock_unlock(&g_atfn_lock);
     if (f) return f;
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
@@ -14655,7 +14660,7 @@ static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, uint32
     if (need) { uint32_t fu = need & 0xff, fsg = need >> 8; [cv setConstantValue:&fu type:MTLDataTypeUInt withName:@"S2A_FU"]; [cv setConstantValue:&fsg type:MTLDataTypeUInt withName:@"S2A_FS"]; }
     if (nd) [cv setConstantValue:&nd type:MTLDataTypeUInt atIndex:104];   // S2A_ND（Dsh.cs ND_DECL）：没有深度 / 模板附件，不写深度 / 模板（pso_nd_bits）；按编号设
     if (!u) set_native_lod(fs, cv);
-    NSError *e = nil; f = [fs->at_lib newFunctionWithName:u ? fs->at_u : fs->at_main constantValues:cv error:&e];
+    NSError *e = nil; f = [fs->at_lib newFunctionWithName:u ? fs->at_u : late ? fs->at_late : fs->at_main constantValues:cv error:&e];
     if (!f) { MLOG("【红】 fragment shader %s: specializing alpha test %d / multisampling off %d / output types %#x failed: %s", fs->key, at, msoff, need, e.localizedDescription.UTF8String); return nil; }
     os_unfair_lock_lock(&g_atfn_lock); if (!fs->at_fns) fs->at_fns = [NSMutableDictionary dictionary]; fs->at_fns[key] = f; os_unfair_lock_unlock(&g_atfn_lock);
     return f;
@@ -14685,16 +14690,17 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
     uint32_t pb = fs && !fsfn && d.fragmentFunction == fs->fn ? pso_pb_eff(k, fs, merged, 1) : 0;   // one count per pipeline built (prewarm or first use) that wanted the switch and has none
     id<MTLFunction> pbf = pb ? fs_pb_fn(fs, k, k->at, k->msoff, need, pb, advb_mode(k, pb)) : nil;
     if (!pbf) pb = 0;
+    int late = fs_late(fs, k);
     uint32_t nd = pso_nd_bits(fs, k);   // 片元写深度 / 模板、这一遍没有那种附件：特化掉（否则 Mac 建不出、iPhone 归档拒收）
-    id<MTLFunction> fcf = !pb && need && fs->fout_fc ? fs_atms_fn(fs, 0, k->at, k->msoff, need, nd) : nil;   // #427: output types, alpha test and sample mask in one specialization of main0
+    id<MTLFunction> fcf = !pb && need && fs->fout_fc ? fs_atms_fn(fs, 0, k->at, k->msoff, late, need, nd) : nil;   // #427: output types, alpha test and sample mask in one specialization of main0
     if (pbf) d.fragmentFunction = pbf;
     else if (fcf) d.fragmentFunction = fcf;
     else if (need && fs->fn_u && need == fs->u_mask) d.fragmentFunction = fs->fn_u;   // the integer attachments are exactly the outputs main0_u turns (dmsh_build.py fs_uint u_mask)
     else if (need) { id<MTLFunction> t = fs_typed_fn(fs, need); if (t) d.fragmentFunction = t; }   // S2Arm: mixed float / integer targets, dual-source blending (pso_fout_variant)
     else if (k->fc && fs && d.fragmentFunction == fs->fn) {   // S2Arm #800: the sampler-emulation variant (se_want: never with integer outputs)
         id<MTLFunction> f = se_fn(fs, k->fc); if (f) d.fragmentFunction = f; else MLOG("【红】 fragment shader %s: pipeline keyed for its sampler-emulation variant (bits %d), which is not there: main0", fs->key, k->fc); }
-    if (fs && (k->at || k->msoff || nd) && (d.fragmentFunction == fs->fn || (fs->fn_u && d.fragmentFunction == fs->fn_u))) {   // gap families 34 / 37: main0 / main0_u with the alpha test / full sample mask (and no depth / stencil output without the attachment)
-        id<MTLFunction> f = fs_atms_fn(fs, d.fragmentFunction == fs->fn_u, k->at, k->msoff, 0, nd); if (f) d.fragmentFunction = f; }
+    if (fs && (k->at || k->msoff || late || nd) && (d.fragmentFunction == fs->fn || (fs->fn_u && d.fragmentFunction == fs->fn_u))) {   // gap families 34 / 37: main0 / main0_u with the alpha test / full sample mask (and no depth / stencil output without the attachment)
+        id<MTLFunction> f = fs_atms_fn(fs, d.fragmentFunction == fs->fn_u, k->at, k->msoff, late, 0, nd); if (f) d.fragmentFunction = f; }
     else if (fs && (k->at || k->msoff) && !fcf && !pbf) RED_ONCE(135, "fragment shader %s: alpha test %d / multisampling off %d on a variant entry point without the constants (typed / sampler-emulation / merged): drawn without them", fs->key, k->at, k->msoff);
     if (vs && vs->layer_out && k->fsfn != GEO_MARK) d.inputPrimitiveTopology = vs->geo_output == 1 ? MTLPrimitiveTopologyClassPoint : vs->geo_output == 6 ? MTLPrimitiveTopologyClassLine : MTLPrimitiveTopologyClassTriangle;
     if (vs && (k->fsfn == TF_MARK || k->fsfn == GEO_MARK)) { d.vertexFunction = k->fsfn == GEO_MARK ? vs->geo_fn : vs->tf_fn; d.fragmentFunction = nil; d.rasterizationEnabled = NO; }   // transform feedback capture (tf_draw)

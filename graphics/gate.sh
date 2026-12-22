@@ -472,6 +472,7 @@ py_items() {
     job vs_pull timeout 300 python3 graphics/tools/direct/tests/t_vs_pull.py   # 拉取式顶点输入变体 _bp：形状 + GPU 逐格式与 Metal 顶点抓取逐位同
     job fout_fc timeout 300 python3 graphics/tools/direct/tests/t_fout_fc.py
     job fs_nd timeout 300 python3 graphics/tools/direct/tests/t_fs_nd.py   # 没有深度 / 模板附件时片元不写深度 / 模板（S2A_ND，Dsh.cs ND_DECL）
+    job early_hint timeout 300 python3 graphics/tools/direct/tests/t_early_hint.py   # 只写池表提示位的片元仍做早测；着色后才定覆盖的管线用 main0_late
     job se_want timeout 60 python3 tests/se_want_test.py
   fi
   need_compute_outline && job compute_outline timeout 180 python3 graphics/tools/direct/tests/t_compute_outline.py
