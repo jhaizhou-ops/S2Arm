@@ -813,13 +813,17 @@ namespace S2A.Dsh
 
         // 片元 / 计算的池表查找就地放（12-23）：Apple GPU 的着色器只要留着一个函数调用，不管走不走得到都要付代价；整个查找照原样展开又太长（13 步二分写成直线，
         //   一条网格管线编过 5 秒，见 PoolNoInline）。所以把 13 步二分写回不展开的循环再内联：结果与通知位同原函数。只换认得出的那一种函数（GetRawLookup 的签名 + 13 步二分 + 两处通知），
-        //   认不出整份不动。顶点 / 网格 / 曲面不换（每支上百处访问，展开仍编得慢）
+        //   认不出整份不动。顶点 / 网格 / 曲面不换（每支上百处访问，展开仍编得慢）。
+        //   只给 Mac：译出的 MSL 两端共用、各自编库，所以按 macOS 部署目标宏分支（__METAL_MACOS__ 在 metal3.x / 4.0 下没有定义），iOS 那支是原函数一字不改。
+        //   iPhone 15 Pro（A17 Pro）单项实测没有收益：查表没走到时慢 2～5 成、走到时持平或略慢，首次建管线约 5 倍（M1 Pro 上整局约快 1 ms）
+        //   不展开写成 _Pragma、不写 #pragma 行：批编把 #pragma clang 行提到文件头（Unity.cs UG），离开了循环就编不过
+        internal const string POOL_MAC = "#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)   // s2a:pool-search-loop\n";
         static readonly Regex s_poolSearch = new(@"^static __attribute__\(\(noinline\)\)\n(?<sig>int \w+\(thread const int& (?<lo>\w+), thread const int& (?<hi>\w+), device \w+& (?<t>\w+), constant uint& (?<n>\w+)\))\n(?<body>\{\n.*?\n\}\n)",
             RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.CultureInvariant);
         internal static string PoolSearchLoop(string msl)
         {
             var ms = s_poolSearch.Matches(msl);
-            if (ms.Count != 1) return msl;
+            if (ms.Count != 1 || msl.Contains(POOL_MAC, StringComparison.Ordinal)) return msl;
             var m = ms[0]; string body = m.Groups["body"].Value, t = m.Groups["t"].Value;
             for (int step = 4096; step != 0; step >>= 1) if (Regex.Matches(body, @"int (\w+) = \w+ \+ " + step + @";\s*int \w+ = \1 \* 8;", RegexOptions.CultureInvariant).Count != 1) return msl;
             if (Count(body, "atomic_fetch_or_explicit(") != 2 || Count(body, "return ") != 2 || !body.Contains(" & 8191", StringComparison.Ordinal) || !body.Contains(" < 256u", StringComparison.Ordinal)) return msl;
@@ -832,7 +836,7 @@ namespace S2A.Dsh
                     if (!(idx != 0u && (hint >> 13) == chunk && h < 256u))
                     {
                         idx = 0u;
-                        #pragma clang loop unroll(disable)
+                        _Pragma("clang loop unroll(disable)")
                         for (uint step = 4096u; step != 0u; step >>= 1)
                         {
                             uint c = idx + step, sh = {{W("c * 8u + 1u")}}, sl = {{W("c * 8u")}};
@@ -856,7 +860,7 @@ namespace S2A.Dsh
 
                 """.Replace("\r\n", "\n");
             string sig = m.Groups["sig"].Value;
-            return string.Concat(msl.AsSpan(0, m.Index), "static inline __attribute__((always_inline))\n" + sig + "\n" + loop, msl.AsSpan(m.Index + m.Length));
+            return string.Concat(msl.AsSpan(0, m.Index), POOL_MAC + "static inline __attribute__((always_inline))\n" + sig + "\n" + loop + "#else\n" + m.Value + "#endif\n", msl.AsSpan(m.Index + m.Length));
         }
 
         // ---- first_store（上游参考实现（MIT）dmsh_build.py c8521eeb + e07cba1c）：只有派发里第一个调用做的存储（计算着色器的开场：if (-local.x == workgroup.x << log2(local size)) buf[k] = v）。
