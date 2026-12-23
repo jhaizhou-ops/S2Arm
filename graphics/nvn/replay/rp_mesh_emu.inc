@@ -94,11 +94,15 @@ static void mesh_emu_bind_helper(nvn_gpu_cmd c, nvn_gpu_pipe pipe, nvn_gpu_buf x
 static int mesh_emu_dispatch(nvn_gpu_cmd c, const struct rp_prog *gp, const p_draw *dr, const p_draw_idx *di, const void *rec) {
     struct rp_rec *const R = rp_rec_cur;
     (void)di;
+    const int mtm = rp_tm();
+    const uint64_t mt0 = mtm ? dt_now() : 0;
+    rp_perf_add(RP_PERF_MESH_N, 1);
     const struct rp_mesh_emu *me = gp ? gp->mesh_emu : NULL;
     if (!me || !me->present) { skip("mesh_emulation_missing", rec); return 0; }
     if (me->max_v < 1 || me->max_p < 1 || me->record_words < 4) { skip("mesh_emulation_invalid", rec); return 0; }
     if (!g_mesh_sl.buf) { skip("mesh_params_unprepared", rec); return 0; }
     if (!mesh_emu_xo_get(rec) || !mesh_emu_helpers(rec)) { skip("mesh_emu_helpers_unavailable", rec); return 0; }
+    if (me->has_task) rp_perf_add(RP_PERF_MESH_TASK_N, 1);
     uint64_t budget = MESH_EMU_XO_BYTES / 4;
     uint64_t max_tasks = 0, task_words = 0;
     if (me->has_task) {
@@ -128,15 +132,19 @@ static int mesh_emu_dispatch(nvn_gpu_cmd c, const struct rp_prog *gp, const p_dr
     uint32_t cfg[10] = {(uint32_t)count_off, (uint32_t)payload_off, (uint32_t)group_off, (uint32_t)max_tasks,
                         (uint32_t)max_meshes, me->payload_words, me->max_p, (uint32_t)vertex_off, (uint32_t)index_off,
                         (uint32_t)(me->has_task ? 0u : 1u)};
+    const uint64_t fl0 = mtm ? dt_now() : 0;
     rp_pass_flush(c);
     g_mesh_xo = (nvn_gpu_slice){.buf = g_mesh_xo_buf, .off = 0};
     g_mesh_emu_index_off = (uint32_t)index_off;
     nvn_gpu_barrier(c, 0);   // 上一笔绘制读过交换缓冲：先排开，再让本笔的 prepare 覆写
+    if (mtm) rp_perf_add(RP_PERF_MESH_FLUSH_NS, dt_now() - fl0);
     rp_access_clear(&g_compute_access);
+    const uint64_t pr0 = mtm ? dt_now() : 0;
     mesh_emu_bind_helper(c, g_mex.prepare, g_mesh_xo_buf, g_mesh_xo_bytes, g_mesh_sl, 1);
     nvn_gpu_push(c, NVN_GPU_SH_CS, 0, cfg, sizeof cfg);
     nvn_gpu_dispatch(c, g_mex.prepare, 1, 1, 1, NULL, 0);
     nvn_gpu_barrier(c, NVN_BARRIER_INVALIDATE_SHADER_BIT);
+    if (mtm) rp_perf_add(RP_PERF_MESH_PREP_NS, dt_now() - pr0);
     static nvn_gpu_view tv[2][RP_PROG_ENT_MAX];
     static nvn_gpu_samp ts[2][RP_PROG_ENT_MAX];
     static tex_t img_snap[2][RP_PROG_ENT_MAX];
@@ -148,45 +156,75 @@ static int mesh_emu_dispatch(nvn_gpu_cmd c, const struct rp_prog *gp, const p_dr
     if (me->has_task) {
         const struct rp_prog *sp = &me->task;
         int no_retry = 1;
+        const uint64_t v0 = mtm ? dt_now() : 0;
         const char *why = compute_views(c, &sp, NVN_GPU_SH_TCS, &no_retry, tv[0], ts[0], img_snap[0], images[0], rec);
+        if (mtm) rp_perf_add(RP_PERF_MESH_TASK_VIEW_NS, dt_now() - v0);
         if (why) { if (why != k_cs_skipped) skip(why, rec); goto done; }
         for (uint32_t i = 0; i < sp->nent[0]; i++) if (images[0][i] && (sp->ent[0][i].access & NVN_GPU_ACC_W)) rp_tex_mark_gpu_written(images[0][i]);
+        const uint64_t pp0 = mtm ? dt_now() : 0;
         tp = mesh_emu_stage_pipe(c, &me->task, rec);
+        if (mtm) rp_perf_add(RP_PERF_MESH_PIPE_NS, dt_now() - pp0);
         if (!tp) goto done;
         { int gm_any = 0, gm_wr = 0;
           for (uint32_t i = 0; i < sp->nent[0]; i++) { uint8_t k = sp->ent[0][i].src_kind; if (k == NVN_RB_GMEM) gm_any = 1; else if (k == NVN_RB_GMEML) { gm_any = 1; gm_wr = 1; } }
-          if (gm_any) { const char *why = gm_prepare(c, NVN_GPU_SH_CS, gm_wr); if (why) { skip(why, rec); goto done; } } }
+          if (gm_any) {
+              const uint64_t g0 = mtm ? dt_now() : 0;
+              const char *why = gm_prepare(c, NVN_GPU_SH_CS, gm_wr);
+              if (mtm) rp_perf_add(RP_PERF_MESH_GM_NS, dt_now() - g0);
+              if (why) { skip(why, rec); goto done; }
+          } }
+        const uint64_t bd0 = mtm ? dt_now() : 0;
         nvn_gpu_set_pipe(c, tp);
         g_pipe = NULL; g_pipe_cmd = NULL; rp_dirty_all();
         g_bind_vac = 1;
         { const int bound = bind_stage_at(R, c, &me->task, 0, NVN_GPU_SH_TCS, 0, tv[0], ts[0], NULL, rec);
           g_bind_vac = 0;
-          if (!bound) goto done; }
+          if (!bound) { if (mtm) rp_perf_add(RP_PERF_MESH_BIND_NS, dt_now() - bd0); goto done; } }
+        if (mtm) rp_perf_add(RP_PERF_MESH_BIND_NS, dt_now() - bd0);
+        const uint64_t dp0 = mtm ? dt_now() : 0;
         nvn_gpu_dispatch(c, tp, 0, 0, 0, g_mesh_xo_buf, 20 * 4);
         nvn_gpu_barrier(c, NVN_BARRIER_INVALIDATE_SHADER_BIT);
+        if (mtm) rp_perf_add(RP_PERF_MESH_DISPATCH_NS, dt_now() - dp0);
+        const uint64_t sc0 = mtm ? dt_now() : 0;
         mesh_emu_bind_helper(c, g_mex.scan, g_mesh_xo_buf, g_mesh_xo_bytes, g_mesh_sl, 0);
         nvn_gpu_dispatch(c, g_mex.scan, 1, 1, 1, NULL, 0);
         nvn_gpu_barrier(c, NVN_BARRIER_INVALIDATE_SHADER_BIT);
+        if (mtm) rp_perf_add(RP_PERF_MESH_DISPATCH_NS, dt_now() - sc0);
     }
     {
         const struct rp_prog *sp = &me->mesh;
         int no_retry = 1;
+        const uint64_t v1 = mtm ? dt_now() : 0;
         const char *why = compute_views(c, &sp, NVN_GPU_SH_TES, &no_retry, tv[1], ts[1], img_snap[1], images[1], rec);
+        if (mtm) rp_perf_add(RP_PERF_MESH_MESH_VIEW_NS, dt_now() - v1);
         if (why) { if (why != k_cs_skipped) skip(why, rec); goto done; }
         for (uint32_t i = 0; i < sp->nent[0]; i++) if (images[1][i] && (sp->ent[0][i].access & NVN_GPU_ACC_W)) rp_tex_mark_gpu_written(images[1][i]);
+        const uint64_t pp1 = mtm ? dt_now() : 0;
         mp = mesh_emu_stage_pipe(c, &me->mesh, rec);
+        if (mtm) rp_perf_add(RP_PERF_MESH_PIPE_NS, dt_now() - pp1);
         if (!mp) goto done;
         { int gm_any = 0, gm_wr = 0;
           for (uint32_t i = 0; i < sp->nent[0]; i++) { uint8_t k = sp->ent[0][i].src_kind; if (k == NVN_RB_GMEM) gm_any = 1; else if (k == NVN_RB_GMEML) { gm_any = 1; gm_wr = 1; } }
-          if (gm_any) { const char *why = gm_prepare(c, NVN_GPU_SH_CS, gm_wr); if (why) { skip(why, rec); goto done; } } }
+          if (gm_any) {
+              const uint64_t g0 = mtm ? dt_now() : 0;
+              const char *why = gm_prepare(c, NVN_GPU_SH_CS, gm_wr);
+              if (mtm) rp_perf_add(RP_PERF_MESH_GM_NS, dt_now() - g0);
+              if (why) { skip(why, rec); goto done; }
+          } }
+        const uint64_t bd1 = mtm ? dt_now() : 0;
         nvn_gpu_set_pipe(c, mp);
         g_pipe = NULL; g_pipe_cmd = NULL; rp_dirty_all();
         g_bind_vac = 1;
         { const int bound = bind_stage_at(R, c, &me->mesh, 0, NVN_GPU_SH_TES, 0, tv[1], ts[1], NULL, rec);
           g_bind_vac = 0;
-          if (!bound) goto done; }
+          if (!bound) { if (mtm) rp_perf_add(RP_PERF_MESH_BIND_NS, dt_now() - bd1); goto done; } }
+        if (mtm) rp_perf_add(RP_PERF_MESH_BIND_NS, dt_now() - bd1);
+        const uint64_t dp1 = mtm ? dt_now() : 0;
         nvn_gpu_dispatch(c, mp, 0, 0, 0, g_mesh_xo_buf, 8 * 4);
+        if (mtm) rp_perf_add(RP_PERF_MESH_DISPATCH_NS, dt_now() - dp1);
+        const uint64_t bar0 = mtm ? dt_now() : 0;
         nvn_gpu_compute_to_graphics(c);
+        if (mtm) rp_perf_add(RP_PERF_MESH_BARRIER_NS, dt_now() - bar0);
         ok = 1;
     }
 done:
@@ -196,5 +234,7 @@ done:
         for (uint32_t i = 0; i < sp->nent[0]; i++) if (texel_tmp(&sp->ent[0][i]) && tv[s][i]) nvn_gpu_view_release(tv[s][i]);
     }
     rp_view_pin_end();
+    if (mtm) rp_perf_add(RP_PERF_MESH_TOT_NS, dt_now() - mt0);
+    if (ok) rp_perf_add(RP_PERF_MESH_OK_N, 1);
     return ok;
 }

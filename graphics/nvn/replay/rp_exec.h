@@ -109,6 +109,7 @@ void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n);
 void rp_pass_flags_refresh(void);   // 重读每笔绘制要看的开关（开提交、换目标时调）
 int rp_pass_parked(void);   // 现在挂着几条待折清除（绘制路径的快路门：0 = 不必为读路径收集贴图）
 void rp_pass_end(nvn_gpu_cmd c);
+void rp_pass_set_why(char why);
 void rp_pass_flush(nvn_gpu_cmd c);    // 提交前 / 通道外操作前：落地待折清除并结束通道
 extern int rp_tex_clear_active;
 void rp_pass_prepare_tex_clear(nvn_gpu_cmd c, const tex_t *t, int can_park);
@@ -254,6 +255,20 @@ enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_P
        RP_PERF_BUF_CP_SUB, RP_PERF_BUF_CP_FENCE, RP_PERF_BUF_CP_BOTH, RP_PERF_BUF_CP_LAND, RP_PERF_BUF_CP_CLR, RP_PERF_BUF_CP_KB, RP_PERF_BUF_DX_OK, RP_PERF_BUF_DX_GAP, RP_PERF_BUF_DX_LOST, RP_PERF_BUF_DX_CUR, RP_PERF_BUF_DX_FLIGHT,
          // 直写证明（nvk_mirror_direct_exact）：成立 / 区间记不全 / 历史挤出 / 与本提交相交 / 与还没做完的提交相交   // 池镜像同步没能直写、录成 GPU 拷贝的段数，按原因（rp_buf.c sync_cpu_run）：本次提交已用过这几页（上一次用它的提交已完成）/ 上一次用它的提交没完成 / 两者都是 / 正在落地 / 待折清图重叠；KB：录拷贝的总量
        RP_PERF_UBO_PREP_HIT,   // 常量缓冲发绑定直接用本笔准备时的「无待写回」结论、不再现查的次数（rp_draw.c cbuf_mirror；#2975 快路生效读数）
+       // 全链路排查（诊断局）：派发 / 池表同步 / 网格仿真 / 绘制准备的细分计时与计数（只在 nvk_diag / nvk_hitch_log 下累计）
+       RP_PERF_DISP_TENSOR_NS, RP_PERF_DISP_TENSOR_N, RP_PERF_DISP_GM_NS, RP_PERF_DISP_GM_N,
+       RP_PERF_DISP_SPILL_NS, RP_PERF_DISP_PIPE_NS, RP_PERF_DISP_SETPIPE_NS, RP_PERF_DISP_STAGEBIND_NS, RP_PERF_DISP_BACKEND_NS, RP_PERF_DISP_WB_NS,
+       RP_PERF_GM_PREP_N, RP_PERF_GM_PREP_NS, RP_PERF_GM_FAST_N, RP_PERF_GM_NEW_N,
+       RP_PERF_GM_TAKE_NS, RP_PERF_GM_RANGES_NS, RP_PERF_GM_PLAN_NS, RP_PERF_GM_ALLOC_NS, RP_PERF_GM_TABLE_NS, RP_PERF_GM_INHERIT_NS, RP_PERF_GM_SYNC_NS,
+       RP_PERF_GM_PIECES, RP_PERF_GM_HOT,
+       RP_PERF_GMS_CALL_N, RP_PERF_GMS_FAST_N, RP_PERF_GMS_EVAL_PIECES, RP_PERF_GMS_PAGES, RP_PERF_GMS_RUNS, RP_PERF_GMS_FULL_N, RP_PERF_GMS_GPU_N,
+       RP_PERF_GMS_POOLFIND_NS, RP_PERF_GMS_PENDING_NS, RP_PERF_GMS_SCAN_NS, RP_PERF_GMS_PROTECT_NS, RP_PERF_GMS_SNAP_NS, RP_PERF_GMS_COPY_NS,
+       RP_PERF_GMS_LOG_N, RP_PERF_GMS_LOGREAD_NS,
+       RP_PERF_MESH_N, RP_PERF_MESH_TOT_NS, RP_PERF_MESH_FLUSH_NS, RP_PERF_MESH_PREP_NS, RP_PERF_MESH_TASK_VIEW_NS, RP_PERF_MESH_MESH_VIEW_NS,
+       RP_PERF_MESH_PIPE_NS, RP_PERF_MESH_GM_NS, RP_PERF_MESH_BIND_NS, RP_PERF_MESH_DISPATCH_NS, RP_PERF_MESH_BARRIER_NS, RP_PERF_MESH_OK_N, RP_PERF_MESH_TASK_N,
+       RP_PERF_PREP_IQ_NS, RP_PERF_PREP_VPLAN_NS, RP_PERF_PREP_DECODE_NS, RP_PERF_PREP_VB_NS, RP_PERF_PREP_GM_NS, RP_PERF_PREP_SB_NS,
+       RP_PERF_PREP_UB_NS, RP_PERF_PREP_UBOA_NS, RP_PERF_PREP_IND_NS, RP_PERF_PREP_GM_N,
+       RP_PERF_ACQ_NS, RP_PERF_PACE_NS,
        RP_PERF_N };   // P_CONT：同目标续接命中的 SET_RT 次数；P_CLEARONLY：一笔绘制都没有的通道数；P_PARK：记进挂起表的待折清除条数；BIND_FAST：整组绑定直接沿用没重建；TEX_EPOCH：贴图内容检查按纪元跳过的次数；PC_HIT/MISS：后端开通道缓存命中 / 新建   /* FX_*：做完时要写回游戏内存的提交数，和各类回写的个数（事件 / 计数器报告 / 遮挡事件 / 显卡写缓冲） */   // TEX_UP_*：贴图整张上传的次数与千字节；BUF_SYNC_KB：池镜像同步的千字节   // P_*：通道的构成（见 rp_pass.c rp_pass_end）   // D_*：一笔绘制里各步（见 rp_draw.c）
 // 完整回放链接时在调用点读一次模式。独立编译的组件仍可只提供原来的计数接口。
 #ifdef S2A_REPLAY_LINKED

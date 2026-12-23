@@ -11,6 +11,7 @@
 ③ 拷贝前 rp_pass_flush 恰一次
 ④ 新槽的戳（dirty / wmark / mapping / buf_gen / cpu_gen）= 上一槽的；上一槽的栅栏延到新槽的栅栏
 ⑤ prev == s → 0 片、不拷；prev 为空 → 0 片
+⑤ 原地复用（s == prev，inplace=1）：同偏移片沿用（含布防 / 日志游标）、偏移变的片不继承、不拷；inplace=0 返回 0
 ⑥ 负对照：删掉「上一槽栅栏延到本次」→ ④ 红；把并段条件改成恒不并 → ② 红
 """
 import re, subprocess, sys, tempfile
@@ -53,18 +54,31 @@ int main(void) {
     sp[1] = P(0x1000, 0xA000, 0x100, 0x100); sp[2] = P(0x2000, 0xB000, 0x200, 0x200); sp[3] = P(0x3000, 0xC000, 0x100, 0x400);
     sp[4] = P(0x4000, 0xE000, 0x100, 0x500); sp[5] = P(0x5000, 0x10000, 0x100, 0x600); sp[6] = P(0x6000, 0xF000, 0x100, 0x700); s.count = 6;
     prev.dirty = 11; prev.wmark = 22; prev.mapping = 33; prev.buf_gen = 44; prev.cpu_gen = 55; prev.fence = 7; s.fence = 99;
-    int n = gm_inherit(NULL, &s, &prev);
+    int n = gm_inherit(NULL, &s, &prev, 0);
     printf("n %d\ninh", n); for (int j = 1; j <= 6; j++) printf(" %d", sp[j].inherit); printf("\nun1 %d\nflush %d\ncp", sp[1].unarmed, nflush);
     for (int i = 0; i < ncp; i++) printf(" %llx>%llx/%llx", (unsigned long long)cps[i][0], (unsigned long long)cps[i][1], (unsigned long long)cps[i][2]);
     printf("\nst %llu %llu %llu %llu %llu\nfence %llu\n", (unsigned long long)s.dirty, (unsigned long long)s.wmark, (unsigned long long)s.mapping,
            (unsigned long long)s.buf_gen, (unsigned long long)s.cpu_gen, (unsigned long long)prev.fence);
-    ncp = 0; printf("self %d %d\n", gm_inherit(NULL, &s, &s), ncp);
-    printf("null %d %d\n", gm_inherit(NULL, &s, NULL), ncp);
+    ncp = 0; printf("self %d %d\n", gm_inherit(NULL, &s, &s, 0), ncp);
+    printf("null %d %d\n", gm_inherit(NULL, &s, NULL, 0), ncp);
+    { static struct gm_piece hp[8], qp[8];
+      struct gm_slot q = {0};
+      hp[1] = P(0x1000, 0xA000, 0x100, 0x100); hp[1].unarmed = 1; hp[1].log_ok = 1; hp[1].log_id = 5; hp[1].log_cur = 6;
+      hp[2] = P(0x2000, 0xB000, 0x100, 0x200); hp[3] = P(0x3000, 0xC000, 0x100, 0x300); gm_history = hp; gm_count = 3;
+      qp[1] = P(0x1000, 0xA000, 0x100, 0x100); qp[2] = P(0x2000, 0xB000, 0x100, 0x900); qp[3] = P(0x3000, 0xC000, 0x100, 0x300);
+      q.buf = (nvn_gpu_buf)1; q.pieces = qp; q.count = 3; q.dirty = 11; q.wmark = 22; q.mapping = 33; q.buf_gen = 44; q.cpu_gen = 55; q.fence = 99;
+      nflush = 0; ncp = 0; int nq = gm_inherit(NULL, &q, &q, 1);
+      printf("inplace %d %d%d%d %d %d %d %d %d %llu %llu %llu %llu %llu %llu\n", nq, qp[1].inherit, qp[2].inherit, qp[3].inherit,
+             qp[1].log_ok, (int)qp[1].log_id, (int)qp[1].log_cur, nflush, ncp,
+             (unsigned long long)q.dirty, (unsigned long long)q.wmark, (unsigned long long)q.mapping, (unsigned long long)q.buf_gen,
+             (unsigned long long)q.cpu_gen, (unsigned long long)q.fence);
+      ncp = 0; printf("noinplace %d %d\n", gm_inherit(NULL, &q, &q, 0), ncp); }
     return 0;
 }
 """
 WANT = {"n": "3", "inh": "1 1 0 0 0 1", "un1": "1", "flush": "1", "cp": "100>100/300 500>700/100",
-        "st": "11 22 33 44 55", "fence": "99", "self": "0 0", "null": "0 0"}
+        "st": "11 22 33 44 55", "fence": "99", "self": "0 0", "null": "0 0",
+        "inplace": "2 101 1 5 6 0 0 11 22 33 44 55 99", "noinplace": "0 0"}
 
 def run(body):
     with tempfile.TemporaryDirectory() as td:

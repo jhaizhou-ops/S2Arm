@@ -196,7 +196,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
     for (uint32_t u = 0; u < nu; u++) {
         if (!ufill[u]) continue;
         // 影子可能切自共享 slab（bc_soff ≠ 0）：只清本张的区间，整块清会抹掉同块里别的贴图
+        tsx_begin(c, TSX_FILL);
         vkCmdFillBuffer(c->cb, utex[u]->bc_sbuf, utex[u]->bc_soff, bc_shadow_fill_len(utex[u]), 0);
+        tsx_end(c);
         c->xfer_dirty = 1;
     }
     if (has_gpu_src || nfill || shadow_waw) {
@@ -248,7 +250,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
                                                      b->items[i].packed_row * b->items[i].bh};
                     i++;
                 }
+                tsx_begin(c, TSX_COPY_BUF);
                 vkCmdCopyBuffer(c->cb, sb, db, cnt, tight_rg);
+                tsx_end(c);
                 c->xfer_dirty = 1;
             } else {
                 const uint32_t count = (uint32_t)it->bh;
@@ -256,7 +260,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
                 if (!rg) { set_sticky(c, NVN_GPU_E_OOM, "BC 批上传：压缩影子拷贝表分配失败"); return; }
                 for (uint64_t y = 0; y < it->bh; y++)
                     rg[y] = (VkBufferCopy){it->soff + y * it->packed_row, it->t->bc_soff + it->shadow_dst + y * it->sh_rp, it->packed_row};
+                tsx_begin(c, TSX_COPY_BUF);
                 vkCmdCopyBuffer(c->cb, it->sb, it->t->bc_sbuf, count, rg);
+                tsx_end(c);
                 c->xfer_dirty = 1;
                 free(rg);
                 i++;
@@ -274,7 +280,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
                 .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                 .imageExtent = {it->tmp->rec.bw, it->tmp->rec.bh, 1},
             };
+            tsx_begin(c, TSX_UPLOAD_TEX);
             vkCmdCopyBufferToImage(c->cb, it->sb, it->tmp->rec.in, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+            tsx_end(c);
         }
     }
 
@@ -344,7 +352,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
             int32_t res[2] = {(int32_t)it->ext.width, (int32_t)it->ext.height};
             vkCmdPushConstants(c->cb, rec->pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, res);
             int tq = bc_time_begin(c, BC_TIME_RGBA, it->t->nvn_format, (uint64_t)rec->bw * rec->bh);
+            tsx_begin(c, TSX_INTERNAL_COMPUTE);
             vkCmdDispatch(c->cb, (it->ext.width + 7) / 8, (it->ext.height + 7) / 8, 1);
+            tsx_end(c);
             bc_time_end(c, tq);
         }
         __atomic_fetch_add(&g_bcb_stat[BCB_RGBA_BATCHED], n_rgba, __ATOMIC_RELAXED);
@@ -358,7 +368,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
             vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_bc1_astc.layout, 0, 1, &it->astc_set, 0, NULL);
             vkCmdPushConstants(c->cb, g_bc1_astc.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof count, &count);
             int tq = bc_time_begin(c, BC_TIME_ASTC, it->t->nvn_format, it->blocks);
+            tsx_begin(c, TSX_INTERNAL_COMPUTE);
             vkCmdDispatch(c->cb, (count + 63) / 64, 1, 1);
+            tsx_end(c);
             bc_time_end(c, tq);
         }
         __atomic_fetch_add(&g_bcb_stat[BCB_ASTC_BATCHED], n_astc, __ATOMIC_RELAXED);
@@ -414,8 +426,10 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
             cp.dstOffset = it->off;
             cp.dstOffset.z += (int32_t)it->z;
             cp.extent = (VkExtent3D){it->ext.width, it->ext.height, 1};
+            tsx_begin(c, TSX_COPY_IMG);
             vkCmdCopyImage(c->cb, it->tmp->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            it->t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+            tsx_end(c);
             pd_stamp(c, it->t);
         }
     }
@@ -436,7 +450,9 @@ static void bc_batch_flush(struct nvn_gpu_cmd_s *c) {
                 };
                 i++;
             }
+            tsx_begin(c, TSX_UPLOAD_TEX);
             vkCmdCopyBufferToImage(c->cb, ob, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, cnt, copies);
+            tsx_end(c);
             pd_stamp(c, t);
         }
     }

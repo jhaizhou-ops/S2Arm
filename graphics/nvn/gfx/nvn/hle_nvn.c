@@ -4289,6 +4289,7 @@ static int acquire_claim_idx(win_t *o, int preferred, int visible, int nact) {
 // 只读计数（单测按事件判、不量墙钟，t_nvn_win_shown）：[0] 进入 #141 翻走等待的次数，[1] 借帧线程立即交出的次数，[2] 没等就交出还在屏上那张的次数。只增不减，不改行为
 static _Atomic uint64_t g_acq_cnt[3];
 void s2a_nvn_acq_counts(uint64_t c[3]) { for (int i = 0; i < 3; i++) c[i] = atomic_load_explicit(&g_acq_cnt[i], memory_order_relaxed); }
+void s2a_nvn_pacing_peek(uint64_t out[4]) { out[0] = g_acq_wait_ns; out[1] = g_pq_wait_ns; out[2] = atomic_load_explicit(&g_acq_pace_ns, memory_order_relaxed); out[3] = atomic_load_explicit(&g_pace_dec_n, memory_order_relaxed); }
 static void acquire_visible_legacy(win_t *o, int idx, int nact, const char *why) {
     atomic_fetch_add_explicit(&g_acq_cnt[2], 1, memory_order_relaxed);
     static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;

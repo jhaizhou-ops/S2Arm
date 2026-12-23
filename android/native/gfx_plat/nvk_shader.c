@@ -1598,9 +1598,11 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
     // 存储缓冲：NVN 存储槽（反射里的 nvnSlot）。
     if (b->kind == 1 && b->storage_kind == NVK_STORAGE_GMEM) {
         // 游戏内存池表 + 数据镜像：物理指针降级后的读写与访问位图原子都落在这块 SSBO，后端须按可写建立依赖。
+        // src_reg 记编译器给的 rw 事实（1 = 真写游戏内存，0 = 只读 / 只更新访问位图），回放据此决定前光栅写要不要拆通道。
         e->cls = NVN_GPU_RES_SSBO;
         e->src_kind = NVN_RB_GMEM;
         e->access = NVN_GPU_ACC_RW;
+        e->src_reg = b->storage_writable ? 1 : 0;
         return 1;
     }
     if (b->kind == 1 && b->storage_kind == NVK_STORAGE_GMEM_LOG) {

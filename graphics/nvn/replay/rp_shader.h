@@ -89,6 +89,7 @@ struct rp_prog {
     uint8_t read_mask_ready;                                  // 1 = 绘制分组、读位图与存储访问事实已按最终布局算好
     uint16_t sbo_ssbo_mask[RP_PROG_STAGES], sbo_ssbo_prew[RP_PROG_STAGES];
     uint8_t sbo_ssbo_stages, sbo_wany, shader_writes;
+    uint32_t sbo_wany_kind, sbo_wany_stages;   // 诊断：非 SBUFP 的前光栅写在什么类型 / 阶段
     uint8_t sbo_ordered;                                      // 每阶段的有效 SSBO 槽严格升序，可按位图保留登记顺序
 };
 // 任务 / 网格计算仿真：任务 / 网格阶段各是一份计算程序（sh[0] 为 GLCompute SPIR-V、ent[0] 为计算布局）；

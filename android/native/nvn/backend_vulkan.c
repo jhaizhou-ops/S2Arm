@@ -617,7 +617,11 @@ static inline VkDeviceSize bc_shadow_fill_len(const struct nvn_gpu_tex_s *t) {
     const uint64_t raw = t->bc_shadow_total ? t->bc_shadow_total : 4ull;   // 切自共享 slab：只清本张区间，不碰邻居
     return (VkDeviceSize)((raw + 3ull) & ~3ull);
 }
-enum { TS_PASS_MAX = 250, TS_DISP_MAX = 128, TS_DISP_BASE = 2 + 2 * TS_PASS_MAX, TS_TOTAL_SLOTS = TS_DISP_BASE + 2 * TS_DISP_MAX };   // 调试读数：一段里逐个计时的通道数 / 计算派发数上限
+enum { TS_PASS_MAX = 250, TS_DISP_MAX = 128, TS_DISP_BASE = 2 + 2 * TS_PASS_MAX,
+       TS_OTHER_MAX = 512, TS_OTHER_BASE = TS_DISP_BASE + 2 * TS_DISP_MAX,
+       TS_TOTAL_SLOTS = TS_OTHER_BASE + 2 * TS_OTHER_MAX };   // 调试读数：一段里逐个计时的通道数 / 计算派发数 / 其余命令数上限
+enum { TSX_COPY_BUF, TSX_UPLOAD_TEX, TSX_CLEAR, TSX_COPY_IMG, TSX_FILL, TSX_INTERNAL_COMPUTE, TSX_COUNT };
+static const char *const tsx_names[TSX_COUNT] = {"copy_buf", "upload_tex", "clear", "copy_img", "fill", "internal_cs"};
 enum { OCC_CHUNK = 256, OCC_QUERY_SPARE_MAX = 65536 };   // 遮挡查询的续段槽按块给：一块 = 一个 OCC_CHUNK 槽的查询池，用到哪块才要哪块；OCC_QUERY_SPARE_MAX = 一个声明槽名下最多几个续段槽（保险丝：防失控，不是预期用量）
 
 // 冗余状态消除的计数下标（见 nvn_gpu_cmd_s.es）
@@ -844,6 +848,8 @@ struct nvn_gpu_cmd_s {
     uint32_t ntsp;
     struct { uint64_t digest, src_key; uint32_t x, y, z; uint8_t ind, dirty, half, xfer_bar, pre; } tsd[TS_DISP_MAX];
     uint32_t ntsd;
+    struct { uint8_t cat; } tsx[TS_OTHER_MAX];
+    uint32_t ntsx;
     VkQueryPool gtq;                         // 逐帧 GPU 时间（#48 P8）：段首尾各一个时间戳（设备支持时间戳时每段都有；开着 nvk_diag 的 GPUTIME 位 时改用 tsq 的 0 / 1 两槽，不另建）
     uint64_t gt_commit_ns;   // 交给队列前的主机时刻
     struct nvk_gt_sample gt;
@@ -979,6 +985,19 @@ struct nvn_gpu_cmd_s {
     uint8_t bcb_active;
     struct nvn_gpu_cmd_s *live_next;
 };
+// 其余 GPU 命令的时间戳（诊断 nvk_diag 的 GPUTIME 位）：一段里逐个记入 tsx，段完成时按类归拢。
+static _Atomic uint64_t g_tsx_overflow;
+static inline void tsx_begin(struct nvn_gpu_cmd_s *c, uint8_t cat) {
+    if (!c || !c->tsq) return;
+    if (c->ntsx >= TS_OTHER_MAX) { atomic_fetch_add_explicit(&g_tsx_overflow, 1, memory_order_relaxed); return; }
+    c->tsx[c->ntsx].cat = cat;
+    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->tsq, TS_OTHER_BASE + 2 * c->ntsx);
+}
+static inline void tsx_end(struct nvn_gpu_cmd_s *c) {
+    if (!c || !c->tsq || c->ntsx >= TS_OTHER_MAX) return;
+    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->tsq, TS_OTHER_BASE + 2 * c->ntsx + 1);
+    c->ntsx++;
+}
 enum { TB_REG_MAX = 64, TB_RANGE_MAX = 64 };
 enum { WB_REG_MAX = 64, WB_RANGE_MAX = 64 };
 
@@ -4072,6 +4091,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
             adpf_measured = gpu_time_take(s, adpf, &adpf_ns);
             if (s->cmd && s->cmd->tsq && !s->internal) {   // 调试读数：这一段在 GPU 上首尾相隔多久；相邻两段之间 GPU 空了多久
                 static double period; static uint64_t n, sum, mx, last_end, gap, t_first;
+                static uint64_t ptotal_ns, ptotal_n, disp_rep_ns, disp_rep_n, xr_ns[TSX_COUNT], xr_n[TSX_COUNT], ovf_last;
                 if (period == 0) { VkPhysicalDeviceProperties pp; vkGetPhysicalDeviceProperties(g.phys, &pp); period = pp.limits.timestampPeriod > 0 ? pp.limits.timestampPeriod : 1; }
                 uint64_t ts[2] = {0, 0};
                 if (vkGetQueryPoolResults(vk->d, s->cmd->tsq, 0, 2, sizeof ts, ts, sizeof ts[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] >= ts[0]) {
@@ -4087,11 +4107,13 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
                         static uint64_t pts[2 * TS_PASS_MAX];
                         uint32_t np = s->cmd->ntsp;
                         if (np && vkGetQueryPoolResults(vk->d, s->cmd->tsq, 2, 2 * np, sizeof pts[0] * 2 * np, pts, sizeof pts[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-                            for (uint32_t i = 0; i < np; i++) { uint32_t key = (uint32_t)s->cmd->tsp[i].w << 16 | s->cmd->tsp[i].h; int k = 0;
+                            for (uint32_t i = 0; i < np; i++) { uint32_t key = (uint32_t)s->cmd->tsp[i].w << 16 | s->cmd->tsp[i].h;
+                                uint64_t dns = pts[2 * i + 1] >= pts[2 * i] ? (uint64_t)((double)(pts[2 * i + 1] - pts[2 * i]) * period) : 0;
+                                ptotal_ns += dns; ptotal_n++;
+                                int k = 0;
                                 while (k < nbk && bk[k].key != key) k++;
                                 if (k == nbk) { if (nbk == 48) continue; bk[nbk++].key = key; bk[k].n = bk[k].draws = bk[k].ds = bk[k].n1 = 0; bk[k].ns = bk[k].ns1 = 0; }
                                 bk[k].n++; bk[k].draws += s->cmd->tsp[i].draws; bk[k].ds += s->cmd->tsp[i].ds;
-                                uint64_t dns = pts[2 * i + 1] >= pts[2 * i] ? (uint64_t)((double)(pts[2 * i + 1] - pts[2 * i]) * period) : 0;
                                 bk[k].ns += dns;
                                 if (s->cmd->tsp[i].draws <= 1) { bk[k].n1++; bk[k].ns1 += dns; }   // 0–1 笔通道：单独累计，看它们到底吃掉多少 GPU 时间
                             }
@@ -4117,6 +4139,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
                                 if (m->xfer_bar) dbk[k].xfer_bar = 1;
                             }
                         if (n == 400) {
+                            disp_rep_ns = dtotal_ns; disp_rep_n = dtotal_n;
                             char l2[1400]; size_t o = 0; l2[0] = 0;
                             for (int r = 0; r < 8 && r < ndbk; r++) {
                                 int best = r; for (int k = r + 1; k < ndbk; k++) if (dbk[k].ns > dbk[best].ns) best = k;
@@ -4132,9 +4155,33 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
                             nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", l3); ndbk = 0; dtotal_ns = 0; dtotal_n = 0;
                         }
                     }
-                    if (n == 400) { char line[300]; snprintf(line, sizeof line, "GPU 时间：%llu 段，段内首尾平均 %.2f 毫秒、最长 %.2f 毫秒；这些段前后共 %.0f 毫秒，其中 GPU 在段内 %.0f 毫秒、段与段之间空着 %.0f 毫秒",
-                                                         (unsigned long long)n, (double)sum / 1e6 / (double)n, (double)mx / 1e6, (double)(e - t_first) / 1e6, (double)sum / 1e6, (double)gap / 1e6);
-                                    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line); n = 0; sum = mx = gap = 0; }
+                    {   // 其余 GPU 命令：逐个时间戳按类归拢
+                        static uint64_t xts[2 * TS_OTHER_MAX];
+                        uint32_t nx = s->cmd->ntsx;
+                        if (nx && vkGetQueryPoolResults(vk->d, s->cmd->tsq, TS_OTHER_BASE, 2 * nx, sizeof xts[0] * 2 * nx, xts, sizeof xts[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+                            for (uint32_t i = 0; i < nx; i++) {
+                                uint64_t dns = xts[2 * i + 1] >= xts[2 * i] ? (uint64_t)((double)(xts[2 * i + 1] - xts[2 * i]) * period) : 0;
+                                uint8_t cat = s->cmd->tsx[i].cat;
+                                if (cat < TSX_COUNT) { xr_ns[cat] += dns; xr_n[cat]++; }
+                            }
+                    }
+                    if (n == 400) { char line[1100]; size_t o = 0; uint64_t xsum = 0, xcnt = 0;
+                        for (int k = 0; k < TSX_COUNT; k++) { xsum += xr_ns[k]; xcnt += xr_n[k]; }
+                        o += (size_t)snprintf(line + o, sizeof line - o, "GPU 时间（其余命令，同样这 400 段，共 %llu 次 %.1f 毫秒）：", (unsigned long long)xcnt, (double)xsum / 1e6);
+                        for (int k = 0; k < TSX_COUNT; k++)
+                            o += (size_t)snprintf(line + o, sizeof line - o, "%s%s %llu 次 %.1f", k ? "；" : "", tsx_names[k], (unsigned long long)xr_n[k], (double)xr_ns[k] / 1e6);
+                        uint64_t ovf_now = atomic_load_explicit(&g_tsx_overflow, memory_order_relaxed);
+                        o += (size_t)snprintf(line + o, sizeof line - o, "；溢出 %llu 次", (unsigned long long)(ovf_now - ovf_last));
+                        ovf_last = ovf_now;
+                        nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line); }
+                    if (n == 400) { uint64_t xsum = 0; for (int k = 0; k < TSX_COUNT; k++) xsum += xr_ns[k];
+                                    char line[520]; snprintf(line, sizeof line, "GPU 时间：%llu 段，段内首尾平均 %.2f 毫秒、最长 %.2f 毫秒；这些段前后共 %.0f 毫秒，其中 GPU 在段内 %.0f 毫秒、段与段之间空着 %.0f 毫秒；段内构成：通道 %.0f 毫秒（%llu 个）、计算派发 %.0f 毫秒（%llu 个）、其余命令 %.0f 毫秒、未归类 %.0f 毫秒",
+                                                         (unsigned long long)n, (double)sum / 1e6 / (double)n, (double)mx / 1e6, (double)(e - t_first) / 1e6, (double)sum / 1e6, (double)gap / 1e6,
+                                                         (double)ptotal_ns / 1e6, (unsigned long long)ptotal_n, (double)disp_rep_ns / 1e6, (unsigned long long)disp_rep_n, (double)xsum / 1e6,
+                                                         (double)sum / 1e6 - (double)ptotal_ns / 1e6 - (double)disp_rep_ns / 1e6 - (double)xsum / 1e6);
+                                    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+                                    n = 0; sum = mx = gap = 0; ptotal_ns = ptotal_n = 0; disp_rep_ns = disp_rep_n = 0;
+                                    memset(xr_ns, 0, sizeof xr_ns); memset(xr_n, 0, sizeof xr_n); }
                 }
             }
             // 前面的段已经把时间线打进失败终态时，本段即使执行完也不许发布成功（A4）。
@@ -7045,7 +7092,9 @@ uint64_t nvn_gpu_readback_record(nvn_gpu_cmd c, nvn_gpu_readback_span *spans, ui
             copies[end - first] = regions[end].region;
             end++;
         } while (end < n && regions[end].src == src);
+        tsx_begin(c, TSX_COPY_BUF);
         vkCmdCopyBuffer(c->cb, src->buffer, slot->buf->buffer, end - first, copies);
+        tsx_end(c);
         first = end;
     }
     // 映射读的可见性，以及本次传输读完成后，后续提交才能复写源镜像的执行依赖。
@@ -7081,7 +7130,9 @@ static int xfer_batch_overlaps(const struct nvn_gpu_cmd_s *c, VkBuffer dst, uint
 }
 static void xfer_batch_emit_copies(struct nvn_gpu_cmd_s *c) {
     if (!c->wb_n) return;
+    tsx_begin(c, TSX_COPY_BUF);
     vkCmdCopyBuffer(c->cb, c->wb_src, c->wb_dst, c->wb_n, c->wb_reg);
+    tsx_end(c);
     __atomic_add_fetch(&g_stg_wr[2], 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_xb_stat[2], 1, __ATOMIC_RELAXED);
     c->wb_n = 0;
@@ -7213,7 +7264,9 @@ void nvn_gpu_fill_buf(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, uint64_t byt
                                                   (unsigned long long)off, (unsigned long long)bytes); return; }
     if (bytes == 0) return;
     transfer_begin(c);
+    tsx_begin(c, TSX_FILL);
     vkCmdFillBuffer(c->cb, b->buffer, off, bytes, value);
+    tsx_end(c);
     c->xfer_dirty = 1;   // 缓冲作目标的传输：下一次计算派发前要补屏障（见 nvn_gpu_dispatch）
     cmd_ref(c, b, REF_BUF);
     cold_note_write(c, b, off, bytes, COLD_READ_TRANSFER, 1);
@@ -7233,7 +7286,9 @@ void nvn_gpu_copy_buf(nvn_gpu_cmd ch, nvn_gpu_buf src, uint64_t soff, nvn_gpu_bu
     if (bytes == 0) return;
     transfer_begin(c);
     VkBufferCopy bc = {soff, doff, bytes};
+    tsx_begin(c, TSX_COPY_BUF);
     vkCmdCopyBuffer(c->cb, s->buffer, d->buffer, 1, &bc);
+    tsx_end(c);
     c->xfer_dirty = 1;   // 缓冲作目标的传输：下一次计算派发前要补屏障（见 nvn_gpu_dispatch）
     cmd_ref(c, s, REF_BUF);
     cmd_ref(c, d, REF_BUF);
@@ -7266,7 +7321,9 @@ void nvn_gpu_copy_bufs_uniform(nvn_gpu_cmd ch, const nvn_gpu_buf_copy *v, uint32
     for (uint32_t i = 0; i < n;) {
         struct nvn_gpu_buf_s *s = v[i].src, *d = v[i].dst; uint32_t k = 0;
         while (i < n && k < RUN && v[i].src == s && v[i].dst == d) { r[k].srcOffset = v[i].soff; r[k].dstOffset = v[i].doff; r[k].size = v[i].bytes; k++; i++; }
+        tsx_begin(c, TSX_COPY_BUF);
         vkCmdCopyBuffer(c->cb, s->buffer, d->buffer, k, r);
+        tsx_end(c);
         cmd_ref(c, s, REF_BUF); cmd_ref(c, d, REF_BUF);
         if (g.cold_enabled) for (uint32_t j = 0; j < k; j++)
             cold_note_write(c, d, r[j].dstOffset, r[j].size, 0, 0);
@@ -16248,7 +16305,9 @@ static void copy_buf_tex_impl(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, uint
     if (source_ready == COPY_SRC_HOST_UPLOAD) full_barrier(c);
     else if (source_ready != COPY_SRC_DESWIZZLE) transfer_begin(c);
     image_barrier(c, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    tsx_begin(c, TSX_UPLOAD_TEX);
     vkCmdCopyBufferToImage(c->cb, b->buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+    tsx_end(c);
     pd_stamp(c, t);
     image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);   // 之后按采样 / 存储使用；本段统一用 GENERAL
     if (source_ready == COPY_SRC_HOST_UPLOAD) {
@@ -16325,7 +16384,9 @@ void nvn_gpu_copy_tex_buf(nvn_gpu_cmd ch, nvn_gpu_tex th, uint32_t level, uint32
     bc.imageSubresource = (VkImageSubresourceLayers){copy_face_aspect(t), level, t->target == NVN_TEXTURE_TARGET_3D ? 0 : layer, 1};   // 深度模板贴图只回读深度面（#1581 K）
     bc.imageOffset = o;
     bc.imageExtent = e;
+    tsx_begin(c, TSX_COPY_IMG);
     vkCmdCopyImageToBuffer(c->cb, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b->buffer, 1, &bc);
+    tsx_end(c);
     c->xfer_dirty = 1;   // 缓冲作目标的传输：下一次计算派发前要补屏障（见 nvn_gpu_dispatch）
     image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);
     cmd_ref(c, t, REF_TEX);
@@ -16382,7 +16443,9 @@ static void copy_tex_region(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uin
     ic.dstSubresource = (VkImageSubresourceLayers){d->aspect, dlevel, dlayer, 1};
     ic.dstOffset = dof;
     ic.extent = se;
+    tsx_begin(c, TSX_COPY_IMG);
     vkCmdCopyImage(c->cb, s->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), d->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, &ic);
+    tsx_end(c);
     pd_stamp(c, d);
     xfer_images_end(c, s, d);
     cmd_ref(c, s, REF_TEX);
@@ -16424,8 +16487,10 @@ int nvn_gpu_tex_copy_storage(nvn_gpu_cmd c, nvn_gpu_tex src, nvn_gpu_tex dst) {
     }
     xfer_images_begin(c, src, dst, 1);
     if (!rc_is(c->sticky, NVN_GPU_OK)) return 0;
+    tsx_begin(c, TSX_COPY_IMG);
     vkCmdCopyImage(c->cb, src->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
                    dst->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), src->levels, regions);
+    tsx_end(c);
     pd_stamp(c, dst);
     xfer_images_end(c, src, dst);
     cmd_ref(c, src, REF_TEX);
@@ -16466,6 +16531,7 @@ static void clear_view(nvn_gpu_cmd ch, nvn_gpu_view vh, const float rgba[4], con
     VkImageLayout layout = batched ? VK_IMAGE_LAYOUT_GENERAL : xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (!batched) transfer_begin(c);
     image_barrier(c, t, layout);
+    tsx_begin(c, TSX_CLEAR);
     if (ds_img) {
         VkClearDepthStencilValue ds;
         ds.depth = rgba ? rgba[0] : 1.0f;
@@ -16483,6 +16549,7 @@ static void clear_view(nvn_gpu_cmd ch, nvn_gpu_view vh, const float rgba[4], con
         }
         vkCmdClearColorImage(c->cb, t->image, layout, &col, 1, &range);
     }
+    tsx_end(c);
     pd_stamp(c, t);   // 合批时每张图都要记，批末只有一道屏障
     if (!batched) {
         if (g.xfer_general) transfer_image_end(c);
@@ -16542,7 +16609,9 @@ static void clear_view_ds(nvn_gpu_cmd ch, nvn_gpu_view vh, uint32_t aspects, flo
     if (!batched) transfer_begin(c);
     image_barrier(c, t, layout);
     VkClearDepthStencilValue ds = {depth, stencil};
+    tsx_begin(c, TSX_CLEAR);
     vkCmdClearDepthStencilImage(c->cb, t->image, layout, &ds, 1, &range);
+    tsx_end(c);
     if (aspects & VK_IMAGE_ASPECT_DEPTH_BIT)   // 只清模板不能撤掉深度的 late-depth 标记
         late_depth_record(c, t, range.baseMipLevel, range.levelCount, range.baseArrayLayer, range.layerCount, 0);
     pd_stamp(c, t);   // 合批时每张图都要记，批末只有一道屏障
@@ -16618,7 +16687,9 @@ int nvn_gpu_tex_zero(nvn_gpu_cmd ch, nvn_gpu_tex th) {
     image_barrier(c, t, layout);
     VkClearColorValue zero;
     memset(&zero, 0, sizeof zero);
+    tsx_begin(c, TSX_CLEAR);
     vkCmdClearColorImage(c->cb, t->image, layout, &zero, 1, &range);
+    tsx_end(c);
     pd_stamp(c, t);
     if (g.xfer_general) transfer_image_end(c);
     else image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);
@@ -17729,7 +17800,9 @@ static void blit_images(nvn_gpu_cmd ch, nvn_gpu_view sv, const NVNcopyRegion *sr
         ir.srcSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, sv->base_level, sv->base_layer, 1};
         ir.dstSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, dv->base_level, dv->base_layer, 1};
         ir.srcOffset = so; ir.dstOffset = dof; ir.extent = se;
+        tsx_begin(c, TSX_COPY_IMG);
         vkCmdResolveImage(c->cb, s->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), d->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, &ir);
+        tsx_end(c);
         pd_stamp(c, d);
         xfer_images_end(c, s, d);
         cmd_ref(c, s, REF_TEX); cmd_ref(c, d, REF_TEX);
@@ -17801,7 +17874,9 @@ static void blit_images(nvn_gpu_cmd ch, nvn_gpu_view sv, const NVNcopyRegion *sr
     transfer_begin(c);
     image_barrier(c, s, src_layout);
     if (!same_image) image_barrier(c, d, dst_layout);
+    tsx_begin(c, TSX_COPY_IMG);
     vkCmdBlitImage(c->cb, s->image, src_layout, d->image, dst_layout, 1, &ib, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    tsx_end(c);
     pd_stamp(c, d);
     if (g.xfer_general || same_image) {
         // GENERAL 不发生布局迁移，显式令 blit 写入对后续使用可见。

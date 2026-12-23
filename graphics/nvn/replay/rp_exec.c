@@ -347,7 +347,7 @@ static void pre_cap_cut(struct rp_rec *const R) {
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub) {
     struct rp_rec *const R = rp_rec_cur;
     if (!g_cmd) return NULL;
-    if (*last_sub == g_sub_serial) { if (rp_pass_is_open()) pf_add(RP_PERF_P_CUT_XFER, 1); rp_pass_end(g_cmd); rp_gpu_wr_gen++; return g_cmd; }
+    if (*last_sub == g_sub_serial) { if (rp_pass_is_open()) pf_add(RP_PERF_P_CUT_XFER, 1); rp_pass_set_why('X'); rp_pass_end(g_cmd); rp_gpu_wr_gen++; return g_cmd; }
     *last_sub = g_sub_serial;
     pre_cap_cut(R);
     if (!g_pre) { nvn_gpu_err err = {0}; nvn_gpu_cmd_desc d = {0, "nvn submit pre"};
@@ -895,7 +895,7 @@ static void sub_split_pass(void) {
 #if defined(__ANDROID__) || defined(S2A_TEST_ANDROID_SPLIT)
     g_pass_cuts++;
 #endif
-    rp_pass_end(g_cmd);   // 只收通道，挂起的清除照旧留着折进之后的通道（同换目标处交段：sub_split）
+    rp_pass_set_why('S'); rp_pass_end(g_cmd);   // 只收通道，挂起的清除照旧留着折进之后的通道（同换目标处交段：sub_split）
     seg_cut(g_occ_seg);
 }
 // 超长通道中途先交（开关 nvk_split_pass = 每段笔数，0 = 关）：上面只在通道外交，一个通道上千笔（3D 场景的 G-buffer 通道一个就三千多笔）
@@ -922,7 +922,7 @@ static void pass_split(void) {
     }
     if (!rp_pass_split_ok() || split_reserved(R) || occ_cannot_resume()) return;
     if ((g_split_pass_occ || draws < g_split_pass_thr) && pass_cut_blocked(g_cmd)) return;
-    rp_pass_end(g_cmd);
+    rp_pass_set_why('S'); rp_pass_end(g_cmd);
     pf_add(RP_PERF_P_CUT_LONG, 1); g_pass_cuts++;
     pf_add(RP_PERF_SEG_CUT_PASS, 1);
     seg_cut(g_occ_seg);
