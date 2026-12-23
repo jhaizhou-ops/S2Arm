@@ -81,6 +81,7 @@ static class Fn
                     "msl_raw" => nx.Msl(H(0), out var e0) ?? throw new InvalidOperationException(e0),
                     "msl_hardened" => nx.Msl(NxgalSpvCross.Harden(H(0)), out var e1) ?? throw new InvalidOperationException(e1),
                     "giant_fix" => DshFlat.GiantFix(S(0)) is var (gm, g0, g1) ? new List<object> { gm, (long)g0, (long)g1 } : null,
+                    "pool_search_loop" => DshCompiler.PoolSearchLoop(S(0)),
                     "tf_layout" => DshCompiler.Ctx.TfLayout("k", H(0)),
                     // 不在答案表的计算着色器：线程组尺寸 / 共享内存从控制段读（11-02 疯狂兔子兜底现编）。返回 [local 数组或 null, shared 或 null, no_facts]
                     "job_cs_nofacts" => ((Func<object>)(() => { string w = Path.Combine(Path.GetTempPath(), "dshfn_job_" + Guid.NewGuid().ToString("N")[..8]); Directory.CreateDirectory(w);

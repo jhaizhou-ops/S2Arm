@@ -469,6 +469,7 @@ py_items() {
   need_dmsh_giant && job dmsh_giant timeout 300 python3 graphics/tools/direct/tests/t_dmsh_giant.py
   if has "$RUNG" direct_link; then
     job alpha_ms timeout 300 python3 graphics/tools/direct/tests/t_alpha_ms.py
+    job pool_loop timeout 300 python3 graphics/tools/direct/tests/t_pool_loop.py   # 池表查找换成就地的循环：认形状、反例不改、GPU 上新旧逐个同
     job pblend_unity timeout 300 python3 graphics/tools/direct/tests/t_pblend_unity.py   # 可编程混合开关常量进成批合编只声明一次、批编得过（#674）
     job vs_pull timeout 300 python3 graphics/tools/direct/tests/t_vs_pull.py   # 拉取式顶点输入变体 _bp：形状 + GPU 逐格式与 Metal 顶点抓取逐位同
     job fout_fc timeout 300 python3 graphics/tools/direct/tests/t_fout_fc.py

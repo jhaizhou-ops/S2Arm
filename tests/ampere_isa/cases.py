@@ -675,8 +675,9 @@ refl('投票位掩码不挪过提前返回（近海 8acb4308）', True,
 # 多处池表读（11-05 时之笛慢编；11-07 时之笛主遍顶点）：地址从内存里读出来的全局读，翻译器追不到具体存储缓冲，走查内存池表。11-05 把整个查表函数改成不内联（每处一份展开时
 # 3d0d6d61bb9076e7 253 处、IR 6.5 万条），可函数带线程私有字（上次命中项）的引用，调用点按调用约定存栈取栈：时之笛主遍顶点着色器每顶点 253 次调用、主遍六成时间。
 # 11-07：每处访问的辅助函数内联（区间缓存在私有字里，命中不查表），只有查找（提示字 + 二分 + 访问位图）全着色器一份、不内联、不带私有字引用。
+# 12-23：Mac 上片元 / 计算的查找也内联，二分写成不展开的循环（Dsh.cs PoolSearchLoop，按平台宏分支）；iOS 和顶点照旧不内联。两个平台的那支各查一遍。
 # 这里：LDC64 R8 = c[0] 0x510（追得到的存储缓冲）、LDG.64 R10 ← [R8.64]（读出一个地址），再对 [R10.64]、[R10.64 + 4]、[R10.64 + 8] 各读一次 → 3 处池表读。
-# 期望：不内联的函数恰 1 个、参数里没有可写线程引用（thread 后不跟 const）、入口不直接调它；内联的访问函数被入口调用 3 次、函数体里调查找
+# 期望：查找恰 1 个（pool_lookup）、参数里没有可写线程引用（thread 后不跟 const）、入口不直接调它；内联的访问函数被入口调用 3 次、函数体里调查找
 LDG64 = lambda rd, ra: inst(0x381, rd=(16, rd), ra=(24, ra), e=(72, 1), size=(73, 5))
 LDGO = lambda rd, ra, off: inst(0x381, rd=(16, rd), ra=(24, ra), off=(40, off), e=(72, 1), size=(73, 4))
 LDG128 = lambda rd, ra: inst(0x381, rd=(16, rd), ra=(24, ra), e=(72, 1), size=(73, 6))   # LDG.E.128 Rd..Rd+3 ← [Ra.64]（LsSize B128 = 6）
@@ -688,24 +689,42 @@ def msl_fns(msl):
     fns['<入口>'] = (False, '', ''.join(re.findall(r'\n(?:fragment|vertex|kernel) [^\n]*\n\{(.*?)\n\}\n', msl, re.S)))
     return fns
 def calls(body, name): return len(re.findall(r'\b%s\(' % name, body))
-def pool_split(n):
+POOL_IF = re.compile(r'^#if defined\(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__\)   // s2a:pool-search-loop\n(.*?)^#else\n(.*?)^#endif\n', re.M | re.S)
+def per_platform(check):
+    """两个平台各取自己那支再查：check(msl, j, mac)"""
     def f(msl, j):
-        fns = msl_fns(msl)
-        slow = [k for k, v in fns.items() if v[0]]
-        if len(slow) != 1: return f'不内联的函数应有 1 个，实有 {len(slow)}'
-        if re.search(r'\bthread (?!const\b)', fns[slow[0]][1]): return f'不内联的查找 {slow[0]} 带可写线程引用（{fns[slow[0]][1]}）：私有字会进栈'
-        if calls(fns['<入口>'][2], slow[0]): return f'入口直接调不内联的 {slow[0]}（每处访问一次调用）'
-        fast = [k for k, v in fns.items() if not v[0] and k != '<入口>' and calls(v[2], slow[0])]
-        got = sum(calls(fns['<入口>'][2], k) for k in fast)
-        return None if len(fast) == 1 and got == n else f'调查找的内联访问函数 {fast}，入口调它们 {got} 次，应 1 个、{n} 次'
+        for i, name in ((1, 'Mac'), (2, 'iOS')):
+            bad = check(POOL_IF.sub(lambda m: m[i], msl), j, i == 1)
+            if bad: return f'{name}：{bad}'
+        return None
     return f
-refl('多处池表读：查找只一份、不内联、不带私有字；访问的快路内联', True,
-     [LDC64(8, 0x510), LDG64(10, 8), LDGO(0, 10, 0), LDGO(1, 10, 4), LDGO(2, 10, 8), MOVI(3, 0)], pool_split(3),
+def pool_lookup(msl, fns, mac):
+    """唯一的查找函数，或说明哪里不对。Mac 的片元 / 计算（12-23，PoolSearchLoop）：内联、13 步二分是不展开的循环，全着色器没有不内联的函数；iOS 与其他阶段：不内联"""
+    slow = [k for k, v in fns.items() if v[0]]; loop = [k for k, v in fns.items() if '_Pragma("clang loop unroll(disable)")' in v[2] and 'step = 4096u' in v[2]]
+    stage = re.search(r'^(?:\[\[early_fragment_tests\]\]\s*)?(fragment|vertex|kernel) ', msl, re.M)[1]; inline = mac and stage != 'vertex'
+    if (len(slow), len(loop)) != ((0, 1) if inline else (1, 0)): return None, f'{stage}：不内联的函数 {len(slow)} 个、内联的循环查找 {len(loop)} 个，应为 {"0、1" if inline else "1、0"}'
+    return (loop or slow)[0], None
+def pool_split(n):
+    def f(msl, j, mac):
+        fns = msl_fns(msl); look, bad = pool_lookup(msl, fns, mac)
+        if bad: return bad
+        if re.search(r'\bthread (?!const\b)', fns[look][1]): return f'查找 {look} 带可写线程引用（{fns[look][1]}）：不内联时私有字会进栈'
+        if calls(fns['<入口>'][2], look): return f'入口直接调查找 {look}（没经过先看上次命中项的访问函数）'
+        fast = [k for k, v in fns.items() if not v[0] and k != '<入口>' and calls(v[2], look)]
+        got = sum(calls(fns['<入口>'][2], k) for k in fast)
+        want = n * len(re.findall(r'\n(?:fragment|vertex|kernel) ', msl))   # 顶点一份 MSL 有几个入口（各种取顶点的写法），每个都带整个函数体
+        return None if len(fast) == 1 and got == want else f'调查找的内联访问函数 {fast}，入口调它们 {got} 次，应 1 个、{want} 次'
+    return per_platform(f)
+POOL3 = [LDC64(8, 0x510), LDG64(10, 8), LDGO(0, 10, 0), LDGO(1, 10, 4), LDGO(2, 10, 8), MOVI(3, 0)]
+refl('多处池表读（片元）：查找只一份、Mac 内联的循环 / iOS 不内联、不带私有字；访问的快路内联', True, POOL3, pool_split(3),
      '3 处地址取自内存的全局读：修前不内联的整个查表函数带上次命中项的线程引用、入口调 3 次（调用点存栈取栈）')
-def vec_pieces(msl, j):
-    fns = msl_fns(msl)
-    slow = [k for k, v in fns.items() if v[0]]
-    if len(slow) != 1: return f'不内联的函数应有 1 个，实有 {len(slow)}'
+refl('多处池表读（顶点）：查找只一份、不内联、不带私有字；访问的快路内联', True, vs_shader(POOL3 + [inst(0x322, ra=(24, RZ), rb=(32, 0), off=(40, 0x70), size=(74, 3), v=(64, RZ))]), pool_split(3),   # AST a[0x70..0x7c] ← R0..R3
+     '顶点一支上百处查表，查找不能就地展开（实测网格管线编 5 秒以上）')
+@per_platform
+def vec_pieces(msl, j, mac):
+    fns = msl_fns(msl); look, bad = pool_lookup(msl, fns, mac)
+    if bad: return bad
+    slow = [look]
     entry = fns['<入口>'][2]
     used = {k: calls(entry, k) for k in fns if k != '<入口>' and calls(entry, k)}
     full = [k for k in used if calls(fns[k][2], slow[0])]
