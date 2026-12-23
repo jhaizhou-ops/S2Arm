@@ -714,9 +714,10 @@ refl('多处池表读（顶点）：查找只一份、不内联、不带私有�
 def vec_pieces(msl, j):
     fns = msl_fns(msl); look, bad = pool_lookup(msl, fns)
     if bad: return bad
+    slow = [look]
     entry = fns['<入口>'][2]
     used = {k: calls(entry, k) for k in fns if k != '<入口>' and calls(entry, k)}
-    full = [k for k in used if calls(fns[k][2], look)]
+    full = [k for k in used if calls(fns[k][2], slow[0])]
     piece = [k for k in used if k not in full]
     if [used[k] for k in full] != [1]: return f'入口调查表的访问函数 {[(k, used[k]) for k in full]}，应 1 个调 1 次（第一个字）'
     if [used[k] for k in piece] != [3]: return f'入口调不查表的访问函数 {[(k, used[k]) for k in piece]}，应 1 个调 3 次（后三个字）'
