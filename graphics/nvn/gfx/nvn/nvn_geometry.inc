@@ -623,11 +623,17 @@ static int mesh_stage_reads_images(NvShader *sh) {
         default: break; }
     return 0;
 }
+static int binding_samples_rt_since(__unsafe_unretained NvShader *sh, int i) {
+    rt_id t;
+    if (g_rt_since_n > 64) return 1;
+    if (g_rt_since_n && binding_tex_id(sh, i, &t)) for (int j = 0; j < g_rt_since_n; j++) if (rt_id_same(&g_rt_since[j], &t)) return 1;
+    return 0;
+}
 // Whether the stage reads a texture that was an attachment since the last full consumer barrier (g_rt_since). Only plain slots are compared, any other way to a texture counts as reading one.
 //   What it reads through buffers and the raw pool table is g_mem_since's
 static int mesh_stage_samples_rt(__unsafe_unretained NvShader *sh) {
     if (sh) for (int i = 0; i < sh->rf.nb; i++) switch (sh->rf.b[i].kind) {
-        case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_IMG: if (g_rt_since_n > 64 || binding_samples_rt(sh, i, g_rt_since, g_rt_since_n)) return 1; break;
+        case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_IMG: if (binding_samples_rt_since(sh, i)) return 1; break;
         case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_IMGU: case NVN_RB_IMGA: case NVN_RB_TBUFU: return 1;
         default: break; }
     return 0;

@@ -230,11 +230,38 @@ int main(int argc,char **argv) {
                         {"whole texture pool: waits",NVN_RB_TEXP,1,0,1,78,1},
                         {"pass began with the full barrier: no wait",NVN_RB_IMG,0,1,1,77,0} };
                     for(unsigned i=0;i<sizeof t/sizeof *t;i++) {
-                        ms->rf.b[0].kind=(uint8_t)t[i].kind; ms->rf.b[0].reg=3; g_pass_relaxed=t[i].relaxed; g_mem_since=t[i].mem; g_rt_since_n=t[i].n; g_rt_since[0]=t[i].ser;
+                        ms->rf.b[0].kind=(uint8_t)t[i].kind; ms->rf.b[0].reg=3; g_pass_relaxed=t[i].relaxed; g_mem_since=t[i].mem; g_rt_since_n=t[i].n; g_rt_since[0]=(rt_id){.ser=t[i].ser};
                         TestBarSpy *w=[TestBarSpy new]; mesh_wait_before(w,nil,ms); mesh_wait_before(w,nil,ms);
                         unsigned want=mesh_wait_late()?(unsigned)t[i].wait:0;
                         CHECK(w.called==want,t[i].what);   // twice asked, at most one wait a pass
                         if(want) CHECK(w.after==(NSUInteger)MTLStageAll && w.before==(NSUInteger)om,"the wait covers every earlier pass, before Object|Mesh");
+                    }
+                    // Two texture objects over one storage with one description are one Metal texture (alias_key_of): drawing through A and sampling through B reads what the pass drew
+                    pool_t *pool=calloc(1,sizeof *pool); void *mem=NULL; REQUIRE(pool && !posix_memalign(&mem,16384,1<<20)); memset(mem,0,1<<20);
+                    *pool=(pool_t){.magic=MAGIC('P','O','O','L'),.flags=NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS|NVN_MEMORY_POOL_FLAGS_GPU_CACHED,.mem=mem,.size=1<<20};
+                    static tex_t o[3];   // A, B over A's storage, C elsewhere in the pool
+                    for(int i=0;i<3;i++) { o[i].magic=MAGIC('T','E','X',0); o[i].serial=nvn_new_serial(); o[i].pool=pool; o[i].off=i==2?1<<19:0; o[i].mem=(uint8_t *)mem+o[i].off;
+                        o[i].d=(nvn_texdesc){.target=NVN_TEXTURE_TARGET_2D,.format=NVN_FORMAT_RGBA8,.width=64,.height=64,.depth=1,.levels=1,.flags=NVN_TEXTURE_FLAGS_COMPRESSIBLE|(i==1?NVN_TEXTURE_FLAGS_IMAGE:0)};
+                        nvn_tex_layout(&o[i].d,&o[i].L); nvn_be_tex_init(&o[i]); }
+                    REQUIRE(tex_mtl(&o[0])); id<MTLTexture> mb=tex_mtl(&o[1]), ma=tex_mtl(&o[0]), mc=tex_mtl(&o[2]);   // B adds the image use: both names move to the upgraded texture
+                    REQUIRE(ma && ma==mb && mc && mc!=ma && o[0].serial!=o[1].serial);
+                    // Which bindings of a pass's fragment shader leave written memory behind for a later mesh stage
+                    const struct { int kind, rw; const char *what; } wr[]={ {NVN_RB_SBUFP,1,"storage slot"}, {NVN_RB_GMEM,1,"raw pool table"}, {NVN_RB_IMG,1,"image slot"},
+                        {NVN_RB_SBUFU,1,"storage buffer whose address is in a uniform buffer"}, {NVN_RB_SBUFQ,1,"storage buffer whose address is a push constant"},
+                        {NVN_RB_TEXP,1,"image pool"}, {NVN_RB_SBUFU,0,"read-only storage buffer"}, {NVN_RB_GMEM,0,"raw pool table only read (its lookup hints are the host's)"} };
+                    for(unsigned i=0;i<sizeof wr/sizeof *wr;i++) {
+                        NvShader *fs=[NvShader new]; fs->stage=1; fs->rf.nb=1; fs->rf.b=calloc(1,sizeof *fs->rf.b); REQUIRE(fs->rf.b);
+                        fs->rf.b[0].kind=(uint8_t)wr[i].kind; fs->rf.b[0].rw=(uint8_t)wr[i].rw; NvProg *wp=[NvProg new]; wp->sh[1]=fs;
+                        g_pass_swrite=g_pass_writes=g_pass_buf_rt=g_mem_since=0; swrite_note(wp); mesh_wait_note_pass();
+                        char say[160]; snprintf(say,sizeof say,"pass with a %s binding, rw %d: memory written for later mesh stages",wr[i].what,wr[i].rw);
+                        CHECK(g_mem_since==(mesh_wait_late() && wr[i].rw),say);
+                    }
+                    g_pass_swrite=g_pass_writes=g_mem_since=0;
+                    ms->rf.b[0].kind=NVN_RB_IMG;
+                    for(int i=0;i<3;i++) {
+                        g_treg[5].t=o[i]; g_pass_relaxed=1; g_mem_since=0; g_rt_since_n=0; rt_since_add(&o[0]);
+                        TestBarSpy *w=[TestBarSpy new]; mesh_wait_before(w,nil,ms);
+                        CHECK(w.called==(unsigned)(mesh_wait_late() && i<2),i==0?"samples the attachment itself: waits":i==1?"samples the attachment through another texture object over its storage: waits":"samples another storage of the same pool: no wait");
                     }
                     g_ntreg=0; free(g_treg); g_treg=NULL; S.img[0][3]=0; g_rt_since_n=g_mem_since=g_pass_relaxed=0; free(ms->rf.b); ms->rf.b=NULL; ms->rf.nb=0;
                 }
