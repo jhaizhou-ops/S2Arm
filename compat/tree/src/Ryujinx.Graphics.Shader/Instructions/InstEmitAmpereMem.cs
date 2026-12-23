@@ -338,7 +338,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 }
 
                 Operand value = context.Load(storageKind, los[index], his[index]);
-                NoteVectorWord(context, ref first, (Operation)value.AsgOp);
+                NoteVectorWord(context, ref first, (Operation)value.AsgOp, index);
                 context.Copy(Register(x.Rd + index, RegisterType.Gpr), value);
             }
 
@@ -373,13 +373,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                 Operation store = new(Instruction.Store, storageKind, null, lo, hi, value);
                 context.Add(store);
-                NoteVectorWord(context, ref first, store);
+                NoteVectorWord(context, ref first, store, index);
             }
         }
 
         // S2Arm（11-07）：a later word of one LDG / STG .64 / .128 is noted with its first word (ResourceManager.RawVectorHeads): the access is naturally aligned, so GlobalToStorage's raw
         // pool table path looks only the first word's entry up
-        private static void NoteVectorWord(EmitterContext context, ref Operation first, Operation word)
+        private static void NoteVectorWord(EmitterContext context, ref Operation first, Operation word, int index)
         {
             if (first == null)
             {
@@ -387,7 +387,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
             else
             {
-                context.ResourceManager.RawVectorHeads[word] = first;
+                context.ResourceManager.RawVectorHeads[word] = (first, index);
             }
         }
 
