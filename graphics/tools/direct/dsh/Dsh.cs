@@ -513,11 +513,12 @@ namespace S2A.Dsh
                 if (fu != null) { plain = srcx; full = fu; }
                 ap = AllocProbe.Add("收尾·FsFout/FsAlphaMs/FsUint", ap);
                 var res = JsonNode.Parse(XIo.ReadAllText(Path.Combine(W, Key + ".res.json"))).AsObject();
-                full = DshFlat.GiantFix(full).Item1;   // 巨型着色器的尾部阶梯压平（同 dmsh_build.py giant_fix）
+                string Giant(string s) { s = DshFlat.GiantFix(s).Item1; return stage == "ps" || stage == "cs" ? PoolSearchLoop(s) : s; }   // 查找换成循环放在压平之后：压不压按源码长短定，先换会改变那个决定
+                full = Giant(full);   // 巨型着色器的尾部阶梯压平（同 dmsh_build.py giant_fix）
                 if (stage == "ps" || stage == "cs") full = NativeLod(FsSe(full));   // 采样模拟由常量开关并进主入口（FsSe）：出包不再另编 _se 变体库，宿主特化 main0 即得
                 ap = AllocProbe.Add("收尾·res 读 + GiantFix", ap);
                 Save(Key + "_b.metal", full);
-                if (PackOut && (lay != null || fu != null)) Save(Key + "_b.plain.metal", stage == "ps" || stage == "cs" ? NativeLod(FsSe(DshFlat.GiantFix(plain).Item1)) : DshFlat.GiantFix(plain).Item1);   // 出包（dsh_batch）才写
+                if (PackOut && (lay != null || fu != null)) Save(Key + "_b.plain.metal", stage == "ps" || stage == "cs" ? NativeLod(FsSe(Giant(plain))) : Giant(plain));   // 出包（dsh_batch）才写
                 ap = AllocProbe.Add("收尾·Save _b / plain", ap);
                 var entry = Search(@"(vertex|fragment|kernel)\s+\S+\s+(\w+)\s*\(", src);
                 var dr = DrvReads(src);
@@ -808,6 +809,54 @@ namespace S2A.Dsh
             if (idx.Count == 0) return msl;
             return Regex.Replace(msl, @"static inline __attribute__\(\(always_inline\)\)\n(?=[^\n{]*&\s*\w+_s(?:" + string.Join("|", idx) + @")\b)(?![^\n{]*\bthread (?!const\b))",
                 "static __attribute__((noinline))\n", RegexOptions.CultureInvariant);
+        }
+
+        // 片元 / 计算的池表查找就地放（12-23）：Apple GPU 的着色器只要留着一个函数调用，不管走不走得到都要付代价；整个查找照原样展开又太长（13 步二分写成直线，
+        //   一条网格管线编过 5 秒，见 PoolNoInline）。所以把 13 步二分写回不展开的循环再内联：结果与通知位同原函数。只换认得出的那一种函数（GetRawLookup 的签名 + 13 步二分 + 两处通知），
+        //   认不出整份不动。顶点 / 网格 / 曲面不换（每支上百处访问，展开仍编得慢）
+        static readonly Regex s_poolSearch = new(@"^static __attribute__\(\(noinline\)\)\n(?<sig>int \w+\(thread const int& (?<lo>\w+), thread const int& (?<hi>\w+), device \w+& (?<t>\w+), constant uint& (?<n>\w+)\))\n(?<body>\{\n.*?\n\}\n)",
+            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+        internal static string PoolSearchLoop(string msl)
+        {
+            var ms = s_poolSearch.Matches(msl);
+            if (ms.Count != 1) return msl;
+            var m = ms[0]; string body = m.Groups["body"].Value, t = m.Groups["t"].Value;
+            for (int step = 4096; step != 0; step >>= 1) if (Regex.Matches(body, @"int (\w+) = \w+ \+ " + step + @";\s*int \w+ = \1 \* 8;", RegexOptions.CultureInvariant).Count != 1) return msl;
+            if (Count(body, "atomic_fetch_or_explicit(") != 2 || Count(body, "return ") != 2 || !body.Contains(" & 8191", StringComparison.Ordinal) || !body.Contains(" < 256u", StringComparison.Ordinal)) return msl;
+            string W(string i) => $"{t}._m0[min({i}, last)]";
+            const string word = "(device atomic_uint*)(reinterpret_cast<device uint*>(as_type<ulong>(uint2(w, wh))))", read = "*(reinterpret_cast<device uint*>(as_type<ulong>(uint2(w, wh))))";
+            string loop = $$"""
+                {
+                    uint last = max({{m.Groups["n"].Value}} / 4, 1u) - 1u, l = uint({{m.Groups["lo"].Value}}), h = uint({{m.Groups["hi"].Value}}), chunk = (h << 11) | (l >> 21);
+                    uint hint = {{W("(chunk & 8191u) * 8u + 6u")}}, idx = hint & 8191u;
+                    if (!(idx != 0u && (hint >> 13) == chunk && h < 256u))
+                    {
+                        idx = 0u;
+                        #pragma clang loop unroll(disable)
+                        for (uint step = 4096u; step != 0u; step >>= 1)
+                        {
+                            uint c = idx + step, sh = {{W("c * 8u + 1u")}}, sl = {{W("c * 8u")}};
+                            idx = (sh < h || (sh == h && sl <= l)) ? c : idx;
+                        }
+                    }
+                    uint e = idx * 8u, el = {{W("e + 2u")}}, eh = {{W("e + 3u")}}, state = {{W("e + 7u")}};
+                    bool held = h < eh || (h == eh && l < el);
+                    if (!held)
+                    {
+                        uint dl = {{W("e + 4u")}}, dh = {{W("e + 5u")}};
+                        if (!(el == {{W("e")}} && eh == {{W("e + 1u")}} && (h < dh || (h == dh && l < dl)))) state = 0u;
+                    }
+                    if (state != 0u)
+                    {
+                        uint bit = state - 1u, base = {{W("4u")}}, w = base + ((bit >> 5) << 2), wh = {{W("5u")}} + uint(w < base), mask = 1u << (bit & 31u);
+                        if (({{read}} & mask) == 0u) atomic_fetch_or_explicit({{word}}, mask, memory_order_relaxed);
+                    }
+                    return held ? int(idx) : -1;
+                }
+
+                """.Replace("\r\n", "\n");
+            string sig = m.Groups["sig"].Value;
+            return string.Concat(msl.AsSpan(0, m.Index), "static inline __attribute__((always_inline))\n" + sig + "\n" + loop, msl.AsSpan(m.Index + m.Length));
         }
 
         // ---- first_store（上游参考实现（MIT）dmsh_build.py c8521eeb + e07cba1c）：只有派发里第一个调用做的存储（计算着色器的开场：if (-local.x == workgroup.x << log2(local size)) buf[k] = v）。
