@@ -71,6 +71,7 @@ static class Fn
                     "vs_push" => DshCompiler.VsPush(S(0)),
                     "fs_alpha_ms" => DshCompiler.FsAlphaMs(S(0)),
                     "fs_fout" => DshCompiler.FsFout(S(0)),
+                    "early_hint" => DshCompiler.EarlyHint(S(0), S(1).Split(',').Select(b => (object)new PyDict { ["kind"] = b.TrimEnd('!'), ["rw"] = b.EndsWith('!') }).ToList()).Item1,   // "gmem_map,sbuf!"：绑定种类，! = 会写
                     "fs_uvx" => DshCompiler.FsUvx(S(0)),
                     "fs_lb" => DshCompiler.FsLb(S(0)),
                     "native_lod" => DshCompiler.NativeLod(S(0)),

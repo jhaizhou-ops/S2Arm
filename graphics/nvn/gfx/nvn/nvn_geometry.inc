@@ -918,7 +918,7 @@ static int mtk_pack_pair_src(NSString *msrcIn, NSString *fsrcIn, NSString **out_
     }
     {
         static NSRegularExpression *rxMain0U; static dispatch_once_t onceU;
-        dispatch_once(&onceU, ^{ rxMain0U = [NSRegularExpression regularExpressionWithPattern:@"\\n(?:\\[\\[[^\\]]+\\]\\]\\s+)?fragment\\s+main0_out_u\\s+main0_u\\(" options:0 error:nil]; });
+        dispatch_once(&onceU, ^{ rxMain0U = [NSRegularExpression regularExpressionWithPattern:@"\\n(?:\\[\\[[^\\]]+\\]\\]\\s+)?fragment\\s+(?:main0_out_u\\s+main0_u|main0_out\\s+main0_late)\\(" options:0 error:nil]; });
         NSTextCheckingResult *mu = [rxMain0U firstMatchInString:fsrc options:0 range:NSMakeRange(0, fsrc.length)];
         if (mu) fsrc = [fsrc substringToIndex:mu.range.location];
     }
