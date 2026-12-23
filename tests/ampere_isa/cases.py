@@ -720,6 +720,7 @@ refl('多处池表读（片元）：查找只一份、Mac 内联的循环 / iOS 
      '3 处地址取自内存的全局读：修前不内联的整个查表函数带上次命中项的线程引用、入口调 3 次（调用点存栈取栈）')
 refl('多处池表读（顶点）：查找只一份、不内联、不带私有字；访问的快路内联', True, vs_shader(POOL3 + [inst(0x322, ra=(24, RZ), rb=(32, 0), off=(40, 0x70), size=(74, 3), v=(64, RZ))]), pool_split(3),   # AST a[0x70..0x7c] ← R0..R3
      '顶点一支上百处查表，查找不能就地展开（实测网格管线编 5 秒以上）')
+@per_platform
 def vec_pieces(msl, j, mac):
     fns = msl_fns(msl); look, bad = pool_lookup(msl, fns, mac)
     if bad: return bad
@@ -731,7 +732,7 @@ def vec_pieces(msl, j, mac):
     if [used[k] for k in full] != [1]: return f'入口调查表的访问函数 {[(k, used[k]) for k in full]}，应 1 个调 1 次（第一个字）'
     if [used[k] for k in piece] != [3]: return f'入口调不查表的访问函数 {[(k, used[k]) for k in piece]}，应 1 个调 3 次（后三个字）'
     return None if not re.search(r'_s\d+\b', fns[piece[0]][1]) else f'后三个字的函数 {piece[0]} 还带池表参数（{fns[piece[0]][1]}）'
-refl('LDG.128 原始读：只第一个字查表，后三个字用它选中的项', True, [LDC64(8, 0x510), LDG64(10, 8), LDG128(0, 10)], per_platform(vec_pieces),
+refl('LDG.128 原始读：只第一个字查表，后三个字用它选中的项', True, [LDC64(8, 0x510), LDG64(10, 8), LDG128(0, 10)], vec_pieces,
      '对齐的 16 字节在同一页、同一项（宿主的项由整页的池组成）；修前四个字各调一次整个查表函数')
 
 
