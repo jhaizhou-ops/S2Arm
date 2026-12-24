@@ -519,6 +519,11 @@ public class MainActivity extends Activity
                 error = NativeBridge.configureScalingFilter(scalingFilter);
                 if (error != 0) throw new IllegalStateException("Scaling filter configuration failed: " + error);
                 Log.i("S2Arm", "Scaling filter: " + scalingFilter);
+                // 玩家「GPU 锁频」（游戏库设置页，自动 / 关闭，缺省自动）：每次都显式交给原生，发布包也生效
+                String gpuTurboMode = GpuTurboMode.mode(display.getString(GpuTurboMode.PREF, null));
+                error = NativeBridge.configureGpuTurbo(gpuTurboMode);
+                if (error != 0) throw new IllegalStateException("GPU turbo configuration failed: " + error);
+                Log.i("S2Arm", "GPU turbo mode: " + gpuTurboMode);
                 // 玩家在游戏库「社区补丁…」里的选择（库页起局时放进 intent）：选过才设 S2A_CPATCH_ON，没选过交运行时按表缺省
                 CommunityPatchSettings.apply(getIntent());
                 // 游戏库给这款选的游戏语言（库页起局时放进 intent）：选了才设 S2A_SYSTEM_LANGUAGE、记下语言标签，一个进程只设一次。
