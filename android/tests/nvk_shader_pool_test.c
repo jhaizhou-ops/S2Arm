@@ -359,13 +359,30 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
         if (fake_cs_success >= 12 && fake_cs_success <= 17)
             code = fake_cs_success == 14 ? "AwIjBwADAQAAAAAABwAAAAAAAABHAAQABgAAACIAAAADAAAARwAEAAYAAAAhAAAAAAAAABUABAABAAAAIAAAAAAAAAAZAAkAAgAAAAEAAAAFAAAAAAAAAAAAAAAAAAAAAgAAACEAAAArAAQAAQAAAAMAAABBAAAAHAAEAAQAAAACAAAAAwAAACAABAAFAAAAAAAAAAQAAAA7AAQABQAAAAYAAAAAAAAA" :
                                          "AwIjBwADAQAAAAAABwAAAAAAAABHAAQABgAAACIAAAADAAAARwAEAAYAAAAhAAAAAAAAABUABAABAAAAIAAAAAAAAAAZAAkAAgAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAgAAACEAAAArAAQAAQAAAAMAAABBAAAAHAAEAAQAAAACAAAAAwAAACAABAAFAAAAAAAAAAQAAAA7AAQABQAAAAYAAAAAAAAA";
+        // glslangValidator -V -g0（GLSL 450）：layout(local_size_x=64) in; layout(set=2,binding=0) uniform samplerBuffer a[64];
+        // shared float f[64]; void main(){ f[gl_LocalInvocationIndex] = texelFetch(a[gl_LocalInvocationIndex],0).r; }
+        if (fake_cs_success == 18) code =
+            "AwIjBwAAAQALAAgAJAAAAAAAAAARAAIAAQAAABEAAgAuAAAAEQACALgUAAAKAAgAU1BWX0VYVF9kZXNjcmlwdG9yX2luZGV4aW5n"
+            "AAsABgABAAAAR0xTTC5zdGQuNDUwAAAAAA4AAwAAAAAAAQAAAA8ABgAFAAAABAAAAG1haW4AAAAADQAAABAABgAEAAAAEQAAAEAA"
+            "AAABAAAAAQAAAEcABAANAAAACwAAAB0AAABHAAQAEwAAACEAAAAAAAAARwAEABMAAAAiAAAAAgAAAEcABAAjAAAACwAAABkAAAAT"
+            "AAIAAgAAACEAAwADAAAAAgAAABYAAwAGAAAAIAAAABUABAAHAAAAIAAAAAAAAAArAAQABwAAAAgAAABAAAAAHAAEAAkAAAAGAAAA"
+            "CAAAACAABAAKAAAABAAAAAkAAAA7AAQACgAAAAsAAAAEAAAAIAAEAAwAAAABAAAABwAAADsABAAMAAAADQAAAAEAAAAZAAkADwAA"
+            "AAYAAAAFAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAbAAMAEAAAAA8AAAAcAAQAEQAAABAAAAAIAAAAIAAEABIAAAAAAAAAEQAAADsA"
+            "BAASAAAAEwAAAAAAAAAgAAQAFQAAAAAAAAAQAAAAFQAEABgAAAAgAAAAAQAAACsABAAYAAAAGQAAAAAAAAAXAAQAGwAAAAYAAAAE"
+            "AAAAKwAEAAcAAAAdAAAAAAAAACAABAAfAAAABAAAAAYAAAAXAAQAIQAAAAcAAAADAAAAKwAEAAcAAAAiAAAAAQAAACwABgAhAAAA"
+            "IwAAAAgAAAAiAAAAIgAAADYABQACAAAABAAAAAAAAAADAAAA+AACAAUAAAA9AAQABwAAAA4AAAANAAAAPQAEAAcAAAAUAAAADQAA"
+            "AEEABQAVAAAAFgAAABMAAAAUAAAAPQAEABAAAAAXAAAAFgAAAGQABAAPAAAAGgAAABcAAABfAAUAGwAAABwAAAAaAAAAGQAAAFEA"
+            "BQAGAAAAHgAAABwAAAAAAAAAQQAFAB8AAAAgAAAACwAAAA4AAAA+AAMAIAAAAB4AAAD9AAEAOAABAA==";
         // 4：整池数组（v2 结果：贴图池 8448 项 + 采样器池 1280 项，#1594 片 8）；5：同样 8448 项但不带 pool 的普通数组（计算侧仍不接，ARRAY_UNSUPPORTED）；
         // 6：带 pool 但池长只有 1（形状不对，整份拒，走 compute_program_parse_failed 而不是 ARRAY_UNSUPPORTED）
         // 7：贴图字在游戏常量缓冲里的常量采样器（uboSlot 2 / uboOffset 160 / 池下标 260，#1594 片 10）；
         // 8：同一个计算程序三项（两个 UBO 形态 + 一个 c2 形态 slot 100 / 池下标 259）；9：UBO 形态但没有 constSampler（平铺组合句柄：TEXU + SAMPU 读同一字）；
         // 10：同 9 的 uboHandle 对象 + sampler{source:"ubo"} 写法（分离句柄的 D-H78E 结果，真机计算着色器给这一种）；
         // 11：poolMark（编译器插的整池已读标记，无客体来源，按 PMARK 自持缓冲）
-        const char *bindings = fake_cs_success == 4 ?
+        // 12：整池纹素缓冲；13：反射声称同一形状，SPIR-V 实际是普通二维图。
+        const char *bindings = fake_cs_success == 18 || fake_cs_success == 19 ?
+            "[{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"buffer-texture\",\"set\":2,\"binding\":0,\"count\":64,\"pool\":\"buffer-texture\"}]" :
+            fake_cs_success == 4 ?
             "[{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":0,\"count\":8448,\"pool\":\"texture\"},"
             "{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":1,\"count\":1280,\"pool\":\"sampler\"}]" :
             fake_cs_success == 5 ?
@@ -398,7 +415,7 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
             "[{\"stage\":\"cs\",\"kind\":\"poolMark\",\"set\":1,\"binding\":0,\"count\":1}]" :
             "[{\"stage\":\"cs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,\"rw\":true,\"cbSlot\":0,\"cbOffset\":784,\"nvnSlot\":0},"
             "{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":0,\"slot\":72,\"count\":1}]";
-        const int ver = fake_cs_success >= 4 ? 2 : 1;   // 4..11 是 v2 结果（pool / constSampler / 分离句柄字段只在 v2 里有合同）
+        const int ver = fake_cs_success >= 4 ? 2 : 1;   // 4..19 是 v2 结果（pool / constSampler / 分离句柄字段只在 v2 里有合同）
         char result[8192];
         int n = snprintf(result, sizeof result, "{\"schema\":\"s2a-direct-program-v%d\",\"content\":{\"contract\":\"s2a-direct-program-content-v%d\",\"kind\":\"compute\",\"hasUnalignedStorageBuffer\":false,\"c0Reads\":[],\"supportReads\":[],\"supportLayout\":{\"requiredSize\":16},\"stages\":[{\"stage\":\"cs\",\"spirv\":\"%s\"}],\"bindings\":%s}}", ver, ver, code, bindings);
         CHECK(n > 0 && (size_t)n < sizeof result, "compute result fixture fits");
@@ -2879,8 +2896,10 @@ static void compute_pool_test(void) {
               p->dtt[0][0] == NVN_TEXTURE_TARGET_2D + 1 && p->dcls[0][0] == 1 && p->difmt[0][0] == 33,
               "compute storage array retains layout, declaration and access (mode=%d)", mode);
     }
-    for (int mode = 4; mode <= 6; ++mode) {
-        rp_state_reset(); rp_shader_reset(); nvn_unimpl_reset(); source(); bind_pools(100); separate_fixture = 1; last_red[0] = 0;
+    const int modes[] = {4, 5, 6, 18, 19};
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
+        const int mode = modes[i];
+        rp_state_reset(); rp_shader_reset(); nvn_unimpl_reset(); source(); bind_pools(mode >= 18 ? 64 : 100); separate_fixture = 1; last_red[0] = 0;
         rp_S.skey[0][0] ^= 0xff;   // source() 把图形 VS 阶段的键也设成同一个值；错开它，日志里取错阶段的键才会被抓到（计算只认 skey[5]）
         char needle[48];   // 键是 source() 登记的那份快照的哈希前 8 字节（计算阶段键 rp_S.skey[5]，与固定来源一一对应，不能随意改）
         snprintf(needle, sizeof needle, "程序键 %02x%02x%02x%02x%02x%02x%02x%02x", rp_S.skey[5][0], rp_S.skey[5][1], rp_S.skey[5][2], rp_S.skey[5][3],
@@ -2904,6 +2923,18 @@ static void compute_pool_test(void) {
                   "plain 8448-element compute array is still rejected as array_unsupported (rc=%d loads=%d)", rc, cs_loads);
             CHECK(strstr(last_red, "stage cs descriptor array length=8448 exceeds 256") && strstr(last_red, needle),
                   "rejection line carries stage, length and the 8-byte program key (%s): %s", needle, last_red);
+        } else if (mode == 18) {
+            CHECK(!rc && cs_loads == 1 && p && p->is_compute && p->nent[0] == 1,
+                  "compute buffer-texture pool loads once (rc=%d red=%s)", rc, last_red);
+            if (!rc && p && p->nent[0] == 1) {
+                const nvn_gpu_layout_ent *t = &p->ent[0][0];
+                CHECK(t->src_kind == NVN_RB_TEXP && t->cls == NVN_GPU_RES_TBUF && t->count == 65 && t->set == 2 && t->binding == 0 &&
+                      t->stages == (1u << NVN_GPU_SH_CS) && p->dtt[0][0] == NVN_TEXTURE_TARGET_BUFFER + 1 && p->dcls[0][0] == 0,
+                      "compute buffer-texture pool: CS only, float BUFFER, TEXP, 64 + 1 dummy");
+            }
+        } else if (mode == 19) {
+            CHECK(rc == -1 && !p && !cs_loads && nvn_unimpl_count("shader", "compute_program_parse_failed") == 1 &&
+                  strstr(last_red, "Buffer-dim"), "compute buffer-texture rejects a non-buffer declaration (%s)", last_red);
         } else {   // 6：形状不对的池数组走「解析失败」的具名行，原因 + 程序键同样齐全，不记成数组未接
             CHECK(rc == -1 && !p && cs_loads == 0 && nvn_unimpl_count("shader", "compute_program_parse_failed") == 1 &&
                   nvn_unimpl_count("shader", "texture_pool_array_unsupported") == 0,

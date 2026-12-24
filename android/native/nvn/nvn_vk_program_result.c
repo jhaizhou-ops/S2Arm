@@ -884,7 +884,7 @@ static int compute_const_sampler(struct s2a_jv b, struct s2a_jv csamp, int v2, i
     if (compute_u32(us, ubo_slot) || *ubo_slot >= 16u || compute_u32(uo, ubo_off) || *ubo_off > 0xffffu || (*ubo_off & 3u)) return -1;
     return 1;
 }
-/* 整池数组绑定（pool = "texture" / "sampler" / "image"）：整个 NVN 贴图池 / 采样器池当一个描述符数组（编译器 ResolvePoolSlots，
+/* 整池数组绑定（pool = "texture" / "buffer-texture" / "sampler" / "image"）：整个 NVN 贴图池 / 采样器池当一个描述符数组（编译器 ResolvePoolSlots，
  * 着色器按运行时下标取句柄、追不到槽时的回退）。合同与图形阶段同一份（nvn_vk_program_parse 的 pool 分支）：只认 v2 的贴图或存储图像绑定、
  * 不带任何槽位来源，count 是池长 2..0xfffe（布局项 count 是 16 位，还要一项表尾 dummy）；计算侧另要求 stage 是 cs，
  * 且不带存储来源字段 / 每组字节数。形状不对整份拒，不退化成「从槽 0 起的数组」。返回 NULL = 已填好 dst，否则是拒绝原因。 */
@@ -895,7 +895,8 @@ static const char *compute_pool_binding(struct s2a_jv b, struct s2a_jv pool, int
         "bytesPerGroup" };                                                            /* spill */
     char text[16];
     struct s2a_jv extra;
-    if (s2a_jv_str(pool, text, sizeof text) || (strcmp(text, "texture") && strcmp(text, "sampler") && strcmp(text, "image")))
+    if (s2a_jv_str(pool, text, sizeof text) ||
+        (strcmp(text, "texture") && strcmp(text, "buffer-texture") && strcmp(text, "sampler") && strcmp(text, "image")))
         return "compute pool array: unknown pool kind";
     const int image = !strcmp(text, "image");
     if (!v2) return "compute pool array needs a v2 result";
@@ -921,7 +922,12 @@ static const char *compute_pool_binding(struct s2a_jv b, struct s2a_jv pool, int
         if (has_rw && s2a_jv_bool(extra, &rw)) return "compute storage image pool rw is not a boolean";
         dst->storage_writable = (uint8_t)rw;
     } else if (has_rw) return "compute pool array binding carries a slot or storage source field";
-    dst->pool = (uint8_t)(image ? 3 : strcmp(text, "texture") ? 2 : 1);
+    if (!strcmp(text, "buffer-texture")) {
+        const struct image_slot *slot = stage_image_slot(stage, (uint32_t)dst->set, (uint32_t)dst->binding);
+        if (!slot || slot->sampled_buffer != 1) return "compute buffer pool array requires a Buffer-dim image declaration";
+        dst->texel_buffer = 1;
+    }
+    dst->pool = (uint8_t)(image ? 3 : !strcmp(text, "sampler") ? 2 : 1);
     dst->count = (uint16_t)count;
     snprintf(dst->stage, sizeof dst->stage, "cs");
     dst->stage_idx = 5;   /* NVN CS index, same as the other compute bindings. */

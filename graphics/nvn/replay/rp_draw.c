@@ -5299,6 +5299,8 @@ static int dispatch_touch(const struct rp_prog *pg, int st, const nvn_gpu_view *
             if (e->access & NVN_GPU_ACC_W) return -1;   // 动态写可能触及任一目标，先兑现全部挂起清除
             // fall through
         case NVN_RB_TEXP: {
+            // 纹素缓冲表持有池镜像上的缓冲视图，按图像身份查不出它与挂起清除的重叠。
+            if (pg->dtt[0][i] == NVN_TEXTURE_TARGET_BUFFER + 1) return -1;
             const int row = pool_row(st);
             if (row < 0 || !g_ptd[row][i]) return -1;
             rd[(*nrd)++] = (rp_pass_read){.pool = g_ptd[row][i]};
