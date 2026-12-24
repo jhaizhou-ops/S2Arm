@@ -7,14 +7,15 @@ struct image_id {
     size_t pos[2];               // declaration reader / strict buffer-kind reader
     uint32_t terminal[2];        // memoized OpTypeImage ID or UINT32_MAX for unknown
     uint32_t set, binding;
-    uint8_t decorated;
+    uint8_t decorated, atomic;
+    uint32_t array_base;
 };
 struct image_slot {
     uint32_t set, binding;
     struct fd_image_declaration decl;
     uint32_t storage_count;   // 一层定长存储图像数组，0 表示不能证明
     int8_t sampled_buffer, storage_buffer;
-    uint8_t occupied;
+    uint8_t occupied, storage_atomic;
 };
 struct fd_image_index {
     size_t mask;
@@ -128,6 +129,15 @@ static struct fd_image_index *build_image_index(const struct fd_stage *stage) {
         case SpvOpTypeArray: if (count >= 3) id = q[1]; loose = count >= 4; break;
         case SpvOpTypePointer: if (count >= 4) id = q[1]; break;
         case SpvOpVariable: if (count >= 4) id = q[2]; break;
+        case SpvOpAccessChain: case SpvOpInBoundsAccessChain:
+            if (count >= 5 && q[2] < bound && q[3] < bound) ids[q[2]].array_base = q[3];
+            break;
+        case SpvOpImageTexelPointer:
+            if (count >= 6 && q[3] < bound) {
+                uint32_t base = ids[q[3]].array_base;
+                ids[base ? base : q[3]].atomic = 1;
+            }
+            break;
         case SpvOpDecorate:
             if (count >= 4) {
                 if (!q[1] || q[1] >= bound) { strict_ok = 0; break; }
@@ -165,6 +175,7 @@ static struct fd_image_index *build_image_index(const struct fd_stage *stage) {
             !(q[3] == SpvDimBuffer && (q[5] || q[6]))) {
             if (q[7] != 2) slot->sampled_buffer = q[3] == SpvDimBuffer;
             if (q[7] != 1) slot->storage_buffer = q[3] == SpvDimBuffer;
+            slot->storage_atomic = ids[id].atomic;
             if (q[7] == 2) slot->storage_count = storage_array_length(w, ids, bound, id, q);
         }
         slot->occupied = 1; slot->set = ids[id].set; slot->binding = ids[id].binding;

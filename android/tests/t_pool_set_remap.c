@@ -127,13 +127,15 @@ int main(void) {
     var(28, 2, 0); var(34, 2, 1); var(40, 3, 0);
     code[nw++] = (3u << 16) | 22u; code[nw++] = 5; code[nw++] = 32;
     image_var(28, 5, 1, 0, 0, 0);
-    e[0] = ent(2, 0, NVN_GPU_RES_TEX, NVN_RB_TEXP); e[1] = ent(2, 1, NVN_GPU_RES_SAMP, NVN_RB_SAMPP);
-    e[2] = ent(3, 0, NVN_GPU_RES_IMAGE, NVN_RB_IMGP); e[2].count = 65; e[2].access = NVN_GPU_ACC_RW; keep[2] = e[2];
-    rc = nvn_vk_pool_set_remap(NVN_GPU_SH_CS, code, nw, e, 3, 4, &out);
-    CHECK(rc == NVK_POOL_SET_OK && out && e[0].set == 4 && e[0].binding == 1512 && e[1].set == 4 && e[1].binding == 1441 &&
-          same_ents(&e[2], &keep[2], 1) && word_of(out, nw, 40, DSET) == 3 && word_of(out, nw, 40, DBIND) == 0,
-          "计算混合池：期望只搬采样两表 → rc=%d", rc);
-    free(out);
-    printf("整池改号用例：13 组，红 %d\n", g_fail);
+    for (int buffer = 0; buffer < 2; ++buffer) {
+        e[0] = ent(2, 0, NVN_GPU_RES_TEX, NVN_RB_TEXP); e[1] = ent(2, 1, NVN_GPU_RES_SAMP, NVN_RB_SAMPP);
+        e[2] = ent(3, 0, buffer ? NVN_GPU_RES_IMAGE_TBUF : NVN_GPU_RES_IMAGE, NVN_RB_IMGP); e[2].count = 65; e[2].access = NVN_GPU_ACC_RW; keep[2] = e[2];
+        rc = nvn_vk_pool_set_remap(NVN_GPU_SH_CS, code, nw, e, 3, 4, &out);
+        CHECK(rc == NVK_POOL_SET_OK && out && e[0].set == 4 && e[0].binding == 1512 && e[1].set == 4 && e[1].binding == 1441 &&
+              same_ents(&e[2], &keep[2], 1) && word_of(out, nw, 40, DSET) == 3 && word_of(out, nw, 40, DBIND) == 0,
+              "计算混合池 buffer=%d：期望只搬采样两表 → rc=%d", buffer, rc);
+        free(out);
+    }
+    printf("整池改号用例：14 组，红 %d\n", g_fail);
     return g_fail ? 1 : 0;
 }

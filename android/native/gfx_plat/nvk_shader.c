@@ -1559,8 +1559,10 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
     //   nvn_backend.h nvn_gpu_pool_*）；资源半边分开（贴图池只是贴图、采样器池只是采样器），回放按池建快照绑（rp_draw.c）。
     //   贴图池里声明为纹理缓冲（texel_buffer，SPIR-V Dim=Buffer）时类别是 NVN_GPU_RES_TBUF，池表写 UNIFORM_TEXEL_BUFFER 描述符数组。
     if (b->kind == 3 && b->pool == 3) {
-        if (b->stage_idx != 5 || b->texel_buffer || b->count < 2 || b->count >= 0xffff) return 0;
-        e->cls = NVN_GPU_RES_IMAGE; e->src_kind = NVN_RB_IMGP;
+        if (b->stage_idx != 5 || b->count < 2 || b->count >= 0xffff) return 0;
+        e->cls = b->texel_buffer ? NVN_GPU_RES_IMAGE_TBUF : NVN_GPU_RES_IMAGE;
+        e->src_kind = NVN_RB_IMGP;
+        if (b->storage_atomic) e->access |= NVN_GPU_ACC_ATOMIC;
         e->count = (uint16_t)(b->count + 1);
         if (b->storage_writable) e->access |= NVN_GPU_ACC_W;
         return 1;

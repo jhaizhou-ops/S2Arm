@@ -1,0 +1,88 @@
+diff --git a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
+index cd9d0c4c208294392f41ac8c9c7e033f768e308e..373b2d02ec6aadb3ccfe7c9766da110f0c9a44e7 100644
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
+@@ -1,3 +1,4 @@
++// S2Arm modification: track the storage texel buffer capability per module.
+ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+ using Ryujinx.Graphics.Shader.StructuredIr;
+ using Ryujinx.Graphics.Shader.Translation;
+@@ -101,6 +102,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+         public bool WasNonUniformAccessDeclared { get; set; }
+         // S2A：非一致索引的纹素缓冲数组（整池纹素缓冲回退）另要 UniformTexelBufferArrayNonUniformIndexing，每个模块只声明一次
+         public bool WasTexelBufferNonUniformDeclared { get; set; }
++        public bool WasStorageTexelBufferNonUniformDeclared { get; set; }
+ 
+         public CodeGenContext(
+             StructuredProgramInfo info,
+diff --git a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+index 16f71b1c8000159d22ef3315b1fed613ef3e0b7e..ee6c72bb45006255c4ca82f58b210b83389656ac 100644
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -1,3 +1,4 @@
++// S2Arm modification: declare descriptor indexing for storage texel buffers and preserve the indexed image pointer type.
+ // S2Arm modification: handle TXQ depth of a non-array 2D or cube image.
+ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+ using Ryujinx.Graphics.Shader.StructuredIr;
+@@ -660,6 +661,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             }
+         }
+ 
++        // S2Arm: storage texel arrays use a separate descriptor indexing capability from storage images.
++        private static void MarkStorageNonUniform(CodeGenContext context, SpvInstruction image, SamplerType type)
++        {
++            MarkNonUniform(context, image);
++            if ((type & SamplerType.Mask) == SamplerType.TextureBuffer &&
++                context.HostCapabilities.SupportsShaderNonUniformIndexing && !context.WasStorageTexelBufferNonUniformDeclared)
++            {
++                context.AddCapability(Capability.StorageTexelBufferArrayNonUniformIndexing);
++                context.WasStorageTexelBufferNonUniformDeclared = true;
++            }
++        }
++
+         private static OperationResult GenerateImageAtomic(CodeGenContext context, AstOperation operation)
+         {
+             AstTextureOperation texOp = (AstTextureOperation)operation;
+@@ -685,8 +698,8 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             {
+                 SpvInstruction textureIndex = Src(AggregateType.S32);
+ 
+-                image = context.AccessChain(imagePointerType, image, textureIndex);
+-                MarkNonUniform(context, image);
++                image = context.AccessChain(declaration.ImagePointerType, image, textureIndex);
++                MarkStorageNonUniform(context, image, texOp.Type);
+             }
+ 
+             int coordsCount = texOp.Type.Dimensions;
+@@ -764,13 +777,13 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                 SpvInstruction textureIndex = Src(AggregateType.S32);
+ 
+                 image = context.AccessChain(declaration.ImagePointerType, image, textureIndex);
+-                MarkNonUniform(context, image);
++                MarkStorageNonUniform(context, image, texOp.Type);
+             }
+ 
+             image = context.Load(declaration.ImageType, image);
+             if (isIndexed)
+             {
+-                MarkNonUniform(context, image);
++                MarkStorageNonUniform(context, image, texOp.Type);
+             }
+ 
+             int coordsCount = texOp.Type.Dimensions;
+@@ -831,13 +844,13 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                 SpvInstruction textureIndex = Src(AggregateType.S32);
+ 
+                 image = context.AccessChain(declaration.ImagePointerType, image, textureIndex);
+-                MarkNonUniform(context, image);
++                MarkStorageNonUniform(context, image, texOp.Type);
+             }
+ 
+             image = context.Load(declaration.ImageType, image);
+             if (isIndexed)
+             {
+-                MarkNonUniform(context, image);
++                MarkStorageNonUniform(context, image, texOp.Type);
+             }
+ 
+             int coordsCount = texOp.Type.Dimensions;

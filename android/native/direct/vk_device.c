@@ -973,6 +973,9 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
         descriptor_enabled.descriptorBindingPartiallyBound = VK_TRUE;
         descriptor_enabled.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         descriptor_enabled.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+        // 只为支持的设备开这两位，普通采样池不以存储纹素缓冲能力为前提。
+        descriptor_enabled.shaderStorageTexelBufferArrayDynamicIndexing = descriptor_supported.shaderStorageTexelBufferArrayDynamicIndexing;
+        descriptor_enabled.shaderStorageTexelBufferArrayNonUniformIndexing = descriptor_supported.shaderStorageTexelBufferArrayNonUniformIndexing;
         // 纹素缓冲数组的两位可选：整池纹素缓冲（翻译器对 Dim=Buffer 数组声明 UniformTexelBufferArrayNonUniformIndexing）要它；
         //   不支持的设备照常启动，整池纹素缓冲表具名拒建（backend_vulkan_pool.inc）
         if (out->descriptor_indexing_tbuf_nonuniform) {
@@ -1225,6 +1228,8 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
              has_cache_ctl, cache_ctl_supported.pipelineCreationCacheControl == VK_TRUE,
              want_cache_ctl, out->pipeline_creation_cache_control_enabled);
     out->descriptor_indexing_enabled = descriptor_enable;
+    out->storage_tbuf_dynamic_enabled = descriptor_enable && descriptor_enabled.shaderStorageTexelBufferArrayDynamicIndexing;
+    out->storage_tbuf_nonuniform_enabled = descriptor_enable && descriptor_enabled.shaderStorageTexelBufferArrayNonUniformIndexing;
     out->tbuf_array_indexing_enabled = descriptor_enable && out->descriptor_indexing_tbuf_nonuniform;
     S2A_DLOG("[s2a] vk descriptor indexing: ext_state=%d queried=%d runtime=%d partial=%d sampled_nonuniform=%d "
              "storage_nonuniform=%d tbuf_nonuniform=%d/%d variable_count=%d sampled_update_after_bind=%d enabled=%d "

@@ -209,7 +209,7 @@ namespace S2A.DirectCompiler
                     if (allocator.Bindings.Any(b => b.Kind == "image" && b.Count > 1))
                     {
                         ResolvePoolSlots(new() { (cs, shader, accessor) }, allocator);
-                        if (allocator.Bindings.Any(b => b.Pool == "image"))
+                        if (allocator.Bindings.Any(b => b.Pool is "image" or "buffer-image"))
                             shader = EmitImagePoolTail(profile, program, cs, accessor, allocator, shader);
                     }
                     int limit = profile.Caps.MaximumComputeSharedMemorySize;
@@ -341,7 +341,7 @@ namespace S2A.DirectCompiler
                 }
             foreach (var entry in translated)
                 ValidateSpirv(entry.stage, entry.shader, entry.accessor, allocator, profile, kindCheck, program.StageOf("gs") != null);
-            if (!allocator.Bindings.Any(b => b.Pool == "image")) ResolvePoolSlots(translated, allocator);
+            if (!allocator.Bindings.Any(b => b.Pool is "image" or "buffer-image")) ResolvePoolSlots(translated, allocator);
             ResolveStorageSlots(translated, allocator);
 
             bool v2 = allocator.Bindings.Any(b => b.SamplerSlot >= 0 || b.ConstSampler >= 0 || b.Pool != null);   // 新字段（samp_slot / constSampler / pool）都按 v2 写：v1 宿主不认就整份拒
@@ -539,7 +539,7 @@ namespace S2A.DirectCompiler
             for (int i = 0; i < physical.Bindings.Count; i++)
             {
                 DirectBinding a = allocator.Bindings[i], b = physical.Bindings[i];
-                int extra = a.Pool is "image" or "texture" or "buffer-texture" ? 1 : 0;
+                int extra = a.Pool is "image" or "buffer-image" or "texture" or "buffer-texture" ? 1 : 0;
                 if (a.Kind != b.Kind || a.Source != b.Source || a.Set != b.Set || a.Binding != b.Binding || a.Count + extra != b.Count)
                     throw new DirectCompileException("SPIRV_INVALID", "cs: image pool padding changed binding " + i);
             }
@@ -579,12 +579,13 @@ namespace S2A.DirectCompiler
                     {
                         if (binding.Stage != "cs")
                             throw new DirectCompileException("UNSUPPORTED_PROGRAM", binding.Stage + ": graphics storage image pool is not implemented");
-                        if ((resolved.Type & SamplerType.Mask) == SamplerType.TextureBuffer || binding.Source == "buffer-image")
-                            throw new DirectCompileException("UNSUPPORTED_PROGRAM", "cs: buffer storage image pool is not implemented");
+                        bool buffer = (resolved.Type & SamplerType.Mask) == SamplerType.TextureBuffer;
+                        if (buffer != (binding.Source == "buffer-image"))
+                            throw new DirectCompileException("SPIRV_INVALID", "cs: storage image pool source mismatch");
                         int length = Math.Max(2, entry.accessor.TexturePoolLength);
                         if (resolved.ArrayLength != length || length >= 0xffff)
                             throw new DirectCompileException("UNSUPPORTED_PROGRAM", "cs: invalid storage image pool length " + resolved.ArrayLength);
-                        binding.Pool = "image";
+                        binding.Pool = buffer ? "buffer-image" : "image";
                         binding.Slot = -1;
                         binding.Writable = (resolved.Flags & (TextureUsageFlags.ImageStore | TextureUsageFlags.ImageAtomic)) != 0;
                         continue;
@@ -943,7 +944,7 @@ namespace S2A.DirectCompiler
                 if (binding.SamplerSlot >= 0) writer.WriteNumber("samp_slot", binding.SamplerSlot);
                 if (binding.ConstSampler >= 0) writer.WriteNumber("constSampler", binding.ConstSampler);
                 if (binding.Pool != null) writer.WriteString("pool", binding.Pool);   // 整池数组（ResolvePoolSlots）：没有 slot，宿主按池建快照
-                if (binding.Pool == "image") writer.WriteBoolean("rw", binding.Writable);
+                if (binding.Pool is "image" or "buffer-image") writer.WriteBoolean("rw", binding.Writable);
                 if (binding.Kind == "spill") writer.WriteNumber("bytesPerGroup", binding.SpillBytesPerGroup);
                 if (binding.Kind == "texture" && binding.UboSlot >= 0 && binding.UboSamplerSlot >= 0)
                 {
