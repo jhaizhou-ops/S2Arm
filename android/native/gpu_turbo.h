@@ -14,6 +14,9 @@ void s2a_gpu_turbo_set_surface(int present);
 void s2a_gpu_turbo_stop(void);
 // 回放后端接受主呈现时登记该帧的最终周期。
 void s2a_gpu_turbo_present(uint64_t period_ns);
+// 玩家开关：0 = 关闭（S2A_TURBO_OFF），非 0 = 自动（S2A_TURBO_AUTO）；发布包也生效。
+// 调试入口打开且显式设了 debug.s2a.gputurbo 时，调试属性优先。
+void s2a_gpu_turbo_set_player_mode(int auto_mode);
 #ifdef S2A_GPU_TURBO_TEST
 // 宿主测试：线程与判定的观测口，以及整套状态复位（必须在已停之后调）。
 uint64_t s2a_gpu_turbo_test_ticks(void);        // 已完成的判定周期数（一个周期的全部事做完才加）
