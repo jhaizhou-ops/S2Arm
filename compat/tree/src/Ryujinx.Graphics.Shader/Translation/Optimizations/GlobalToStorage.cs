@@ -1,3 +1,4 @@
+// S2Arm: route guarded cx reads directly through the raw memory pool table.
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
 using System.Collections.Generic;
@@ -370,7 +371,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
         private static bool IsGlobalMemory(StorageKind storageKind)
         {
-            return storageKind is StorageKind.GlobalMemory or
+            return storageKind is StorageKind.BindlessConstantBuffer or
+                   StorageKind.GlobalMemory or
                    StorageKind.GlobalMemoryS8 or
                    StorageKind.GlobalMemoryS16 or
                    StorageKind.GlobalMemoryU8 or
@@ -395,6 +397,16 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             LinkedListNode<INode> node)
         {
             Operation operation = node.Value as Operation;
+
+            // A cx descriptor already provides the base. Its offset may itself come from a cbuf:
+            // neither the single-target search nor the phi walk may treat it as a storage base.
+            if (operation.StorageKind == StorageKind.BindlessConstantBuffer)
+            {
+                return TryGenerateRawStorageOp(gtsContext, resourceManager, gpuAccessor, block, operation, out int rawId)
+                    ? GenerateCallStorageOp(node, operation, null, rawId)
+                    : null;
+            }
+
             Operand globalAddress = operation.GetSource(0);
             SearchResult result = FindUniqueBaseAddressCb(gtsContext, block, globalAddress, needsOffset: true);
 
@@ -723,8 +735,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             //   and the count ran past the record into the next one's arguments (a draw the GPU cannot finish). Addresses in no pool are still read as 0 and not written.
             if (targetCbs.Count == 0)
             {
-                gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
-
                 return TryGenerateRawStorageOp(gtsContext, resourceManager, gpuAccessor, block, operation, out functionId);
             }
 
@@ -903,6 +913,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operation operation,
             out int functionId)
         {
+            gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
             functionId = 0;
 
             // A later word of a vector access right after the access's earlier words (the same block, no other raw access in between): the cache holds the entry its first word chose,
@@ -982,6 +993,15 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operand deltaLow = Local();
             Operand deltaHigh = Local();
             Operand lblSkip = Label();
+
+            // Test the descriptor bound before even probing the cache or marking a pool resident.
+            // StorageKind is part of the helper cache key: ordinary LDG helpers still take two arguments.
+            if (operation.StorageKind == StorageKind.BindlessConstantBuffer)
+            {
+                inArgumentsCount = 3;
+                context.BranchIfTrue(lblSkip, context.ICompareEqual(Argument(2), Const(0)));
+                addrLow = context.BitwiseAnd(addrLow, Const(~3)); // As for LDC, extract byte / half from its word.
+            }
 
             context.Copy(deltaLow, Cached(RawCacheDeltaLow));
             context.Copy(deltaHigh, Cached(RawCacheDeltaHigh));
@@ -1278,6 +1298,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             nameBuilder.Append(baseOp.StorageKind switch
             {
+                StorageKind.BindlessConstantBuffer => "Cx",
                 StorageKind.GlobalMemoryS8 => "S8",
                 StorageKind.GlobalMemoryS16 => "S16",
                 StorageKind.GlobalMemoryU8 => "U8",
