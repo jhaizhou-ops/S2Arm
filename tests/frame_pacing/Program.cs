@@ -88,6 +88,12 @@ static class Program
         Near(0, FramePacingPolicy.MinimumPresentationInterval(0, 0), "unlimited preserves guest swapInterval=0");
         Near(3f / 60, FramePacingPolicy.MinimumPresentationInterval(3f / 60, 0), "unlimited preserves slower guest timing");
 
+        Check(S2AFramePacing.WaitVsync == null, "WaitVsync defaults to null");
+        Func<int, bool> stub = timeoutMs => timeoutMs == 34;
+        S2AFramePacing.WaitVsync = stub;
+        Check(ReferenceEquals(S2AFramePacing.WaitVsync, stub) && S2AFramePacing.WaitVsync(34), "WaitVsync hook can be wired");
+        S2AFramePacing.WaitVsync = null;
+
         Console.WriteLine("Frame pacing policy and SurfaceFlinger swap interval behavior passed.");
         return 0;
     }

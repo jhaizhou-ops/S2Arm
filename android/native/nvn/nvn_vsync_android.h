@@ -13,6 +13,8 @@ extern "C" {
 int  s2a_android_link_active(void);                              // 门开且节拍源可用
 int  s2a_android_link_wait_tick(int vsyncs, uint64_t timeout_ns); // 1 = 等到了；0 = 超时/不可用（调用方回退自己的 60Hz 时钟）
 void s2a_android_link_stop(void);                                // 停节拍（退后台/停局）；没在跑则无操作
+int      s2a_android_composer_wait_vsync(uint64_t timeout_ns);   // 1 = 按 60Hz 档真实硬件显示拍放行；0 = 关/非60Hz屏/收敛中/超时（回退内置计时器）
+uint64_t s2a_android_composer_vsync_period_ns(void);             // 合成器硬件节拍已收敛且在 [16.4ms, 16.9ms] 时返回实测周期 ns，否则 0
 
 // ---- 宿主测试替身（-DS2A_VSYNC_TEST 时模块调用这两个符号）----
 // NDK 真类型：设备编进 NDK 真头；宿主由 CMake -idirafter 本机 NDK sysroot 编同一份真头
@@ -34,6 +36,7 @@ struct s2a_vs_ops {                                        // dlsym 解析出的
 };
 #ifdef S2A_VSYNC_TEST
 int s2a_vsync_test_enabled(void);                // 替身门值（1/0）
+int s2a_vsync_test_composer_enabled(void);       // 替身合成器硬件节拍门值（1/0）
 void *(*s2a_vsync_test_dlsym(void))(const char *name); // 替身符号查找（NULL=源缺席；表项名须为真头声明过的标识符）
 #endif
 

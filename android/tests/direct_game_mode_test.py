@@ -29,7 +29,12 @@ static int g_hz = 60;
 static void present_cfg(const win_t *o) { (void)o; }
 static int present_itv(const win_t *o) { return o->interval > 0 ? o->interval : 1; }
 static uint64_t now_ns(void) { return 1000000000; }
-static uint64_t nvn_fps_period_ns(uint64_t input) { return input; }
+static uint64_t composer_ns;
+static uint64_t s2a_android_composer_vsync_period_ns(void) { return composer_ns; }
+static int deterministic;
+static int dm_detclock_enabled(void) { return deterministic; }
+static uint64_t limit_ns;
+static uint64_t nvn_fps_period_ns(uint64_t input) { return input < limit_ns ? limit_ns : input; }
 uint64_t s2a_android_limit_frame_period(uint64_t input);
 void s2a_android_set_battery_limit(int enabled);
 void s2a_android_present_note(uint64_t period_ns);
@@ -64,6 +69,22 @@ int main(void) {
     check(1,60,3,50000000,"native 20 stays 20");
     check(1,0,0,33333334,"unbounded capped");
     check(0,0,0,0,"unbounded restored");
+    // 合成器锁到真实 60 Hz 档硬件显示拍时，NVN 单拍同步对齐，其余档位 / 开关 / 上限优先覆盖
+    composer_ns=16578000;
+    check(0,60,1,16578000,"composer live period");
+    check(0,60,2,33333333,"composer skips interval 2");
+    check(1,60,1,33333334,"battery overrides composer period");
+    limit_ns=16666667;
+    check(0,60,1,16666667,"explicit fps limit overrides composer period");
+    limit_ns=0;
+    deterministic=1;
+    check(0,60,1,16666666,"detclock overrides composer period");
+    deterministic=0;
+    composer_ns=8333333;
+    check(0,60,1,16666666,"120Hz composer period ignored");
+    composer_ns=0;
+    check(0,60,1,16666666,"composer period disabled");
+    check(0,0,0,0,"reset present note");
     // A3 投票源：登记的正是最终周期（含省电档上限）
     s2a_android_set_battery_limit(1); g_hz=60; win_t w={1};
     if (s2a_android_present_ns() != 0) { fputs("present note leaked across checks\n", stderr); fail++; }

@@ -45,6 +45,9 @@ namespace S2A.Android.Aot
         // 手机六轴 / 震动（#528 第 10 项，android/native/phone_feedback.c）：宿主函数地址登记给服务层（主程序句柄查不到本库导出）
         [DllImport("s2a_native")] private static extern void s2a_android_pad_feedback(InputPump.HostFeedback* hooks);
         [DllImport("s2a_native")] private static extern void s2a_android_pads(InputPump.HostPads* hooks);
+        [DllImport("s2a_native")] private static extern int s2a_android_composer_wait_vsync(ulong timeoutNs);
+        private static bool WaitComposerVsync(int timeoutMs) =>
+            timeoutMs > 0 && s2a_android_composer_wait_vsync((ulong)timeoutMs * 1_000_000UL) != 0;
 
         [UnmanagedCallersOnly]
         [DynamicDependency("get_SurfaceFlinger", typeof(Ryujinx.HLE.HOS.Horizon))]
@@ -366,6 +369,8 @@ namespace S2A.Android.Aot
 
                 stage = ServiceError.Initialize;
                 EnsureStarting();
+                if (directSession != null || _direct)
+                    Ryujinx.HLE.HOS.Services.SurfaceFlinger.S2AFramePacing.WaitVsync = WaitComposerVsync;
                 Exports.Initialize(configuration);
                 Console.Error.WriteLine($"[s2a] 游戏显示宽高比：Surface {display.Width}x{display.Height} → {Ryujinx.HLE.S2ADisplay.Aspect:0.0000}（高度按主机模式）");
                 _gpu?.ThrowIfFailed();
@@ -552,6 +557,7 @@ namespace S2A.Android.Aot
 
         private static void StopGpu()
         {
+            Ryujinx.HLE.HOS.Services.SurfaceFlinger.S2AFramePacing.WaitVsync = null;
             // 拆线程 auto 接过的出图间隔回调先解挂（metrics 的留给 Cleanup 原样处理），收局后 SurfaceFlinger 不再回调旧运行时
             if (_gpu is { WantsFrameInterval: true })
                 Ryujinx.HLE.HOS.Services.SurfaceFlinger.S2AFramePacing.FrameIntervalChanged = _metrics != null ? _metrics.FrameInterval : null;
@@ -639,6 +645,7 @@ namespace S2A.Android.Aot
                     // 先停并 Join 音频 worker，再让 Switch.Dispose 关闭驱动的 pause event。
                     Host.DisposeAudioForShutdown();
                     Host.Device?.Dispose();
+                    Ryujinx.HLE.HOS.Services.SurfaceFlinger.S2AFramePacing.WaitVsync = null;
                     _cleanupDone = true;
                 }
                 catch (Exception error)

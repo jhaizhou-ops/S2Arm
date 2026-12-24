@@ -196,4 +196,4 @@ internal static class Host
     }
 }
 namespace Ryujinx.Common { internal static class S2AShutdown { internal static void Request() { } } }
-namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger { internal static class S2AFramePacing { internal static Action<float> FrameIntervalChanged; } }
+namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger { internal static class S2AFramePacing { internal static Action<float> FrameIntervalChanged; internal static Func<int, bool> WaitVsync; } }

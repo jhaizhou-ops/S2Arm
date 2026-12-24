@@ -1389,6 +1389,7 @@ Java_org_s2arm_android_NativeBridge_stopGame(JNIEnv *env, jclass, jlong handle, 
     s2a_adpf_stop();
     s2a_gpu_turbo_stop();
     s2a_android_session_period_reset();
+    if (s2a_android_link_stop) s2a_android_link_stop();
     host->stop_reason = jstring_or(env, why, "game stop requested");
     host->stop_normal.store(normal == JNI_TRUE);
     // 后台冻着的客机先放开（同 Mac display_focus_publish_ex(NO, NO) 的「收尾只报不冻」）：

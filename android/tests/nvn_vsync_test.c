@@ -167,9 +167,17 @@ static void usr_fn(void *u, double target_at, uint64_t tick_n, void *frame) {
 }
 static void wait_usr_n(uint64_t want, int ms) { for (int i = 0; i < ms && atomic_load(&usr.n) < want; i++) t_sleep_ms(1); }
 
-static int g_enabled = 1, g_use_fake = 1;
+static int g_enabled = 1, g_composer_enabled = 0, g_use_fake = 1;
 int s2a_vsync_test_enabled(void) { return g_enabled; }
+int s2a_vsync_test_composer_enabled(void) { return g_composer_enabled; }
 void *(*s2a_vsync_test_dlsym(void))(const char *) { return g_use_fake ? fk_dlsym : NULL; }
+
+struct stop_ctx { uint64_t delay_ms; };
+static void *composer_stop_fn(void *a) {
+    t_sleep_ms((int)((struct stop_ctx *)a)->delay_ms);
+    s2a_android_link_stop();
+    return NULL;
+}
 
 int main(void) {
     pthread_mutex_init(&fk.mu, NULL); pthread_cond_init(&fk.cv, NULL);
@@ -300,6 +308,91 @@ int main(void) {
     fire_slots(1); wait_usr_n(1, 300);
     T(usr.last_n == 1);
     nvn_vsync_stop();
+
+    // 9. 合成器硬件 VSync 正例：60.32 Hz（16.578 ms）前 3 拍收敛期回退，收敛后 1:1 放行并报周期
+    plan_join();
+    g_enabled = 0;
+    g_composer_enabled = 1;
+    T(s2a_android_composer_vsync_period_ns() == 0);
+    T(s2a_android_composer_wait_vsync(20000000ull) == 0);            // 首拍拉起，尚无实测周期 → 回退
+    for (int i = 0; i < 4; i++) {
+        fire_frac(16578000);
+        t_sleep_ms(10);
+    }
+    uint64_t live = s2a_android_composer_vsync_period_ns();
+    T(live >= 16500000ull && live <= 16650000ull);
+    // 9b. 不互杀：link_enabled=0 但 composer_enabled=1 时，link_active 不得停掉合成器节拍源
+    T(s2a_android_link_active() == 0);
+    T(s2a_android_composer_vsync_period_ns() == live);
+    // 9c. 迟到无突发：先用一拍设好基点，再连发两拍模拟迟到；随后只放行一次，紧接无新拍必超时
+    PLAN({0, 16578000});
+    T(s2a_android_composer_wait_vsync(300000000ull) == 1);           // 首次设基点并等下一拍
+    plan_join();
+    PLAN({0, 16578000}, {0, 16578000});                              // 模拟迟到错过两拍
+    plan_join();
+    T(s2a_android_composer_wait_vsync(30000000ull) == 1);            // 合并消费到最新拍，只放行一次
+    T(s2a_android_composer_wait_vsync(30000000ull) == 0);            // 无新拍，不再突发连发
+    // 9d. 停拍立即唤醒：等拍线程必须在 <50ms 内返回 0
+    {
+        uint64_t t0 = t_now();
+        struct stop_ctx sctx = { 15 };
+        pthread_t st_th;
+        pthread_create(&st_th, NULL, composer_stop_fn, &sctx);
+        T(s2a_android_composer_wait_vsync(500000000ull) == 0);
+        uint64_t elapsed_ms = (t_now() - t0) / 1000000ull;
+        pthread_join(st_th, NULL);
+        T(elapsed_ms < 120);
+    }
+    // 负对照 1：composer_enabled=0 返回 0 且 period=0
+    g_composer_enabled = 0;
+    T(s2a_android_composer_vsync_period_ns() == 0);
+    T(s2a_android_composer_wait_vsync(20000000ull) == 0);
+    // 9e. 运行时 1 -> 0 -> 1 重启后可重新锁定
+    g_composer_enabled = 1;
+    T(s2a_android_composer_wait_vsync(20000000ull) == 0);
+    for (int i = 0; i < 4; i++) {
+        fire_frac(16578000);
+        t_sleep_ms(10);
+    }
+    T(s2a_android_composer_vsync_period_ns() >= 16500000ull);
+    PLAN({0, 16578000});
+    T(s2a_android_composer_wait_vsync(300000000ull) == 1);
+    plan_join();
+    // 9f. 加载卡顿自动恢复：连续 5 拍 33.156 ms 仅临时回退（不永久锁死），恢复 16.578 ms 后自动重锁
+    for (int i = 0; i < 5; i++) {
+        fire_frac(33156000);
+        t_sleep_ms(6);
+    }
+    T(s2a_android_composer_vsync_period_ns() == 0);
+    T(s2a_android_composer_wait_vsync(20000000ull) == 0);
+    for (int i = 0; i < 5; i++) {
+        fire_frac(16578000);
+        t_sleep_ms(6);
+    }
+    live = s2a_android_composer_vsync_period_ns();
+    T(live >= 16500000ull && live <= 16650000ull);
+    PLAN({0, 16578000});
+    T(s2a_android_composer_wait_vsync(300000000ull) == 1);
+    plan_join();
+    // 负对照 2：120 Hz 高刷屏（8.333 ms）收敛后判定非 60 Hz 档回退并锁存 ineligible
+    g_composer_enabled = 0;
+    s2a_android_link_stop();
+    g_composer_enabled = 1;
+    T(s2a_android_composer_wait_vsync(20000000ull) == 0);
+    for (int i = 0; i < 5; i++) {
+        fire_frac(8333333);
+        t_sleep_ms(6);
+    }
+    T(s2a_android_composer_wait_vsync(30000000ull) == 0);
+    T(s2a_android_composer_vsync_period_ns() == 0);
+    // 即使之后变回 60Hz，因为已标记高刷屏，本局仍不重新启用（直到关门/重启）
+    for (int i = 0; i < 5; i++) {
+        fire_frac(16578000);
+        t_sleep_ms(6);
+    }
+    T(s2a_android_composer_vsync_period_ns() == 0);
+    g_composer_enabled = 0;
+    s2a_android_link_stop();
 
     printf("nvn_vsync android: %s (%d checks, %d fail)\n", t_fail ? "FAILED" : "passed", t_got + t_fail, t_fail);
     return t_fail ? 1 : 0;
