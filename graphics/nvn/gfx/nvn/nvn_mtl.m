@@ -27893,7 +27893,19 @@ void nvn_be_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_a
 #pragma clang attribute pop
 
 // Metal 原生回放已有 tex_upgrade；共用回放通过可选入口识别支持按需换底的后端。
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 34, "核对 Metal 兼容入口与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 35, "核对 Metal 兼容入口与新版 NVN GPU 契约");
+
+// 旧 Metal 路径仍直接调用 nvn_stex，不置 NVN_GPU_CAP_SPARSE_TEX。
+nvn_gpu_rc nvn_gpu_tex_sparse_info(const nvn_gpu_tex_desc *d, nvn_gpu_sparse_info *out) {
+    (void)d;
+    if (out) *out = (nvn_gpu_sparse_info){.why = "Metal 未接通用稀疏贴图契约"};
+    return (nvn_gpu_rc){NVN_GPU_E_UNSUPPORTED};
+}
+nvn_gpu_rc nvn_gpu_tex_sparse_update(nvn_gpu_cmd c, nvn_gpu_tex t, nvn_gpu_sparse_tile *tiles, uint32_t n) {
+    (void)c; (void)t; (void)tiles; (void)n;
+    return (nvn_gpu_rc){NVN_GPU_E_UNSUPPORTED};
+}
+void nvn_gpu_sparse_phys_drop(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; }
 
 // This backend still uses its own PoolArrays implementation; the new cross-platform
 // contract is not connected to Metal replay and must fail explicitly.

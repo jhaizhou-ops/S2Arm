@@ -43,6 +43,14 @@ VkResult s2a_vk_wait_fences(VkDevice device, uint32_t n, const VkFence *fences, 
 extern "C" {
 #endif
 
+// 未驻留读零是回放契约的一部分。只查实际使用的队列，不能拿另一个族的稀疏位。
+static inline void s2a_vk_sparse_features(VkPhysicalDeviceFeatures *on, const VkPhysicalDeviceFeatures *hw,
+                                          VkQueueFlags queue, VkBool32 strict) {
+    on->sparseBinding = on->sparseResidencyImage2D =
+        hw->sparseBinding && hw->sparseResidencyImage2D && strict && (queue & VK_QUEUE_SPARSE_BINDING_BIT);
+    on->sparseResidencyAliased = on->sparseBinding && hw->sparseResidencyAliased;
+}
+
 struct s2a_vk_device {
     VkInstance instance;
     VkPhysicalDevice physical;
@@ -51,6 +59,8 @@ struct s2a_vk_device {
     VkDevice device;
     VkQueue queue;
     uint32_t queue_family;
+    PFN_vkGetDeviceImageMemoryRequirementsKHR sparse_memory_req;
+    PFN_vkGetDeviceImageSparseMemoryRequirementsKHR sparse_image_req;
     VkCommandPool command_pool;
     char driver_name[128];
     char driver_info[128];

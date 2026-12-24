@@ -113,6 +113,8 @@ s2a_gate_step bash "$android_dir/core-link/runtime-tests/buffer-scratch/run.sh"
 s2a_gate_step bash "$android_dir/core-link/runtime-tests/buffer-read/run.sh"
 # 原生 provider 归属与可选导出（显式绑定 / 苹果老入口共 11 个隔离进程，含补时两导出同一查找口径；11-01 #894 接线）
 s2a_gate_step bash "$android_dir/core-link/provider-tests/run.sh"
+# 稀疏物理页分配、分段绑定 / 退休、预算与共享。无 GPU，原生与两档 sanitizer。
+s2a_gate_step bash "$android_dir/tests/nvn_vk_sparse_heap_test.sh"
 # 两级回放队列（nvk_dq；宿主，真队列 + 真录制线程 + 记录桩）：多生产者序列 / 环回绕 / 背压 / 跨线程清空 / 两条线程同时清空 / 运行时开关；
 # TSan 零报告；六种变异（没写完就发布、清空不等、不等环里有地方、环尾长度写错、先报已读、抹掉别人的「在等」标记）都必须红在预期阶段。
 # 队列用 pthread 自旋锁（苹果系统没有）：只在 Linux 上跑，macOS 由 Linux 门禁执行。

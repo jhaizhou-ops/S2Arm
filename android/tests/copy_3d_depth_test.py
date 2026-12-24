@@ -50,7 +50,7 @@ preamble = r'''
 #include "nvn_fmt_info.h"
 #define REF_TEX 1
 #define REF_BUF 2
-struct nvn_gpu_tex_s { uint32_t w,h,depth,levels,target,layers,samples,format,nvn_format,aspect; VkImage image; int bc_decoded; };   /* bc_decoded：压缩贴图现解；本测试的贴图都不是 */
+struct nvn_gpu_tex_s { uint32_t w,h,depth,levels,target,layers,samples,format,nvn_format,aspect; VkImage image; void *sparse; int bc_decoded; };   /* bc_decoded：压缩贴图现解；本测试的贴图都不是 */
 struct nvn_gpu_buf_s { VkBuffer buffer; uint64_t size; };
 struct nvn_gpu_cmd_s { int sticky,recording,pd_reopen_bar,prefrag_war_owed,cs_owed,xfb_want,xfb_active,feedback_on,open_att_n,open_att_frag_dirty,open_att_bloom,gstore_cs_dirty,cold_barriers,in_pass,xfer_dirty,wb_active,tb_active,desw_n,bcb_active; uint32_t pd_begin; VkCommandBuffer cb; };   /* desw_n / bcb_active：批量去交织、BC 解码合批（#3054）——夹具置 0，不走合批 */
 static const struct { VkPipeline pipe; } g_d24_readback = {.pipe = VK_NULL_HANDLE};

@@ -10,7 +10,7 @@
 #define MA_STEP (256ull << 20)
 #define MA_SLOTS (1u << 17)
 static const char *const ma_names[NVK_MA_N] = {
-    "tex", "tex-bcdec", "bc-decode-dst", "bc-staging", "bc-shadow", "upload-staging", "frontend-buf", "wsi", "buf-pre", "other",
+    "tex", "tex-bcdec", "bc-decode-dst", "bc-staging", "bc-shadow", "upload-staging", "frontend-buf", "wsi", "buf-pre", "sparse", "other",
 };
 static struct { VkDeviceMemory m; uint64_t bytes; uint32_t cat; } g_ma_tab[MA_SLOTS];
 static pthread_mutex_t g_ma_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -119,6 +119,12 @@ static uint32_t ma_tex_add(const mt_key *key, uint64_t bytes, uint64_t req, uint
     ma_tex_dump_maybe();   // 台阶在这张图的 vkAllocateMemory 里越过时，表里要带上它：登记完再补报
     return i;
 }
+// 稀疏图建图实付为零。共享物理页只在首次绑定 / 最后解除时进出一次账，按首个持有桶归属。
+static void ma_sparse_delta(uint32_t bucket, int delta) {
+    pthread_mutex_lock(&g_ma_mu);
+    g_mt[bucket].bytes += delta;
+    pthread_mutex_unlock(&g_ma_mu);
+}
 static void ma_tex_dangle(uint32_t b, uint64_t bytes) {   // release 时还被引用：悬着（段 / 视图还拿着）
     pthread_mutex_lock(&g_ma_mu);
     if (b < MT_BKT) g_mt[b].dangling++;
@@ -138,7 +144,7 @@ static void ma_tex_del(uint32_t b, uint64_t bytes, int dangled) {
 }
 static _Atomic uint64_t g_mt_mut_saved;   // 建图时 nvk_rt_mutable_min 省掉 MUTABLE_FORMAT 的累计张数（backend_vulkan.c nvn_gpu_tex_create 加；tex-top 行 mut-min=）
 static void ma_tex_dump_maybe(void) {
-    enum { TOP = 15, LINE = 280 };
+    enum { TOP = 15, LINE = 352 };
     static char buf[(TOP + 1) * LINE];   // 只在持 g_ma_mu 时写；打印在锁外，靠 dumping 标志防两个线程同时用
     static int dumping;
     int nl = 0;
@@ -176,6 +182,12 @@ static void ma_tex_dump_maybe(void) {
                  (k->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ? "M" : "", (k->flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT) ? "E" : "",
                  (k->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) ? "C" : "", (k->flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) ? "A" : "",
                  mt_names[k->reason], (double)g_mt[best].req / 1048576.0, (double)g_mt[best].theo / 1048576.0);
+        if (k->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) {
+            char *line = buf + (size_t)nl * LINE;
+            size_t used = strlen(line);
+            snprintf(line + used, LINE - used, " sparse nominal=%.2fMiB bound=%.2fMiB",
+                     (double)g_mt[best].req * g_mt[best].live / 1048576.0, (double)g_mt[best].bytes / 1048576.0);
+        }
         nl++;
     }
     if (g_mt_dangling) __atomic_store_n(&g_mt_hold_pending, 1, __ATOMIC_RELAXED);
