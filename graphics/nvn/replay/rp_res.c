@@ -5070,8 +5070,9 @@ static int pool_tbuf_current(const struct pool_tbuf_ref *refs, uint32_t n) {
 
 // 整笔绑定成功后才登记。任一项失败由 rp_dispatch 统一回滚这次派发的所有表和普通可写绑定。
 // [提交] 本笔窗口里淘汰的表和它的写范围由同一个 pin 保活，锁外才能进缓冲解析。
+#pragma weak rp_post_gpu_write_source
 int rp_image_pool_register_tbuf_writes(nvn_gpu_pool_table t) {
-    if (!t || !g_rtls.pin) return 0;
+    if (!t || !g_rtls.pin || !rp_post_gpu_write_source) return 0;
     const struct pool_tbuf_ref *refs = NULL; uint32_t n = 0;
     res_mu_lock();
     for (int k = 0; k < POOL_CACHE_N; k++) if (g_pcache[k].used && g_pcache[k].t == t) {

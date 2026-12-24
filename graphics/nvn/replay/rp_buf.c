@@ -883,6 +883,7 @@ int rp_buf_tbuf_seal(nvn_gpu_cmd cmd, uint64_t sub) {
 // 只并「相交 / 首尾相接」的：并集里没有任何没被写过的字节。中间有空隙的不桥接——空隙里的镜像字节可能比游戏内存里的旧，落地会把新内容盖掉。
 static int tbuf_xobj_drain_locked(struct shadow **sp, const uint8_t *mem, uint64_t off, uint64_t len,
                                   int only_tbuf, int *waited);
+static int tbuf_xobj_hit(const struct shadow *sa, uint64_t oa, size_t na, const struct shadow *sb, uint64_t ob, size_t nb);
 
 static uint64_t gpu_write_note(uint64_t addr, uint64_t len, uint64_t copy_len, uint64_t *pool_key,
                                int *merged, unsigned source, nvn_gpu_buf mirror, uint64_t mirror_off) {
@@ -940,7 +941,7 @@ static uint64_t gpu_write_note(uint64_t addr, uint64_t len, uint64_t copy_len, u
                 }
             }
         }
-        int merge_allowed = merged && merge_on && !pool_tbuf;
+        int merge_allowed = merged && merge_on && !pool_tbuf; uint64_t newest = 0;
         if (merge_allowed && alias_count && g_gw_live) {
             if (g_act_all) merge_allowed = 0;
             else {
@@ -950,7 +951,7 @@ static uint64_t gpu_write_note(uint64_t addr, uint64_t len, uint64_t copy_len, u
                     if (o == s || !o->ngw) continue;
                     if (!self_aliased && alias_outside((uint64_t)(uintptr_t)o->mem, o->size)) continue;
                     // 另一个别名对象上有在途写：保留逐笔登记号，避免合并后与跨对象写的先后次序倒置。
-                    merge_allowed = 0;
+                    for (int k = 0; k < o->ngw; k++) if (o->gw[k].id > newest) newest = o->gw[k].id;
                 }
             }
         }
@@ -962,7 +963,7 @@ static uint64_t gpu_write_note(uint64_t addr, uint64_t len, uint64_t copy_len, u
             int hit = -1; uint64_t lo = off, hi = off + len, copy_hi = off + copy_len, old_sum = 0;   // 并集 [lo, hi)；old_sum = 被并掉的旧记录原长度之和
             for (int k = 0; s->m[mi].buf && k < s->ngw; k++) {
                 struct gpu_write *g = &s->gw[k];
-                if (g->baseline) continue;
+                if (g->baseline || g->id < newest) continue;
                 if (k == hit || g->sub != sub || g->mi != mi || g->landing || g->off > hi || lo > g->off + g->len) continue;   // 相交或首尾相接才并
                 if (g->off < lo) lo = g->off;
                 if (g->off + g->len > hi) hi = g->off + g->len;
@@ -1157,7 +1158,7 @@ static void alias_invalidate_others_locked(const struct shadow *s, uint64_t off,
         if (!o || o == s) continue;
         if (!s_aliased && alias_outside((uint64_t)(uintptr_t)o->mem, o->size)) continue;
         const int no = ns < 0 ? -1 : xo_pieces((uint64_t)(uintptr_t)o->mem, o->size, op);
-        if (ns < 0 || no < 0) { pages_invalidate_locked(o, 0, o->size, -1); continue; }
+        if (ns < 0 || no < 0) { if (tbuf_xobj_hit(s, off, (size_t)len, o, 0, (size_t)o->size)) pages_invalidate_locked(o, 0, o->size, -1); continue; }
         for (int a = 0; a < ns; a++) for (int b = 0; b < no; b++) {
             const uint64_t x0 = sp[a].phys > op[b].phys ? sp[a].phys : op[b].phys;
             const uint64_t x1 = sp[a].phys + sp[a].n < op[b].phys + op[b].n ? sp[a].phys + sp[a].n : op[b].phys + op[b].n;

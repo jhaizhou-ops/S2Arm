@@ -818,7 +818,7 @@ static void cross_object_alias(int mode) {
             CHECK(rp_buf_resolve(rp_xfer_cmd(NULL), (uintptr_t)P + 64, 130, &bp, &op) && bp);
             uint64_t kr = 0; int mr = 0;
             uint64_t dr = rp_buf_gpu_write_note_source((uintptr_t)P + 64, 130, 130, &kr, &mr, D);
-            CHECK(dr && !mr); xo_q_push(kr, dr, serial); memset(nvn_gpu_buf_cpu(bp) + op, 0x93, 130);
+            CHECK(dr && (!mr || dr > v1)); if (!mr) xo_q_push(kr, dr, serial); memset(nvn_gpu_buf_cpu(bp) + op, 0x93, 130);
             CHECK(rp_buf_resolve(rp_xfer_cmd(NULL), (uintptr_t)P, ps, &bp, &op) && bp);
             CHECK(nvn_gpu_buf_cpu(bp)[op + 1024] == 0x99 && nvn_gpu_buf_cpu(bp)[op + 2048] == 0x55);
             CHECK(rp_buf_resolve(rp_xfer_cmd(NULL), (uintptr_t)V + v0, vn, &bv, &ov) && bv);
