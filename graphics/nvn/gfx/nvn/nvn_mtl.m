@@ -13803,7 +13803,17 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
         if (hit) return &cp[i];
     }
     if (g_la_bind) for (int st = 0; st < 5; st++) if (S.bst[st] && !prog_peek_ptr(S.bst[st])) return NULL;   // 前瞻：有阶段没加载就不合成（合成经 prog_get 会现编，且空阶段会留在环里给真绘制用）
-    int i = ncp < NCMP ? g_bind_cache.ncp++ : g_bind_cache.next++ % NCMP;
+    int i;
+    if (ncp < NCMP) i = g_bind_cache.ncp++;
+    else {
+        // OP_BIND_PROGRAM uses pointer identity to invalidate the pipeline
+        // and shader arguments. Never replace its current combination in
+        // place (see nxnative #2249). Older snapshots can hold a cursor
+        // beyond one revolution.
+        i = (unsigned)g_bind_cache.next % NCMP;
+        if (&cp[i] == S.prog) i = (i + 1) % NCMP;
+        g_bind_cache.next = (i + 1) % NCMP;
+    }
     if (cp[i].serial) serial_del(cp[i].serial);
     for (int st = 0; st < 5; st++) { ck[i][st] = S.bst[st]; cs[i][st] = S.bst[st] ? S.bst[st]->serial : 0; }
     NvProg *o = bind_combine(i, nil);
