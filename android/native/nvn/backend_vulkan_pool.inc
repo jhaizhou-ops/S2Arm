@@ -26,8 +26,12 @@ static void pool_destroy_locked(struct nvn_gpu_pool_table_s *t) {
     struct nvn_gpu_pool_table_s **pp = &g.pools;
     while (*pp && *pp != t) pp = &(*pp)->next;
     if (*pp) *pp = t->next;
-    if (t->objects) for (uint32_t i = 0; i <= t->count; i++)
-        if (t->objects[i]) unref_locked(&g, t->objects[i], t->kind == NVN_GPU_POOL_SAMPLER ? REF_SAMP : REF_VIEW);
+    if (t->objects) {
+        const int typ = t->kind == NVN_GPU_POOL_SAMPLER ? REF_SAMP : REF_VIEW;
+        void *dummy = t->objects[t->count];
+        if (dummy) unref_locked(&g, dummy, typ);
+        for (uint32_t i = 0; i < t->count; i++) if (t->objects[i] && t->objects[i] != dummy) unref_locked(&g, t->objects[i], typ);
+    }
     const size_t n = (size_t)t->count + 1;
     pool_blk_put(t->uviews, n * sizeof *t->uviews); pool_blk_put(t->unext, n * sizeof *t->unext);
     pool_blk_put(t->ikey, (size_t)t->idx_cap * sizeof *t->ikey); pool_blk_put(t->ihead, (size_t)t->idx_cap * sizeof *t->ihead);
@@ -46,8 +50,10 @@ static void pool_build_index(struct nvn_gpu_pool_table_s *t) {
     if (!seen || !ik || !uv || !un || !ih) { free(seen); free(ik); free(uv); free(un); free(ih); return; }
     memset(seen, 0, (size_t)cap * sizeof *seen); memset(ik, 0, (size_t)cap * sizeof *ik);
     uint32_t nu = 0;
+    void *const dmy = t->objects[t->count];
     for (uint32_t i = 0; i < n; i++) {
         struct nvn_gpu_view_s *v = t->objects[i];
+        if (v == dmy) continue;
         const uint64_t img = v && v->tex ? (uint64_t)(uintptr_t)v->tex->image : 0, vk = (uint64_t)(uintptr_t)v;
         if (!img) continue;
         uint32_t h = pool_hash64(vk, cap);
@@ -297,15 +303,25 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
         error = pool_normalize_item(t->kind, t->sampler_integer, dummy, cls, item, &t->objects[i], &t->images[i],
                                     t->tbufs ? &t->tbufs[i] : NULL, &reason);
         if (error != NVN_GPU_OK) goto failed;
-        ref_bump(t->objects[i], type);
     }
+    { void *dummy_obj = t->objects[t->count];
+      if (dummy_obj) ref_bump(dummy_obj, type);
+      for (uint32_t i = 0; i < t->count; i++) if (t->objects[i] && t->objects[i] != dummy_obj) ref_bump(t->objects[i], type); }
     if (d->kind == NVN_GPU_POOL_IMAGE) pool_build_index(t);
     t->uid = ++g_pool_uid;
     t->next = g.pools; g.pools = t;
     pthread_mutex_unlock(&g_mu);
     *out = t; return rc(NVN_GPU_OK);
 failed:
-    pool_destroy_locked(t);
+    if (t) {
+        // 还没入链也没 bump 过对象引用：只归还数组与表本身。
+        const size_t n = (size_t)t->count + 1;
+        pool_blk_put(t->uviews, n * sizeof *t->uviews); pool_blk_put(t->unext, n * sizeof *t->unext);
+        pool_blk_put(t->ikey, (size_t)t->idx_cap * sizeof *t->ikey); pool_blk_put(t->ihead, (size_t)t->idx_cap * sizeof *t->ihead);
+        pool_blk_put(t->objects, n * sizeof *t->objects); pool_blk_put(t->images, n * sizeof *t->images);
+        pool_blk_put(t->tbufs, n * sizeof *t->tbufs);
+        free(t->changed); free(t);
+    }
     pthread_mutex_unlock(&g_mu);
     return fail(err, error, "%s", reason);
 }
@@ -412,7 +428,9 @@ nvn_gpu_rc nvn_gpu_pool_update(nvn_gpu_pool_table old, const nvn_gpu_pool_patch 
         t->images[at] = pending[i].image;
         if (t->tbufs) t->tbufs[at] = pending[i].buffer_view;
     }
-    for (uint32_t i = 0; i < count; i++) ref_bump(t->objects[i], is_image ? REF_VIEW : REF_SAMP);
+    { const int typ = is_image ? REF_VIEW : REF_SAMP; void *dummy_obj = t->objects[count - 1];
+      if (dummy_obj) ref_bump(dummy_obj, typ);
+      for (uint32_t i = 0; i + 1 < count; i++) if (t->objects[i] && t->objects[i] != dummy_obj) ref_bump(t->objects[i], typ); }
     if (prev->kind == NVN_GPU_POOL_IMAGE) pool_build_index(t);
     t->parent_uid = prev->uid;
     t->uid = ++g_pool_uid;
@@ -526,8 +544,10 @@ nvn_gpu_rc nvn_gpu_pool_bind(nvn_gpu_cmd c, nvn_gpu_stage st, uint32_t ent, nvn_
         pool_cmd_unref(c, t);
         return pool_bind_error(c, err, NVN_GPU_E_LAYOUT, "pool table type, size or set conflicts with shader layout");
     }
-    const char *limit = pool_pipeline_limit(c->pipe, c->pipe->is_gfx ? &c->pipe->key : NULL);
-    if (limit) { pool_cmd_unref(c, t); return pool_bind_error(c, err, NVN_GPU_E_UNSUPPORTED, limit); }
+    if (!c->pipe->pool_limit_checked) {
+        const char *limit = pool_pipeline_limit(c->pipe, c->pipe->is_gfx ? &c->pipe->key : NULL);
+        if (limit) { pool_cmd_unref(c, t); return pool_bind_error(c, err, NVN_GPU_E_UNSUPPORTED, limit); }
+    }
     for (uint32_t i = 0; i < c->nbinds[st]; i++)
         if (c->binds[st][i].b.ent == ent) {
             pool_cmd_unref(c, t);

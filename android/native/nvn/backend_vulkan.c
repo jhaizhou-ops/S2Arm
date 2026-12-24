@@ -505,6 +505,7 @@ struct nvn_gpu_pipe_s {
     uint8_t gpl_canon_mask;     // stage-split: bit s = set s 使用常量动态 UBO 组布局（CANON_PRE_DYN / CANON_FS_DYN）
     uint8_t has_gs;            // 带几何阶段（#3033：几何 + 遮挡查询组合不安全的设备上，绘制前结束遮挡查询）
     uint8_t has_mesh;          // 任务 / 网格图形管线：绘制走 vkCmdDrawMeshTasks*EXT
+    uint8_t pool_limit_checked; // 建管线时已核过整池绑定限额（pool_pipeline_preflight）；pool_bind 不再逐项重扫布局
     uint8_t prebuilt_for_draw;  // 发布后不变，跨多次绘制保留来源
     uint8_t warm;          // 1 = 这份对象是预热带 / 预热线程建的，真实 draw 第一次命中时计数（见 nvn_gpu_pipe_get）
     uint64_t warm_tag;     // 管线预热清单的标签（槽号 + 槽代号，见 nvn_vk_pipe_warm.h）；0 = 没设过。原子读写，随对象销毁
@@ -10265,7 +10266,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     memcpy(p->dlay, lay.dlay, sizeof p->dlay);
     memcpy(p->dsl, lay.dsl, sizeof p->dsl);
     memcpy(p->ndyn, lay.ndyn, sizeof p->ndyn);
-    { const char *limit = pool_pipeline_preflight(p, d, NULL); if (limit) { free(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "%s", limit); } }
+    { const char *limit = pool_pipeline_preflight(p, d, NULL); if (limit) { free(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "%s", limit); } p->pool_limit_checked = 1; }
     // Never compile libraries during the foreground fail-on-compile probe.
     int use_gpl = g.dev->graphics_pipeline_library_enabled &&
                   !atomic_load_explicit(&gpl_fallback_off, memory_order_relaxed) &&
@@ -11291,7 +11292,7 @@ static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pi
         }
         p->dsl[set] = p->dlay[set]->dsl;
     }
-    { const char *limit = pool_pipeline_preflight(p, NULL, sh); if (limit) { destroy_pipe_objects(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "%s", limit); } }
+    { const char *limit = pool_pipeline_preflight(p, NULL, sh); if (limit) { destroy_pipe_objects(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "%s", limit); } p->pool_limit_checked = 1; }
     VkPushConstantRange cpr;
     uint32_t ncpr = 0;
     if (sh->push_bytes) {

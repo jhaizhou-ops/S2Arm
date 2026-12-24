@@ -86,6 +86,13 @@ int nvn_plat_flag(const char *name, int dflt);
 #define NVK_TEX_GPU_LAND_DEFAULT 1
 #endif
 
+// 深度模板按需（nvk_ds_none）：开通道的那一笔不测深度、不写深度、不用模板时，这个通道不挂深度模板附件。
+// 安卓 / 鸿蒙缺省开；其它平台缺省关（保持原读数基线）。
+#if defined(__OHOS__) || defined(__ANDROID__)
+#define NVK_DS_NONE_DEFAULT 1
+#else
+#define NVK_DS_NONE_DEFAULT 0
+#endif
 // 薄通道 b：纯清除通道改通道外清（nvk_thin_clear，rp_pass.c thin_clear_outside）的缺省值：鸿蒙 / 安卓开；debug.s2a.nvk_thin_clear=0 可回退。
 #if defined(__OHOS__) || defined(__ANDROID__)
 #define NVK_THIN_CLEAR_DEFAULT 1

@@ -2447,6 +2447,12 @@ static int bind_stage_at(struct rp_rec *R, nvn_gpu_cmd c, const struct rp_prog *
     int has_tbuf = 0, npool = 0;
     // 沿用上一笔：只限图形两个阶段；存储缓冲（要同步镜像、登记 GPU 写）和贴图（视图会轮转）每笔照取
     int keep = 0;
+    // 空阶段：后端在这个阶段已经是零条时无需再发一次零绑定。此前还要求绑定状态没变、同命令段，
+    // 游戏频繁改参数时 GS/TCS/TES 空阶段仍每笔走完整构造并交后端一次零条（一帧两千多次）。
+    if (gfx && pg->nent[pi] == 0 && g_lb[pi].ok && g_lb[pi].n == 0) {
+        rp_perf_add(RP_PERF_BIND_SKIP, 1);
+        return 1;
+    }
     {   // 逐条判「整组沿用」能不能成立，并记下失败原因（读数：真机上这一条几乎从不成立，要先看清是被哪一项否掉的）
         int why = -1;
         if (gfx && !g_ind_drv_ok[st] && !(st == NVN_GPU_SH_FS && g_cold_drv.buf) && g_bind_keep[pi] && g_lb[pi].ok) {   // #941：本笔用 GPU 写出的 DRV0 的阶段不能沿用
@@ -2473,13 +2479,6 @@ static int bind_stage_at(struct rp_rec *R, nvn_gpu_cmd c, const struct rp_prog *
     if (keep && !patch_ubo && flag_read(DRAW_BIND_FAST)) {
         if (fast_items_ok(R, pg, pi, st, tv, ts)) { if (g_pipe_set) rp_perf_add(RP_PERF_KEEP_F_PIPESET, 1); rp_perf_add(RP_PERF_BIND_FAST, 1); return 1; }
         rp_perf_add(RP_PERF_KEEP_F_ITEMS, 1);
-    }
-    // 空阶段：后端手里本来就是零条时，换程序 / 代号 / 首实例都不用再发一次零条。
-    //   上一组非空（n != 0）或不可信（!ok）时仍走完整构造，必须发零条把旧绑定清掉（见绘制循环的注释）。
-    if (gfx && pg->nent[pi] == 0 && g_lb[pi].ok && g_lb[pi].n == 0 && g_bind_keep[pi] &&
-        g_lb[pi].c == c && g_lb[pi].seg == rp_seg_serial()) {
-        rp_perf_add(RP_PERF_BIND_SKIP, 1);
-        return 1;
     }
     // 部分沿用：只换了常量缓冲地址（绑定脏），或绑定状态没变、只是回放时改写过部分常量缓冲内容（整组沿用被写代号否掉）的阶段。
     //   写代号对得上或 lb_gen_clean 认定全部区间没被写过 = part_clean，常量缓冲项照旧按地址 / 长度沿用；

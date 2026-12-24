@@ -188,7 +188,7 @@ public class MainActivity extends Activity
                 return;
             }
             gameLifecycle("created");
-            getWindow().setSustainedPerformanceMode(true);
+            // 不请求持续性能模式：系统会在整个会话内压低 GPU 频率上限，实测一款 3D 游戏从 22.4 掉到 9.5 帧/秒（SM8845 / Adreno 829）。
             if (Build.VERSION.SDK_INT >= 31) {
                 android.app.GameManager gameManager = getSystemService(android.app.GameManager.class);
                 if (gameManager != null) android.util.Log.i("S2Arm", "game mode=" + gameManager.getGameMode());
