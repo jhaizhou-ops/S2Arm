@@ -117,11 +117,17 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyImage(VkCommandBuffer cb,VkImage src,VkImage
     if (n==3) memcpy(saved,r,sizeof saved);
 }
 static void image_barrier(struct nvn_gpu_cmd_s *c, struct nvn_gpu_tex_s *t, int l) { (void)c; (void)t; (void)l; }
-static void cmd_ref(struct nvn_gpu_cmd_s *c, void *p, int type) { (void)c; (void)p; (void)type; refs++; }
+static void *ref_buf, *ref_tex;
+static void cmd_ref(struct nvn_gpu_cmd_s *c, void *p, int type) {
+    (void)c; refs++;
+    if (type == REF_BUF) ref_buf = p;
+    if (type == REF_TEX) ref_tex = p;
+}
 static void xfer_batch_flush(struct nvn_gpu_cmd_s *c) { (void)c; xfer_batch_flushes++; }
 static void tex_batch_flush(struct nvn_gpu_cmd_s *c) { (void)c; tex_batch_flushes++; }
 static void tex_batch_record(struct nvn_gpu_cmd_s *c, struct nvn_gpu_buf_s *b, struct nvn_gpu_tex_s *t, const VkBufferImageCopy *bc) { (void)c; (void)b; (void)t; (void)bc; tex_batch_records++; }
-static struct { int batch_on; } g_deswizzle;   /* 批量去交织开关（backend_vulkan_deswizzle.inc）：夹具关 */
+static int tex_batch_kept;
+static void tex_batch_record_kept_tex(struct nvn_gpu_cmd_s *c, struct nvn_gpu_buf_s *b, struct nvn_gpu_tex_s *t, const VkBufferImageCopy *bc) { (void)c; (void)b; (void)t; (void)bc; tex_batch_kept++; }
 static void desw_batch_flush(struct nvn_gpu_cmd_s *c) { (void)c; xfer_batch_flushes++; }
 static void bc_batch_flush(struct nvn_gpu_cmd_s *c) { (void)c; xfer_batch_flushes++; }
 VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout layout, uint32_t n, const VkBufferImageCopy *r) { (void)cb; (void)b; (void)i; (void)layout; (void)n; copies++; last=*r; }
@@ -407,6 +413,25 @@ static int check_storage(int volume) {
     }
     return 0;
 }
+static int check_copy_refs(int source, int pool) {
+    struct nvn_gpu_tex_s t = {.w=4,.h=4,.depth=1,.levels=1,.target=NVN_TEXTURE_TARGET_2D,.layers=1};
+    struct nvn_gpu_buf_s b = {.size=64};
+    struct nvn_gpu_cmd_s c = {0};
+    const int held = source == COPY_SRC_DESWIZZLE_BATCH;
+    const int pooled = pool && (held || source == COPY_SRC_HOST_UPLOAD);
+    g.tex_upload_pool = pool;
+    refs = copies = tex_batch_records = tex_batch_kept = 0;
+    ref_buf = ref_tex = NULL;
+    copy_buf_tex_impl(&c, &b, 0, 16, 64, &t, 0, 0, NULL, COPY_FACE_DEFAULT, source);
+    g.tex_upload_pool = 0;
+    if (c.sticky || copies != !pooled || tex_batch_records != (pooled && !held) || tex_batch_kept != (pooled && held) ||
+        (pooled ? refs != 0 : (refs != (held ? 1u : 2u) || ref_buf != &b || ref_tex != (held ? NULL : &t)))) {
+        fprintf(stderr, "FAIL copy refs source=%d pool=%d refs=%u copies=%d batched=%d kept=%d\n",
+                source, pool, refs, copies, tex_batch_records, tex_batch_kept);
+        return 1;
+    }
+    return 0;
+}
 static int check_case(int direction, unsigned layer, const NVNcopyRegion *region, int expected, const char *name) {
     struct nvn_gpu_tex_s t = {.w=4,.h=4,.depth=4,.levels=3,.target=NVN_TEXTURE_TARGET_3D,.layers=1};
     struct nvn_gpu_buf_s b = {.size=128}; struct nvn_gpu_cmd_s c = {0};
@@ -436,6 +461,12 @@ static int check_case(int direction, unsigned layer, const NVNcopyRegion *region
 }
 int main(void) {
     NVNcopyRegion two_slices = {.depth=2}; int errors = 0;
+    for (int pool=0; pool<2; pool++) {
+        errors += check_copy_refs(COPY_SRC_GPU, pool);
+        errors += check_copy_refs(COPY_SRC_HOST_UPLOAD, pool);
+        errors += check_copy_refs(COPY_SRC_DESWIZZLE, pool);
+        errors += check_copy_refs(COPY_SRC_DESWIZZLE_BATCH, pool);
+    }
     for (int dir=0; dir<2; dir++) {
         errors += check_case(dir, 1, NULL, 1, "last mip slice");
         errors += check_case(dir, 2, NULL, 0, "slice beyond mip");
@@ -506,6 +537,9 @@ with tempfile.TemporaryDirectory(prefix='copy-3d-depth-') as path:
         'FAIL storage subresource 0')
     # 每个跟踪器独立误清，以及省略结账/误收只读路径，都必须各自触发行为断言。
     mutations = [
+        ('recheck-queued-tex', 'if (!tex_kept) cmd_ref(c, t, REF_TEX);', 'cmd_ref(c, t, REF_TEX);', 'FAIL copy refs source=3 pool=0'),
+        ('skip-immediate-tex', 'if (!tex_kept) cmd_ref(c, t, REF_TEX);', 'if (!desw) cmd_ref(c, t, REF_TEX);', 'FAIL copy refs source=1 pool=0'),
+        ('recheck-pooled-tex', 'if (tex_kept) tex_batch_record_kept_tex(', 'if (0 && tex_kept) tex_batch_record_kept_tex(', 'FAIL copy refs source=3 pool=1'),
         ('overclaim-epoch', 'if (all && g.cold_enabled)', 'if (g.cold_enabled)', 'FAIL scope mode=1'),
         ('clear-pending-xfer', 'if (had_xfer_bar) c->xfer_dirty = 0;', 'if (had_xfer_bar) {c->xfer_dirty=0; pd_clear_bits(c->cb,NVK_PD_W_XFER);}', 'FAIL transfer dispatch opt=1 store=0'),
         ('miss-mixed-store', 'if (c->gstore_cs_dirty) {', 'if (!had_xfer_bar && c->gstore_cs_dirty) {', 'FAIL transfer dispatch opt=1 store=1'),
