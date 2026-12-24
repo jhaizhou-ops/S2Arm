@@ -198,6 +198,9 @@ static int sp_prepare(nvn_gpu_cmd c) {
         return 1;
     }
     b->split_init = init_sparse && ni;
+    // 旧图的空洞也可能正被前段采样。第一次映射没有旧页可据以判冲突，
+    // 用与换页相同的队列依赖等前段读完；有布局转换时已由该提交发信号。
+    if (ni && !b->split_init) b->replace = 1;
     if (ni && !(b->images = calloc(ni, sizeof *b->images))) return 0;
     if (no && !(b->opaque = calloc(no, sizeof *b->opaque))) return 0;
     for (uint32_t i = 0; i < c->n_newimg; i++) {

@@ -2,6 +2,7 @@
 // Copyright 2026 S2Arm contributors
 // 后端私有。持 sp_mu；锁序 g_mu → sp_mu → 显存账。释放走 raw，绝不在页锁下 drain DQ。
 #pragma once
+#include <stdatomic.h>
 
 enum { SP_PAGE = 65536, SP_PAGES = 512, SP_KEYS = 4096, SP_MAX_BLOCKS = 64 }; // 默认硬上限 2 GiB（含热块）
 struct sp_page {
@@ -45,7 +46,12 @@ static void sp_reset(void) {
         while (sp.head[i]) sp_free_block(sp.head[i]);
     memset(&sp, 0, sizeof sp);
 }
-static struct sp_page *sp_alloc(uint32_t type) {
+// 供回放查询的可选计数器。只有页真正回到空闲表才推进；发布解绑、销毁客体对象都可能早于退休。
+static _Atomic uint64_t sp_returns;
+uint64_t nvn_gpu_sparse_return_gen(void);
+uint64_t nvn_gpu_sparse_return_gen(void) { return atomic_load_explicit(&sp_returns, memory_order_relaxed); }
+
+static struct sp_page *sp_try_alloc(uint32_t type, int *exhausted) {
     struct sp_block *b = sp.head[type];
     while (b && b->used == SP_PAGES) b = b->next;
     if (!b) {
@@ -55,6 +61,7 @@ static struct sp_page *sp_alloc(uint32_t type) {
                 if (sp.hot[i]) { sp_free_block(sp.hot[i]); break; }
         }
         if (sp.blocks >= limit) {
+            *exhausted = 1;
             sp.rejected++;
             VKLOG("【红】稀疏物理预算耗尽：%u 块，拒绑累计 %llu", limit, (unsigned long long)sp.rejected);
             return NULL;
@@ -63,7 +70,9 @@ static struct sp_page *sp_alloc(uint32_t type) {
         if (!b) return NULL;
         VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize = SP_PAGE * SP_PAGES, .memoryTypeIndex = type};
-        if (ma_alloc(sp.device, &ai, &b->memory, NVK_MA_SPARSE) != VK_SUCCESS) {
+        VkResult rc = ma_alloc(sp.device, &ai, &b->memory, NVK_MA_SPARSE);
+        if (rc != VK_SUCCESS) {
+            *exhausted = rc == VK_ERROR_OUT_OF_DEVICE_MEMORY || rc == VK_ERROR_OUT_OF_HOST_MEMORY;
             free(b);
             sp.rejected++;
             VKLOG("【红】稀疏堆分配失败，类型 %u，拒绑累计 %llu", type, (unsigned long long)sp.rejected);
@@ -85,6 +94,10 @@ static struct sp_page *sp_alloc(uint32_t type) {
     *p = (struct sp_page){.block = b, .refs = 1};
     return p;
 }
+static struct sp_page *sp_alloc(uint32_t type) {
+    int exhausted = 0;
+    return sp_try_alloc(type, &exhausted);
+}
 static struct sp_page **sp_bucket(uint64_t key, uint32_t format) {
     return &sp.keys[((key >> 16) ^ (key >> 32) ^ format) % SP_KEYS];
 }
@@ -101,6 +114,7 @@ static void sp_free_page(struct sp_page *p) {
     unsigned i = (unsigned)(p - b->pages);
     b->bits[i / 64] &= ~(UINT64_C(1) << (i % 64));
     sp.live--;
+    atomic_fetch_add_explicit(&sp_returns, 1, memory_order_relaxed);
     if (!--b->used) {
         if (sp.hot[b->type]) sp_free_block(b);
         else sp.hot[b->type] = b;
@@ -224,8 +238,15 @@ static int sp_reserve(struct sp_batch *batch, struct sp_image *im, struct sp_slo
             return NVN_GPU_OK;
         }
     }
-    struct sp_page *p = sp_alloc(im->type);
-    if (!p) return NVN_GPU_E_OOM;
+    int exhausted = 0;
+    struct sp_page *p = sp_try_alloc(im->type, &exhausted);
+    if (!p) {
+        if ((t->flags & NVN_GPU_SPARSE_OPTIONAL) && exhausted) {
+            t->flags |= NVN_GPU_SPARSE_DEFERRED;
+            return NVN_GPU_OK;
+        }
+        return NVN_GPU_E_OOM;
+    }
     if (key) {
         // 无别名设备同键新分配一页后，仍在途的旧页内容已过时，必须从键表摘除，防止后续换回原格时误判 REUSED。
         for (struct sp_page *o = *bucket, *n; o; o = n) {
@@ -284,29 +305,37 @@ static int sp_stage(struct sp_batch *batch, struct sp_image *im, nvn_gpu_sparse_
     result = NVN_GPU_OK;
     for (uint32_t i = 0; i < n; i++) {
         nvn_gpu_sparse_tile *t = &tiles[i];
-        t->flags &= ~(NVN_GPU_SPARSE_NEW | NVN_GPU_SPARSE_REUSED);
+        t->flags &= ~(NVN_GPU_SPARSE_NEW | NVN_GPU_SPARSE_REUSED | NVN_GPU_SPARSE_DEFERRED);
         struct sp_slot *slot = sp_lookup(im, t);
-        if (!slot || (t->flags & ~(NVN_GPU_SPARSE_UNMAP | NVN_GPU_SPARSE_KEEP)) ||
+        if (!slot || (t->flags & ~(NVN_GPU_SPARSE_UNMAP | NVN_GPU_SPARSE_KEEP | NVN_GPU_SPARSE_OPTIONAL)) ||
+            ((t->flags & NVN_GPU_SPARSE_OPTIONAL) && (t->share_key || t->flags != NVN_GPU_SPARSE_OPTIONAL)) ||
             ((t->flags & NVN_GPU_SPARSE_KEEP) && !t->share_key)) { result = NVN_GPU_E_ARG; break; }
         plan[i].slot = slot;
         slot->winner = i;
     }
-    for (uint32_t i = 0; result == NVN_GPU_OK && i < n; i++) {
+    // 必须初始化的尾级先拿页。独占新格可按调用方请求延后，不能把缺页当作解绑提交。
+    int full = 0;
+    for (int optional = 0; optional < 2; optional++) for (uint32_t i = 0; result == NVN_GPU_OK && i < n; i++) {
         struct sp_slot *slot = plan[i].slot;
-        if (slot->winner != i) continue;
+        if (slot->winner != i || !!(tiles[i].flags & NVN_GPU_SPARSE_OPTIONAL) != optional) continue;
         struct sp_page *prev = slot->pending ? group->changes[slot->pending - 1].page : slot->page;
-        result = sp_reserve(batch, im, slot, prev, &tiles[i], &plan[i].page);
+        if (optional && prev) { result = NVN_GPU_E_ARG; break; }
+        if (optional && full) tiles[i].flags |= NVN_GPU_SPARSE_DEFERRED;
+        else result = sp_reserve(batch, im, slot, prev, &tiles[i], &plan[i].page);
+        if (tiles[i].flags & NVN_GPU_SPARSE_DEFERRED) full = 1;
         plan[i].keep = !!(tiles[i].flags & NVN_GPU_SPARSE_KEEP);
     }
     for (uint32_t i = 0; i < n; i++) {
         if (result != NVN_GPU_OK) {
             sp_unstage(plan[i].page);
             sp_unref(plan[i].page);
-            tiles[i].flags &= ~(NVN_GPU_SPARSE_NEW | NVN_GPU_SPARSE_REUSED);
+            tiles[i].flags &= ~(NVN_GPU_SPARSE_NEW | NVN_GPU_SPARSE_REUSED | NVN_GPU_SPARSE_DEFERRED);
             continue;
         }
         struct sp_slot *slot = plan[i].slot;
         if (slot->winner != i) continue;
+        tiles[i].flags &= ~NVN_GPU_SPARSE_OPTIONAL;
+        if (tiles[i].flags & NVN_GPU_SPARSE_DEFERRED) continue;
         // 前段可能刚把新图转到 GENERAL，尚未退休。复用页也要等该段。
         struct sp_page *p = plan[i].page;
         if (p && (tiles[i].flags & NVN_GPU_SPARSE_REUSED) && (p->keep || p->refs > p->staged))
@@ -322,7 +351,7 @@ static int sp_stage(struct sp_batch *batch, struct sp_image *im, nvn_gpu_sparse_
     free(plan);
 done:
     if (!im->recording) {
-        if (result == NVN_GPU_OK) {
+        if (result == NVN_GPU_OK && group->n) {
             group->next = batch->groups;
             im->recording = batch->groups = group;
         } else sp_free_group(group);

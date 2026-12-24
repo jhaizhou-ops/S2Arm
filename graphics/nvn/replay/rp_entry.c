@@ -325,10 +325,12 @@ void nvn_be_pool_cover(const void *obj, const void *mem, uint64_t size, uint64_t
 //   （拆早了，还活着的那个池的未落地 GPU 写和别名会跟着丢）。同起点短的那条整段在长的里面，按 4.6 是内层、从不作答，
 //   镜像总是按同起点最长的那条开；剩下的最长不短于注销的这条，镜像就没有超出活池的部分。剩下的都更短才拆（留着会越过活池的末尾）。
 static void pool_del(const void *own, const void *mem) {
+    uint64_t bytes = 0;
     pthread_mutex_lock(&g_mu);
     int gone = 1, found = 0;
     for (int i = 0; i < g_npool; i++) if (g_pool[i].own == own && g_pool[i].mem == mem) {
         const uint64_t size = g_pool[i].size;
+        bytes = size;
         found = 1;
         for (int k = 0; k < g_npool; k++) if (k != i && g_pool[k].mem == mem && g_pool[k].size >= size) { gone = 0; break; }
         memmove(&g_pool[i], &g_pool[i + 1], (size_t)(g_npool - i - 1) * sizeof g_pool[0]);
@@ -341,7 +343,12 @@ static void pool_del(const void *own, const void *mem) {
         break; }
     if (!found) for (int k = 0; k < g_npool; k++) if (g_pool[k].mem == mem) { gone = 0; break; }   // 没登记过的对象注销：同起点还有活登记就不拆它的镜像
     pthread_mutex_unlock(&g_mu);
-    if (gone) rp_buf_pool_gone(mem);
+    if (gone) {
+        rp_buf_pool_gone(mem);
+        const uint64_t lo = (uintptr_t)mem;
+        // 无对象登记是虚拟池的映射段，前端可能持页表锁注销它；只有物理池对象销毁才使后备地址失效。
+        if (own && bytes && bytes <= UINT64_MAX - lo) rp_sparse_phys_drop(lo, lo + bytes);
+    }
 }
 void nvn_be_pool_del(const void *mem) { pool_del(NULL, mem); }
 void nvn_be_pool_del_obj(const void *obj, const void *mem) { pool_del(obj, mem); }

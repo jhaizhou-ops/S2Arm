@@ -11,10 +11,12 @@
 #include "nvn_vk_memacct.h"
 
 static unsigned allocations, frees, errors;
+static VkResult alloc_error;
 #define VKLOG(...) do { errors++; fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 static VkResult ma_alloc(VkDevice d, const VkMemoryAllocateInfo *ai, VkDeviceMemory *m, int cat) {
     (void)d;
     assert(cat == NVK_MA_SPARSE && ai->allocationSize == (32u << 20));
+    if (alloc_error) return alloc_error;
     *m = (VkDeviceMemory)(uintptr_t)++allocations;
     return VK_SUCCESS;
 }
@@ -49,6 +51,11 @@ static VkResult dq_raw_queue_bind_sparse(VkQueue q, const VkBindSparseInfo *bi, 
     return fail_bind ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 #include "nvn_vk_sparse_heap.h"
+
+// 负对照只接受命中预期断言的退出码，不把任意异常退出当成命中。
+#define HEAP_CHECK(cond) do { if (!(cond)) { \
+    fprintf(stderr, "【红】 %s:%d  %s\n", __FILE__, __LINE__, #cond); exit(1); \
+} } while (0)
 
 static void features(void) {
     for (unsigned bits = 0; bits < 32; bits++) {
@@ -107,14 +114,18 @@ static void transactions(void) {
     assert(billed == 131072);
     struct sp_page *old = im.slots[2].page;
     for (int i = 0; i < 4; i++) t[i].flags = NVN_GPU_SPARSE_UNMAP;
+    uint64_t returned = nvn_gpu_sparse_return_gen();
     assert(sp_stage(&b, &im, t, 4) == NVN_GPU_OK);
     sp_publish(&b);
     assert(b.replace && sp.live == 2);
+    assert(nvn_gpu_sparse_return_gen() == returned);
     struct sp_page *fresh = sp_alloc(0);
     assert(fresh != old); // 解除已发，段 fence 尚未退休
     sp_unref(fresh);
+    returned = nvn_gpu_sparse_return_gen();
     b.sent_bind = 1;
     sp_discard(&b);
+    HEAP_CHECK(nvn_gpu_sparse_return_gen() == returned + 1);
     assert(!billed);
     assert(sp.live == 1);
     t[0] = (nvn_gpu_sparse_tile){.share_key=131072};
@@ -202,6 +213,37 @@ static void budget(void) {
     assert(sp.live == 510);
     for (int i = 0; i < 510; i++) sp_unref(p[i]);
     sp_free_image(&im);
+    sp_reset();
+}
+
+// 块数尚未触顶，驱动拒绝下一块。先前预留的三页仍能提交，非 OOM 错误不能降级。
+static void allocation_pressure(void) {
+    struct sp_image im = {.w=512, .h=128, .layers=1, .info={.tile_w=128, .tile_h=128, .miptail_first_lod=1}};
+    assert(sp_slots(&im));
+    struct sp_page *busy[SP_PAGES-3];
+    for (int i = 0; i < SP_PAGES-3; i++) busy[i] = sp_alloc(0);
+    sp.max_blocks = 2;
+    struct sp_batch b = {0};
+    nvn_gpu_sparse_tile tiles[4];
+    for (int i = 0; i < 4; ++i) tiles[i] = (nvn_gpu_sparse_tile){.tile_x=i, .flags=NVN_GPU_SPARSE_OPTIONAL};
+    alloc_error = VK_ERROR_DEVICE_LOST;
+    HEAP_CHECK(sp_stage(&b, &im, tiles, 4) != NVN_GPU_OK && !b.groups && sp.live == SP_PAGES-3);
+    alloc_error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    for (int i = 0; i < 4; ++i) tiles[i].flags = 0;
+    HEAP_CHECK(sp_stage(&b, &im, tiles, 4) == NVN_GPU_E_OOM && !b.groups && sp.live == SP_PAGES-3);
+    for (int i = 0; i < 4; ++i) tiles[i].flags = NVN_GPU_SPARSE_OPTIONAL;
+    const int rc = sp_stage(&b, &im, tiles, 4);
+    HEAP_CHECK(rc == NVN_GPU_OK && b.groups && b.groups->n == 3 && sp.blocks == 1);
+    assert(tiles[3].flags == NVN_GPU_SPARSE_DEFERRED);
+    sp_publish(&b); b.sent_bind = 1; sp_discard(&b);
+    for (int i = 0; i < 3; ++i) assert(tiles[i].flags == NVN_GPU_SPARSE_NEW && im.slots[i].bound);
+    assert(!im.slots[3].bound && sp.live == SP_PAGES);
+    alloc_error = VK_SUCCESS;
+    const uint64_t returned = nvn_gpu_sparse_return_gen();
+    sp_free_image(&im);
+    assert(nvn_gpu_sparse_return_gen() == returned + 3);
+    for (int i = 0; i < SP_PAGES-3; ++i) sp_unref(busy[i]);
+    assert(!sp.live && !billed);
     sp_reset();
 }
 
@@ -362,11 +404,12 @@ int main(void) {
     pending();
     puts("【负对照开始】拒绝超预算、无别名 GPU 写页冲突、两种绑定失败");
     budget();
+    allocation_pressure();
     retained();
     keys();
     sequences();
     puts("【负对照结束】");
     race();
     assert(frees == allocations);
-    puts("sparse PASS features=32 heap=513+1 tails transactions budget keys submit=4 concurrent-drop=256");
+    puts("sparse PASS features=32 heap=513+1 tails transactions budget allocation-pressure delayed-return keys submit=4 concurrent-drop=256");
 }
