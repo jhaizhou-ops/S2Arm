@@ -120,6 +120,34 @@ static void used_by_device(void) {
     printf("%s：通过\n", phase); fflush(stdout);
 }
 
+static void record_state_cb(NVNcommandBuffer *c, NVNcommandBufferMemoryEvent e, size_t need, void *data) {
+    NVNcommandBuffer *nested = data;
+    NVNcolorState color;
+    API(nvnColorStateSetDefaults)(&color);
+    API(nvnCommandBufferBindColorState)(nested, &color);
+    ring_cb(c, e, need, data);
+}
+
+// 两个入口都记 OP_BIND_STATE。外层线宽的设备用量只属于这一条命令，不能传给回调中的另一条。
+static void nested_state_size(void) {
+    phase = "回调在另一缓冲录状态，设备字节分别计算";
+    NVNcommandBuffer outer, nested;
+    new_cmd(&outer, 0x21400, 8); new_cmd(&nested, 0x21800, 256);
+    ring(0x21c00, 256);
+    API(nvnCommandBufferSetMemoryCallbackData)(&outer, &nested);
+    API(nvnCommandBufferSetMemoryCallback)(&outer, record_state_cb);
+    API(nvnCommandBufferBeginRecording)(&nested);
+    API(nvnCommandBufferBeginRecording)(&outer);
+    API(nvnCommandBufferSetLineWidth)(&outer, 2.0f);
+    CHECK(g_cbs == 1 && g_need[0] == 12);
+    CHECK(API(nvnCommandBufferEndRecording)(&outer) != 0);
+    CHECK(API(nvnCommandBufferEndRecording)(&nested) != 0);
+    CHECK(used(&outer) == 12 && freeb(&outer) == 244);
+    CHECK(used(&nested) == 8 && freeb(&nested) == 248);
+    API(nvnCommandBufferFinalize)(&outer); API(nvnCommandBufferFinalize)(&nested);
+    printf("%s：通过\n", phase); fflush(stdout);
+}
+
 // ③ 设备口径会超出时才回调游戏，次数与需要量按设备字节；回调不给就调两次后宿主借窗口接着录
 static void callback_timing(void) {
     phase = "③ 回调时机与需要量按设备字节";
@@ -676,7 +704,7 @@ int main(int argc, char **argv) {
     NVNqueueBuilder qb = {{0}}; API(nvnQueueBuilderSetDefaults)(&qb); API(nvnQueueBuilderSetDevice)(&qb, &device); CHECK(API(nvnQueueInitialize)(&queue, &qb));
     new_pool(&cmdpool, &cmdmem, CMD_BYTES); new_pool(&datapool, &datamem, DATA_BYTES);
     data_ga = API(nvnMemoryPoolGetBufferAddress)(&datapool);
-    guest_untouched(); used_by_device(); callback_timing(); totk_slots(); release(); call_guard(); call_redirect(); call_host_reuse(); call_cached_control(); control_accounting(); copy_then_reuse(); spanning(); lm3_patch(); pool_binds_no_cmd_memory(); interned(); replayable(argv[0]); nested_frames();
+    guest_untouched(); used_by_device(); callback_timing(); nested_state_size(); totk_slots(); release(); call_guard(); call_redirect(); call_host_reuse(); call_cached_control(); control_accounting(); copy_then_reuse(); spanning(); lm3_patch(); pool_binds_no_cmd_memory(); interned(); replayable(argv[0]); nested_frames();
     API(nvnQueueFinish)(&queue);
     API(nvnMemoryPoolFinalize)(&cmdpool); API(nvnMemoryPoolFinalize)(&datapool); API(nvnQueueFinalize)(&queue); API(nvnDeviceFinalize)(&device);
     printf("✓ t_nvn_cmdshadow：%u 条断言（10 组：游戏内存不动、设备口径已用、回调时机、王国之泪排槽、覆盖释放、复制后重用、跨段跨块、录后改写句柄、池绑定不占命令内存、回放放回影子块）\n", checks);
