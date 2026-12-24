@@ -264,7 +264,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     throw AFail(context, "unaligned bindless constant buffer operand");
                 }
 
-                Operand[] words = ALoadCx(context, x.Bits(32, 38), Const(imm), wide ? LsSize.B64 : LsSize.B32);
+                Operand[] words = ALoadCx(context, x.Bits(32, 38), imm, wide ? LsSize.B64 : LsSize.B32);
                 return new ASrc(AKind.Cx, imm, neg: neg, abs: abs, words: words);
             }
 

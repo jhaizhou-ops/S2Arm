@@ -778,3 +778,4 @@
 20261202-0228-shader-float-atomic-add.patch
 20261222-2107-ampere-narrow-warp-emulate.patch
 20261224-1130-ampere-bindless-cbuf-cx.patch
+20261224-1313-spirv-gmem-loop-cx-window.patch

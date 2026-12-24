@@ -920,14 +920,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 throw AFail(context, "unsupported bindless constant load encoding");
             }
 
-            Operand offset = Const(x.Bits(38, 54));
-            if (!uniform && x.Rc != RegisterConsts.RegisterZeroIndex)
-            {
-                offset = context.IAdd(Register(x.Rc, RegisterType.Gpr), offset);
-            }
+            int imm = x.Bits(38, 54);
+            Operand rc = !uniform && x.Rc != RegisterConsts.RegisterZeroIndex ? Register(x.Rc, RegisterType.Gpr) : null;
 
             // Finish the whole read before writing even the first destination (it may be Rc or URa).
-            Operand[] words = ALoadCx(context, x.Bits(24, 30), offset, size);
+            Operand[] words = ALoadCx(context, x.Bits(24, 30), imm, size, rc);
             int rd = ARd(x, uniform);
             int zero = uniform ? RegisterConsts.UniformZeroIndex : RegisterConsts.RegisterZeroIndex;
 
@@ -939,7 +936,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         // nvnDeviceGetUniformBufferHandle packs 45 address bits and 19 size bits, both in 16-byte units.
         // A cx load carries its whole-access guard through SSA to the raw pool helper (GlobalToStorage).
-        private static Operand[] ALoadCx(EmitterContext context, int ur, Operand offset, LsSize size)
+        private static Operand[] ALoadCx(EmitterContext context, int ur, int imm, LsSize size, Operand rc = null)
         {
             Operand[] words = new Operand[GetVectorCount(size)];
             if (ur == RegisterConsts.UniformZeroIndex)
@@ -955,6 +952,20 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             Operand hLo = Register(ur, RegisterType.Uniform);
             Operand hHi = Register(ur + 1, RegisterType.Uniform);
+            // Preserve the SSA identities until GlobalToStorage can see the entire block. One
+            // guard covers the original instruction even if only some vector words survive DCE.
+            if (size >= LsSize.B32 && context.ResourceManager.GlobalMemoryTableRelative)
+            {
+                for (int k = 0; k < words.Length; k++)
+                {
+                    words[k] = context.Add(Instruction.Load, StorageKind.BindlessConstantBuffer, Local(),
+                        hLo, hHi, rc ?? Const(0), Const(imm), Const(words.Length * 4), Const(k));
+                }
+
+                return words;
+            }
+
+            Operand offset = rc == null ? Const(imm) : context.IAdd(rc, Const(imm));
             Operand addrLo = context.ShiftLeft(hLo, Const(4));
             Operand addrHi = context.BitwiseOr(context.ShiftRightU32(hLo, Const(28)),
                 context.ShiftLeft(context.BitwiseAnd(hHi, Const(0x1fff)), Const(4)));

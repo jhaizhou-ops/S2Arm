@@ -73,6 +73,7 @@ static uint64_t gm_budget(const nvn_gpu_caps *caps) {
     const uint64_t a = caps->max_ssbo_range, b = caps->max_buf_bytes;
     return a && b ? (a < b ? a : b) : a ? a : b;
 }
+// 返回 1 成功、0 无法容纳或地址无效、-1 起点未按页对齐。
 static int gm_plan(struct gm_slot *s, struct rp_pool_range *p, int n, uint64_t limit) {
     qsort(p, (size_t)n, sizeof *p, gm_order);
     for (uint64_t step = 64u << 10; step <= GM_PIECE_MAX; step *= 2) {
@@ -80,10 +81,15 @@ static int gm_plan(struct gm_slot *s, struct rp_pool_range *p, int n, uint64_t l
         uint64_t end = 0, used = GM_HEADER;
         for (int i = 0; i < n && j < GM_ENTRIES; i++) {
             uint64_t a = p[i].guest, hi = a + p[i].bytes;
-            if (!a || hi < a || (a | p[i].cpu | hi) & 15u) return 0;
+            if (!a || hi < a) return 0;
+            // nvn_be_pool_cover 可把池扩到页内（#3427）。表和写回都必须保留精确末端。
+            if ((a | p[i].cpu) & 4095u) return -1;
+            if (hi & 15u) return 0;
             if (a < end) a = end;
             while (a < hi && j < GM_ENTRIES) {
                 uint64_t size = hi - a < step ? hi - a : step;
+                // 给不足一页的尾片让一页，不能直接并到本片（step 可能已达写回上限）。
+                if (hi - a > step && hi - a < step + 4096) size = step - 4096;
                 if (++j == GM_ENTRIES) break;
                 struct gm_piece *v = &s->pieces[j];
                 *v = (struct gm_piece){.r = {a, p[i].cpu + (a-p[i].guest), size}};
@@ -416,8 +422,10 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
     struct rp_pool_range *const ranges = gm_ranges;
     if (!ranges || !s->pieces || !gm_history) return "pool_map_alloc";
     int n = rp_pool_ranges(ranges, GM_ENTRIES-1, &s->epoch);
-    int ok = n >= 0 && gm_plan(s, ranges, n, gm_budget(caps));
-    if (!ok) return n < 0 ? "pool_map_snapshot" : "pool_map_size_or_alignment";
+    if (n < 0) return "pool_map_snapshot";
+    int ok = gm_plan(s, ranges, n, gm_budget(caps));
+    if (ok < 0) return "pool_map_unaligned_4096";
+    if (!ok) return "pool_map_size_or_alignment";
     if (s->capacity < s->used) {
         if (s->buf) nvn_gpu_buf_release(s->buf, NULL, NULL);
         s->buf = NULL; s->capacity = 0;

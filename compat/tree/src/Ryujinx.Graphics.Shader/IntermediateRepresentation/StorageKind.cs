@@ -19,7 +19,7 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         GlobalMemoryS16, // TODO: Remove this and store type as a field on the Operation class itself.
         GlobalMemoryU8, // TODO: Remove this and store type as a field on the Operation class itself.
         GlobalMemoryU16, // TODO: Remove this and store type as a field on the Operation class itself.
-        BindlessConstantBuffer, // Load(address low, address high, whole-access guard)
+        BindlessConstantBuffer, // Load(lo, hi, guard) or, before cx window formation, Load(hLo, hHi, rc, imm, bytes, wordIndex)
     }
 
     static class StorageKindExtensions

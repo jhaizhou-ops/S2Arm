@@ -303,6 +303,7 @@ namespace S2A.DirectCompiler
         public bool QueryHostRequiresLinkedVaryingInterface() => Record("QueryHostRequiresLinkedVaryingInterface", "",
             _requiresLinkedVaryingInterface ? true : _profile.Caps.RequiresLinkedVaryingInterface,
             _requiresLinkedVaryingInterface ? "request:requiresLinkedVaryingInterface" : ProfileSource);
+        public bool QueryHostGlobalMemoryTableRelative() => Record("QueryHostGlobalMemoryTableRelative", "", true, "direct-v1:relative pool offsets with exact ends");
         public bool QueryHostSupportsSpirv15() => Record("QueryHostSupportsSpirv15", "", _profile.Caps.S2ASpirv15, ProfileSource);
         public bool QueryHostSpirvLayerExt() => Record("QueryHostSpirvLayerExt", "", _profile.Caps.S2ASpirvLayerExt, ProfileSource);
         public bool QueryHostSpirvLayerNv() => Record("QueryHostSpirvLayerNv", "", _profile.Caps.S2ASpirvLayerNv, ProfileSource);
