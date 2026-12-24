@@ -19,6 +19,18 @@ static inline int nvn_wide_depth_extent(float x, float y, float w, float h,
            fabsf(rect[3]-ch)<=1.001f && fabsf(2*rect[1]+rect[3]-ch)<.001f;
 }
 
+// A full logical read of a wider presentation image takes its center.
+// Keep partial width reads on the original subregion conversion path.
+static inline unsigned nvn_panel_read_inset(unsigned w, unsigned h, unsigned aw, unsigned ah,
+                                             int x, int y, int width, int height) {
+    if (!w || !h || aw<w || ah<h || aw>16384 || ah>8192 || (aw==w)==(ah==h) ||
+        llabs((int64_t)w*9-(int64_t)h*16)>16 || x<0 || y<0 || width<=0 || height<=0 ||
+        (uint64_t)x+width>w || (uint64_t)y+height>h) return 0;
+    if (aw!=w && (x || y || width!=(int)w || height!=(int)h)) return 0;
+    unsigned extra=aw!=w ? aw-w : ah-h;
+    return extra&1 ? 0 : extra/2;
+}
+
 // The core receives the base texture size. Centering a full mip uses
 // padding in that mip's pixels, including rounding of odd extents.
 // Require evidence of the base-level offset and an actual level-sized pass.

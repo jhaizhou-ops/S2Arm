@@ -24437,6 +24437,29 @@ static int fold_copy_skip(const tex_t *t, const char *what) {
     if (!g_fold_any || !tex_fold_k(t)) return 0;
     RED_ONCE(142, "%s with folded linear texture ser=%llu %ux%u skipped (first case)", what, (unsigned long long)t->serial, t->d.width, t->d.height); return 1;
 }
+// Texture -> guest buffer uses the original logical pixel grid. Preserve
+// its center when only the physical backing grew along one axis. Read the same
+// region as a rigid 2D subview, without a resize pass or a staging texture.
+static unsigned wd_buffer_inset(const tex_t *t, id<MTLTexture> tex, unsigned level,
+                              unsigned layer, int nz, const NVNcopyRegion *r) {
+    if (!g_wd_widened || g_wd_community || !t || !tex || level || layer || nz!=1 || r->zoffset || rs_on() ||
+        t->d.target!=NVN_TEXTURE_TARGET_2D || t->d.samples>1 || tex.sampleCount!=1 ||
+        tex.width>16384 || tex.height>8192) return 0;
+    unsigned inset=nvn_panel_read_inset(t->d.width,t->d.height,(unsigned)tex.width,(unsigned)tex.height,
+                                         r->xoffset,r->yoffset,r->width,r->height);
+    if (!inset) return 0;
+    switch(tex.pixelFormat) {
+        case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB:
+        case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatRGBA16Float: break;
+        default: return 0;
+    }
+    int horizontal=tex.width!=t->d.width;
+    pthread_mutex_lock(&g_wd_mu);
+    int centered=g_wd==S2A_WIDEN_ALL && (horizontal ? wd_tex_r(t)==tex.width : wd_tex_h(t)==tex.height);
+    pthread_mutex_unlock(&g_wd_mu);
+    return centered ? inset : 0;
+}
 static void copy_t2b(const p_copy_b2t *c) {
     if (fold_copy_skip(c->tex, "texture→buffer copy")) return;
     rp_flush();   // 读回前落实等待开遍的整面清除，否则会拷到清除前的内容。
@@ -24454,8 +24477,11 @@ static void copy_t2b(const p_copy_b2t *c) {
     if (!nvn_be_addr(c->src, img * nz, &mb, &mo)) { RED_ONCE(31, "texture→buffer copy destination is in no memory pool"); return; }
     sbw_note(c->src, img * nz, SBW_GPU);
     for (int zi = 0; zi < nz; zi++) for (size_t ri = 0; ri < rows; ri++) gpw_clear(c->src + zi * img + ri * row, (size_t)((c->r.width + bw - 1) / bw) * bpb);   // the bytes this copy writes (gpw_mark)
+    unsigned inset=wd_buffer_inset(c->tex,t,level,layer0,nz,&c->r);
+    unsigned left=inset && t.width!=c->tex->d.width ? inset : 0;
+    unsigned top=inset-left;
     { NVNcopyRegion sr = c->r, dr = {0, 0, 0, c->r.width, c->r.height, 1};   // S2Arm widen / internal resolution: back to the game's size first (see wd_scratch), one layer at a time
-      if (!is3d && (nz == 1 || rs_on()) && wd_copy_xy(c->tex, t, level, &c->r, &sr)) {   // (widen alone keeps its single-layer rule)
+      if (!is3d && !inset && (nz == 1 || rs_on()) && wd_copy_xy(c->tex, t, level, &c->r, &sr)) {   // (widen alone keeps its single-layer rule)
           id<MTLTexture> tmp = wd_scratch(t.pixelFormat, c->r.width, c->r.height); int z = 0; sr.depth = 1;
           for (; tmp && z < nz; z++) {
               if (!copy_t2t_draw(t, tmp, level, layer0 + c->r.zoffset + z, 0, 0, &sr, &dr, 1, 0)) break;
@@ -24467,7 +24493,7 @@ static void copy_t2b(const p_copy_b2t *c) {
         enc_b_copy_texture_buffer(b, t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset), MTLSizeMake(c->r.width, c->r.height, nz), (__bridge id<MTLBuffer>)mb, mo, row, img);
     else
         for (int z = 0; z < nz; z++)
-            enc_b_copy_texture_buffer(b, t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0), MTLSizeMake(c->r.width, c->r.height, 1), (__bridge id<MTLBuffer>)mb, mo + z * img, row, img);
+            enc_b_copy_texture_buffer(b, t, layer0 + c->r.zoffset + z, level, MTLOriginMake((NSUInteger)c->r.xoffset+left, (NSUInteger)c->r.yoffset+top, 0), MTLSizeMake(c->r.width, c->r.height, 1), (__bridge id<MTLBuffer>)mb, mo + z * img, row, img);
 }
 // internal resolution above 1 (nvn_rscale.inc): a CPU readback of an enlarged storage is scaled back to the game's size with a bilinear filter, as Ryujinx's flush does
 //   (Texture.GetScaledHostTexture(1f, copy) → CopyTo(linear)): each game texel samples at (x + 0.5) × s, at 2 that is the mean of its 2x2 storage texels. scx / scy = the read level's own storage ÷ canvas size (a whole-level copy, as Ryujinx's and rs_rescale's): below level 0 it is not
