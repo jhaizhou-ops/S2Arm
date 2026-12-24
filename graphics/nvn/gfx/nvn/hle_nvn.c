@@ -56,6 +56,9 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__)
+void s2a_gpu_turbo_gpu_time(uint64_t gpu_ns) __attribute__((weak));
+#endif
 #include "s2a_vp_alias.h"
 #include "../runtime/vm/backing.h"
 // svc_mem.c 的锁序断言与背板引用入口（只在 Android 有定义）。
@@ -5403,7 +5406,11 @@ presented:
         trow(f, "@sub_wall_ms", sw / 1e6); trow(f, "@sub_cpu_ms", sc / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
-    if (f >= 8) { double g = nvn_be_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); nvn_gpu_busy_add(&g_gpu_busy, g); uint64_t a, b; if (nvn_be_gpu_span(f - 8, &a, &b) && b / 1e6 > g_gpu_clk_ms) g_gpu_clk_ms = b / 1e6; }   // GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = nvn_be_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); nvn_gpu_busy_add(&g_gpu_busy, g); uint64_t a, b; if (nvn_be_gpu_span(f - 8, &a, &b) && b / 1e6 > g_gpu_clk_ms) g_gpu_clk_ms = b / 1e6;
+#if defined(__ANDROID__)
+        if (s2a_gpu_turbo_gpu_time && g > 0 && g < 1e4) s2a_gpu_turbo_gpu_time((uint64_t)(g * 1e6 + 0.5));
+#endif
+     }   // GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
