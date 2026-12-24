@@ -155,7 +155,16 @@ static void widen_slots(void) {
     VERIFY(s->wd_indexed && s->wd_tex_slots == ((1ull << 1) | (1ull << 63)) && s->wd_cbuf == 0x8001,
            "画幅采样保留 64 项前缀内的声明，常量槽覆盖前缀之后");
     int skipped = 0;
-    g_wd_gpu[4][15] = 123; g_wd_had[4] = 1; g_args_dirty[4] = 0;
+    // The grid and the composition pass need the slot, not just a nonzero stage.
+    g_wd_bound[4] = g_wd_viewm[4] = g_wd_vsame[4] = 1u << 15;
+    typeof(g_wd_last[4][15]) saved = g_wd_last[4][15];
+    g_wd_last[4][15] = (typeof(saved)){.gpu=123, .sub=g_arena_gen,
+        .ptr=g_wd_b[4][15].ptr, .len=g_wd_b[4][15].len, .gen=0};
+    VERIFY(wd_emit_stage(4, 0, 0, &skipped) && g_wd_had[4] == (1u << 15) &&
+           g_wd_gpu[4][15] == 123, "复用地址时保留实际改写的槽 15，不误认成槽 0");
+    g_wd_bound[4] = g_wd_viewm[4] = g_wd_vsame[4] = 0;
+    g_wd_last[4][15] = saved;
+    g_args_dirty[4] = 0;
     VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_wd_gpu[4][15] && g_args_dirty[4], "阶段停用时撤销上次地址");
     g_args_dirty[4] = 0;
     VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_args_dirty[4] && !skipped, "连续停用不重复重编");

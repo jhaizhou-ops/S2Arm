@@ -61,7 +61,7 @@ static void wd_uvx_set(int m) { int on = m == S2A_WIDEN_KEEP || m == S2A_WIDEN_C
 static int32_t g_wd_sides[4]; static int g_wd_side_on;   // 本笔起了 16:9 原比例页：两侧条带（s2a_widen_page_sides），draw() 画这笔前清黑
 static int32_t g_wd_rows[4]; static int g_wd_row_on;     // 同上，窄屏加高的目标：上下条带（s2a_widen_page_rows，行），draw() 画这笔前一并清黑（10-28 B06）
 static uint64_t g_wd_gpu[6][16];   // 本笔各阶段各槽改写后的暂存区 GPU 地址（0 = 照原样零拷贝绑游戏内存）
-static uint8_t g_wd_had[6];        // 上一笔这一阶段有改写：这一笔参数块不能复用上一笔的
+static uint16_t g_wd_had[6];       // 各阶段上次给出的非零改写地址，每个统一缓冲槽占一位
 static struct { uint64_t gpu, ptr, sub; uint32_t len; const uint8_t *data; int64_t gen; } g_wd_last[6][16];   // 上一次出数：同一次提交、同绑定、核心状态版本没变就直接复用（不调出数）；版本变了但内容相同也复用副本地址
 static uint16_t g_wd_bound[6];     // 交给核心时非空的槽（位）：每笔只走这些和本笔用到的，不扫满 16 槽
 static struct { uint64_t ptr; uint32_t len; uint64_t sub; } g_wd_b[6][16];   // 交给核心的绑定（同一次提交里游戏内存不变：同一绑定只比一次影子）
@@ -738,9 +738,9 @@ static int wd_emit_slots(int st, int64_t gen, uint32_t candidates, int *skipped)
         typeof(g_wd_last[0][0]) *L = &g_wd_last[st][r];
         int view = g_wd_viewm[st] >> r & 1;   // 交给核心的是 GPU 会读到的内容（影子）：改写副本可用，但内容每笔可能变，不复用上次
         if (view && (g_wd_vsame[st] >> r & 1) && L->sub == g_arena_gen && L->ptr == p && L->len == n && L->gen == gen) {   // 内容同上次、核心状态没变：出数同上次
-            g_wd_gpu[st][r] = L->gpu; had |= L->gpu != 0; g_wd_view_reuse++; continue; }
+            g_wd_gpu[st][r] = L->gpu; if (L->gpu) had |= 1u << r; g_wd_view_reuse++; continue; }
         if (!view && L->sub == g_arena_gen && L->ptr == p && L->len == n && L->gen == gen &&   // 同提交同绑定、核心状态没变：出数与上次相同
-            !(L->gpu && (pend_hits(p, n) || (g_nubd && ubd_hits(p, p + n))))) { g_wd_gpu[st][r] = L->gpu; had |= L->gpu != 0; g_wd_reuse++; continue; }   // 副本之后排了 GPU 侧写就不能再用
+            !(L->gpu && (pend_hits(p, n) || (g_nubd && ubd_hits(p, p + n))))) { g_wd_gpu[st][r] = L->gpu; if (L->gpu) had |= 1u << r; g_wd_reuse++; continue; }   // 副本之后排了 GPU 侧写就不能再用
         uint64_t g = 0;
         // cbuf_emit 同步写调用者给的空间，这里到 arena_alloc_u 之间没有别的暂存分配。
         // 直接把改写结果放在当前块的尾部，只有真的要绑定新副本时才领取这段。没改、同值、遇到待落地写都不前进。
@@ -757,12 +757,12 @@ static int wd_emit_slots(int st, int64_t gen, uint32_t candidates, int *skipped)
             }
         }
         L->gpu = g; L->ptr = p; L->len = n; L->sub = g_arena_gen; L->gen = gen;
-        g_wd_gpu[st][r] = g; had |= g != 0;
+        g_wd_gpu[st][r] = g; if (g) had |= 1u << r;
     }
     same = !memcmp(prev, g_wd_gpu[st], sizeof prev);
     if (!same) g_args_dirty[st] = 1;   // 改写副本地址变了（或改写停了，换回游戏内存）就重编；和上一笔完全一样时上一笔编好的参数块照用
-    g_wd_had[st] = (uint8_t)had;
-    return had;
+    g_wd_had[st] = (uint16_t)had;
+    return had != 0;
 }
 static int wd_emit_stage(int st, int64_t gen, int no_emit, int *skipped) {
     return wd_emit_slots(st, gen, no_emit ? 0 : ~0u, skipped);
