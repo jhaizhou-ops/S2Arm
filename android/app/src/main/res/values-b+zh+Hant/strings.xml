@@ -82,6 +82,12 @@
         <item>FSR 銳化放大</item>
     </string-array>
     <string name="scaling_filter_note">銳利放大和 FSR 銳化放大每一幀會多花一點顯示卡時間，幀率和耗電會略受影響。</string>
+    <string name="gpu_turbo_mode">GPU 鎖頻</string>
+    <string-array name="gpu_turbo_mode_labels">
+        <item>自動</item>
+        <item>關閉</item>
+    </string-array>
+    <string name="gpu_turbo_mode_note">幀率偏低時自動鎖定 GPU 高頻以穩幀；關閉後交由系統調頻，可降低發熱與耗電。</string>
     <string name="fps_overlay_description">遊戲幀成功提交速率，每秒更新，不是螢幕更新率；本 App 記憶體佔用，每 5 秒更新；電池溫度與系統發熱檔，每秒更新</string>
     <string name="fps_overlay_fps">%1$s 幀</string>
     <string name="fps_overlay_item_fps">幀數</string>
