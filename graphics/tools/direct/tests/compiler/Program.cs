@@ -1102,6 +1102,21 @@ internal static unsafe class Program
             "unmanaged provider returns both reference results across 16 parallel rounds " + string.Join(" ", failures));
     }
 
+    private static bool SpirvVal(byte[] spv, string name)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "s2a-direct-" + name + "-" + Environment.ProcessId + ".spv");
+        File.WriteAllBytes(path, spv);
+        try
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
+                "--target-env vulkan1.1 \"" + path + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
+            string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+            if (proc.ExitCode != 0) Console.WriteLine("spirv-val " + name + ": " + msg.Trim());
+            return proc.ExitCode == 0;
+        }
+        finally { File.Delete(path); }
+    }
+
     private static void Main(string[] args)
     {
         string sampledSpvDir = args.Length == 2 && args[0] == "--emit-sampled" ? Path.GetFullPath(args[1]) : null;
@@ -1265,6 +1280,107 @@ internal static unsafe class Program
                     i += n;
                 }
                 Check(colors.All(consts.Contains), "NVN2 fs: the four MOV immediates reach the fragment SPIR-V as constants (" + string.Join(",", colors.Where(c => !consts.Contains(c)).Select(c => c.ToString("x"))) + " missing)");
+            }
+
+            // RE Engine 日志的三种 cx 形式。原样保留守卫、调度和 ALU 标志，给输入配上 c[3] 的运行期值，
+            // 等写屏障后把结果送到片元出口，防止把整次访问当死代码删掉。
+            if (args.Length == 0)
+            {
+                static UInt128 Handle(int ur) => Ins(0xab9, (16, (ulong)ur), (54, 3), (73, 5));
+                static UInt128 Out(int rd, int src, bool uniform = false) =>
+                    Ins(uniform ? 0xc02u : 0x202u, (16, (ulong)rd), (32, (ulong)src), (72, 15), (116, 63));
+                byte[] CxRequest(params UInt128[] body)
+                {
+                    var frag = Nvn2(Sph(2u | 3u << 5 | 5u << 10, true), A(body.Append(exit).ToArray()), 1);
+                    return Patch(gfxReq, (1, frag.code, frag.ctl, frag.c1));
+                }
+                void CheckCx(string name, bool usesPool, params UInt128[] body)
+                {
+                    try
+                    {
+                        using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(CxRequest(body)));
+                        var content = doc.RootElement.GetProperty("content");
+                        var storage = content.GetProperty("bindings").EnumerateArray().Where(b => b.GetProperty("kind").GetString() == "storage").ToArray();
+                        Check(usesPool ? storage.Length == 1 && storage[0].GetProperty("cbSlot").GetInt32() == 255 &&
+                            storage[0].GetProperty("cbOffset").GetInt32() == 0 && !storage[0].GetProperty("rw").GetBoolean() : storage.Length == 0,
+                            $"cx {name}: expected only {(usesPool ? "the read-only pool map" : "uniforms")}, got {string.Join(" ", storage.Select(b => b.GetRawText()))}");
+                        Check(SpirvVal(content.GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64(), name), $"cx {name}: spirv-val");
+                    }
+                    catch (DirectCompileException e) { Check(false, $"cx {name}: {e.Code} {e.Message}"); }
+                }
+
+                static UInt128 Hex(string hex) => UInt128.Parse(hex, System.Globalization.NumberStyles.HexNumber);
+                foreach (var (hex, ur, rd, rc) in new (string, int, int, int)[]
+                {
+                    ("001070000800080300001e0004000582",  4,   0,   3),
+                    ("00107000080008080000060004517582",  4,  81,   8),
+                    ("001070000800081d0000020006457582",  6,  69,  29),
+                    ("00107000080008280000060004517582",  4,  81,  40),
+                    ("001070000800084d00001600049d7582",  4, 157,  77),
+                    ("001e300008000a1600000800040e7582",  4,  14,  22),
+                    ("001e300008000a280000200004007582",  4,   0,  40),
+                    ("001e300008000a3a00002e0004567582",  4,  86,  58),
+                    ("001e300008000a430000200004207582",  4,  32,  67),
+                    ("001e300008000a540000280004007582",  4,   0,  84),
+                    ("001e300008000a6400002e0004667582",  4, 102, 100),
+                    ("001e300008000aa30000420006007582",  6,   0, 163),
+                    ("002e7000080008320000260004037582",  4,   3,  50),
+                    ("002e700008000a140000080004227582",  4,  34,  20),
+                    ("002e700008000a150000080004227582",  4,  34,  21),
+                    ("002e700008000a1d00000800041a7582",  4,  26,  29),
+                    ("002e700008000a1e00000800041a7582",  4,  26,  30),
+                    ("002e700008000a3d00001c0006407582",  6,  64,  61),
+                    ("004430000800080600001e0004040582",  4,   4,   6),
+                    ("000fc80008000f0000007b0a00047a02", 10,   4,  -1),
+                    ("000fe20008000f000000000600107a02",  6,  16,  -1),
+                    ("000fe20008000f0000001406001a7a02",  6,  26,  -1),
+                    ("001fe40008000f000000af0a001b7a02", 10,  27,  -1),
+                    ("002fc40008000f000000640e00007a02", 14,   0,  -1),
+                    ("004fe20008000f0000001f1600017a02", 22,   1,  -1),
+                    ("000fc6000fffe0ff000001060b117a10",  6,  17,  11),
+                    ("000fe200084100000000010e1d107a20", 14,  16,  29),
+                    ("000fe20008000a00000094000c0a7ab9", 12,  10,  -1),
+                    ("001fc4000800080000001e0006047ab9",  6,   4,  -1),
+                    ("001fc40008000800000096000a097ab9", 10,   9,  -1),
+                    ("001fe20008000a000001100010047ab9", 16,   4,  -1),
+                    ("001fe20008000a000001100012047ab9", 18,   4,  -1),
+                    ("001fe40008000a000000ea0010087ab9", 16,   8,  -1),
+                    ("002fc400080008000000c6000a087ab9", 10,   8,  -1),
+                    ("002fe200080008000000b2000a077ab9", 10,   7,  -1),
+                    ("002fe200080008000000bc000a067ab9", 10,   6,  -1),
+                    ("004fe400080008000000c60014077ab9", 20,   7,  -1),
+                })
+                {
+                    UInt128 word = Hex(hex);
+                    bool uniform = (word & 0xfff) == 0xab9;
+                    var body = new List<UInt128> { Handle(ur), MovC(200, 3, 3),
+                        Ins(0x00b | (1u << 9), (24, 200), (32, 255), (76, 4), (84, 7), (87, 7)) }; // P0 = R200 > 0
+                    if (rc >= 0) body.Add(MovC(rc, 3, 2));
+                    body.Add(word);
+                    body.Add(Out(0, rd, uniform));
+                    if (((word >> 73) & 7) == 5) body.Add(Out(1, rd + 1, uniform));
+                    CheckCx(hex, true, body.ToArray());
+                }
+
+                UInt128 ldc = Ins(0x582, (24, 4), (64, 0), (73, 5), (91, 1));
+                UInt128 uldc = Hex("001fe20008000a000001100012047ab9");
+                // c[3] 提供偏移，不能给 GlobalToStorage 当成存储缓冲的基址。R0 同时是源和目的。
+                CheckCx("offset", true, Handle(4), MovC(0, 3, 4), ldc);
+                CheckCx("chain", true, Handle(18), uldc, MovC(163, 3, 2) | (UInt128)63 << 116,
+                    Ins(0x582, (24, 4), (38, 0x108), (64, 163), (73, 5), (91, 1)), Out(0, 0), Out(1, 1));
+                CheckCx("urz", false, ldc | (UInt128)63 << 24 | (UInt128)255 << 64);
+                void Reject(UInt128 word)
+                {
+                    string failure = Fail(CxRequest(word));
+                    Check(failure != null && failure.Contains("Ampere ") && failure.Contains(word.ToString("x32")),
+                        $"cx {word:x32}: expected a named rejection, got {failure ?? "success"}");
+                }
+                foreach (int bit in new[] { 30, 37, 54, 63, 72, 76, 78, 90, 91, 92, 95 }) Reject(ldc ^ (UInt128)1 << bit);
+                Reject(ldc | (UInt128)2 << 73); // size 7
+                Reject(uldc | (UInt128)1 << 64);
+                Reject(ldc | (UInt128)1 << 24);
+                Reject(uldc | (UInt128)1 << 24);
+                Reject(Hex("000fe20008000f000000000600107a02") | (UInt128)1 << 32);
             }
 
             // 推常量：片元读 c[26][4]（NVN2 推常量槽 2 = 常量库 24 + 2，nvn2_cmd.h）→ 结果里片元要有一条 uniform 绑定、slot = 26（安卓布局按它映到 NVN_RB_PUSH 槽 2，nvk_shader.c layout_ent）
@@ -4973,20 +5089,6 @@ internal static unsafe class Program
                 foreach (uint t in storeTargets) if (chains.TryGetValue(t, out uint b) && ssboVars.Contains(b)) stores++;
                 bool allNw = ssbo.All(v => nonWritable.Contains(v.var) || nonWritable.Contains(ptrClass[v.ptr].target) || memberNw.Contains(ptrClass[v.ptr].target));
                 return (vertex, compute, stores, allNw);
-            }
-            static bool SpirvVal(byte[] spv, string name)
-            {
-                string path = Path.Combine(Path.GetTempPath(), "s2a-split-" + name + "-" + Environment.ProcessId + ".spv");
-                File.WriteAllBytes(path, spv);
-                try
-                {
-                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
-                        "--target-env vulkan1.1 \"" + path + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
-                    string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
-                    if (proc.ExitCode != 0) Console.WriteLine("spirv-val " + name + ": " + msg.Trim());
-                    return proc.ExitCode == 0;
-                }
-                finally { File.Delete(path); }
             }
             DirectProfile splitProfile;
             using (JsonDocument pd = JsonDocument.Parse(profile)) splitProfile = DirectProfile.Parse(pd.RootElement, "profile");

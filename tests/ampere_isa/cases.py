@@ -740,6 +740,79 @@ case('原始写：写进 B、写记录位图置 B 那一项的位', True, lohi(G
      RAW_HEAD + [MOVC(4, 4), STG32(12, 4, 0), LDGO(0, 12, 0), LDGO(1, 10, 0), MOVI(2, 0), MOVI(3, 0)], [0x12345678, 0xa0000004, 0, 0, 1 << 5, 1 << 5],
      'B = 第 101 项 → 第 3 个字的位 5（修前写记录是按页的哈希集合，这个字不是 0x20）；同一线程读回刚写的值', ('pool', 100, G1, 1))
 
+# ==== sm_86 无绑定常量缓冲 cx：输入字 0/1 是 nvnDeviceGetUniformBufferHandle 的结果，池里每字仍是 0xa0000000 | 字下标。
+# lazy 模式下输出的访问位图（倒数第二字）区别「越界不读」和「读完再选 0」。整条向量按一次访问判界。
+def cx_handle(addr, n):
+    return lohi(((0x1e0000000000 + (n << 41)) & 0xffffe00000000000) | (addr >> 4))
+assert cx_handle(0x123456780, 3) == lohi(0x200012345678)
+def ldcx(rd, off=0, rc=RZ, size=4, ur=4):
+    return inst(0x582, d=(16, rd), h=(24, ur), off=(38, off), r=(64, rc), s=(73, size), cx=(91, 1))
+def uldcx(rd, off, size=5, ur=4):
+    return inst(0xab9, d=(16, rd), h=(24, ur), off=(38, off), s=(73, size), cx=(91, 1))
+def movcx(rd, off, ur=4):
+    return alu(2, 5, rd, h=(32, ur), off=(38, off), mask=(72, 15), cx=(91, 1))
+def cx_case(name, data, body, expect, why, pool=G1, touched=True):
+    case('cx ' + name, True, data, body, expect + [0, 0, 0x20 if touched else 0, 0xb0000010],
+         why, ('pool', 100, pool, 0, 1))
+
+CX_HEAD = [ULDC(4, 0), ULDC(5, 1)]
+cx_case('句柄取整与恰好到界', lohi(0x200012345678),
+        CX_HEAD + [ldcx(0, 8, size=5), movcx(2, 12), movcx(3, 16)],
+        [0xa0000002, 0xa0000003, 0xa0000003, 0], '3 字节向上取整为 16，8 + 8 和 12 + 4 恰到上界', 0x123456780)
+for off in [9, 12]:
+    cx_case(f'整对越界 {off:#x} + 8', cx_handle(G1, 16) + [off],
+            CX_HEAD + [MOVC(0, 2), ldcx(0, rc=0, size=5), MOVI(2, 2), MOVI(3, 3)],
+            [0, 0, 2, 3], '多 1 字节、只够低字都不准访问池表', touched=False)
+# 把池放在错误实现会碰到的位置。若只判 offset + 8 <= size，回绕成 4 时两个字都能命中。
+cx_case('32 位加法溢出不得查池', cx_handle(G1 + 16, 16) + [0xfffffffc],
+        CX_HEAD + [MOVC(0, 2), ldcx(0, rc=0, size=5), MOVI(2, 2), MOVI(3, 3)],
+        [0, 0, 2, 3], '错误地址是池起点 + 12，正确路径访问位图为空', G1 + (1 << 32), touched=False)
+cx_case('空句柄和 URZ', cx_handle(G1, 0),
+        CX_HEAD + [ldcx(0), ldcx(1, ur=URZ), uldcx(6, 0, 4, URZ), MOVU(2, 6), movcx(3, 0, URZ)],
+        [0] * 4, '大小 0 不可作无符号减法下溢，URZ 不读 UR64', touched=False)
+cx_case('无符号立即数', cx_handle(G1, 0x10000) + [4],
+        CX_HEAD + [MOVC(9, 2), ldcx(0, 0x8000, 9), movcx(1, 0xfffc), uldcx(6, 0x8008), MOVU(2, 6), MOVU(3, 7)],
+        [0xa0002001, 0xa0003fff, 0xa0002002, 0xa0002003], '动态 Rc + u16、ALU、ULDC 三处最高位都置 1')
+cx_case('地址进位与目的覆盖 Rc', cx_handle(G2 - 16, 48) + [0x20],
+        CX_HEAD + [MOVC(0, 2), ldcx(0, rc=0, size=5), ldcx(2, 0x28, size=5)],
+        [0xa0000404, 0xa0000405, 0xa0000406, 0xa0000407], '0xfffffff0 + 32 跨过 4 GiB，c[3] 给偏移，两字都用旧 R0', G2 - 0x1000)
+cx_case('ULDC.64 目的覆盖句柄', cx_handle(G1, 32),
+        CX_HEAD + [uldcx(4, 16), MOVU(0, 4), MOVU(1, 5), MOVI(2, 0), MOVI(3, 0)],
+        [0xa0000004, 0xa0000005, 0, 0], 'UR4 改写前取完低高两字')
+# 第 0x110 和 0x111 字拼成 0xa0000111a0000110，解出地址 0x111a00001100，恰在同一池的 +0x1100。
+cx_case('ULDC.64 → LDC.64 两级', cx_handle(0x111a00000000, 0x450) + [0x18],
+        [ULDC(18, 0), ULDC(19, 1), uldcx(4, 0x440, ur=18), MOVC(163, 2), ldcx(0, 0x108, 163, 5), MOVU(2, 4), MOVU(3, 5)],
+        [0xa0000488, 0xa0000489, 0xa0000110, 0xa0000111], '第二次读偏移 0x1100 + 0x18 + 0x108，句柄来自池表读取', 0x111a00000000)
+cx_case('混合普通 LDG 和 cx', lohi(G1 + 32) + cx_handle(G1, 16),
+        RAW_HEAD + [ULDC(4, 2), ULDC(5, 3), LDGO(0, 10, 0), ldcx(1, 16), movcx(2, 4), LDGO(3, 10, 4)],
+        [0xa0000008, 0, 0xa0000001, 0xa0000009], '已命中池缓存也要判描述符界限，普通 LDG 和 cx 的参数个数不同')
+cx_case('六位 UR 索引', cx_handle(G1, 16),
+        [ULDC(60, 0), ULDC(61, 1), movcx(0, 12, 60), uldcx(6, 4, 4, 60), MOVU(1, 6), ldcx(2, 8, size=5, ur=60)],
+        [0xa0000003, 0xa0000001, 0xa0000002, 0xa0000003], '句柄最高位置一，ALU 从 32 位起取、LDC 与 ULDC 从 24 位起取')
+cx_case('假谓词与延迟写回', cx_handle(G1, 16) + [ONE],
+        CX_HEAD + [MOVC(7, 2), FSETP(0, 7, GT, 0, RZ), MOVI(0, 42), MOVI(1, 43),
+                   at(ldcx(0, size=5), g=0, gi=1, wb=0), at(MOVI(2, 2), wait=1), MOVI(3, 3)],
+        [42, 43, 2, 3], '@!P0 且 P0 真，保留旧寄存器且不查表', touched=False)
+cx_case('字节与半字', cx_handle(G1, 16),
+        CX_HEAD + [ldcx(0, 15, size=0), ldcx(1, 15, size=1), ldcx(2, 14, size=2), ldcx(3, 14, size=3)],
+        [0xa0, -96, 0xa000, -24576], '从末字选字节 / 半字后零扩展或符号扩展')
+cx_case('LDC.128', cx_handle(G1, 32), CX_HEAD + [ldcx(0, 16, size=6)],
+        [0xa0000004, 0xa0000005, 0xa0000006, 0xa0000007], '4 字共用末 16 字节')
+cx_case('FMUL 修饰与 IADD3 取负', cx_handle(G1, 16) + [ONE, 9],
+        CX_HEAD + [MOVC(8, 2), MOVC(9, 3)] +
+        [alu(0x020, 5, rd, 8, h=(32, 4), mods=(62, mod), scale=(84, 4), cx=(91, 1)) for rd, mod in enumerate([1, 2, 3])] +
+        [alu(0x010, 5, 3, 9, h=(32, 4), off=(38, 4), neg=(63, 1), rc=(64, RZ), flags=(77, 0x7ff), cx=(91, 1))],
+        [0x20000000, 0x20000000, 0xa0000000, 0x60000008], '1 × abs(x)、1 × -x、1 × -abs(x)、9 - 0xa0000001')
+cx_case('原有 ULDC 索引形式', cx_handle(G1, 16) + [12, 0x12345678],
+        CX_HEAD + [ULDC(6, 2), inst(0xabb, d=(16, 8), a=(24, 6), bank=(54, 3), size=(73, 4), u=(91, 1)),
+                   MOVU(0, 8), ldcx(1), MOVI(2, 2), MOVI(3, 3)],
+        [0x12345678, 0xa0000000, 2, 3], '0xabb 即使置位 91 也按原来的 c[3][UR6] 读')
+cx_case('IMAD.WIDE 第三源', cx_handle(G1, 16),
+        CX_HEAD + [alu(0x025, 3, rd, RZ, h=(32, 4), off=(38, off), rb=(64, RZ), pd=(81, PT), cx=(91, 1))
+                   for rd, off in [(0, 8), (2, 12)]],
+        [0xa0000002, 0xa0000003, 0, 0], '64 位 ALU 常量取两字，第二对只够低字，整对回 0')
+
+
 # ==== 按需常驻（11-06 Switch2 线，nvn_mtl.m gmem_map / gmem_scan）：池表只把常驻的池当可访问；没常驻的池那一项终点 = 起点、真终点在差值字里，
 #   字 7 = 宿主访问位图里的位号 + 1，第 0 项差值字 = 访问位图地址。frag_run -P …:1：A 常驻要记（位 5）、B 不常驻（位 9）；输出多两个字：访问位图第 0 字、B 的第 16 字。
 #   期望按约定手算：读 / 写 B 一律跳过（读 0、B 的存储不变、写记录不置位），B 的位 9 置上；A 照常读写，位 5 置上；不在任何池里（选中第 0 项）不记位。
