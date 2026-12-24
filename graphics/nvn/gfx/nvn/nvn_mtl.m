@@ -13898,9 +13898,18 @@ static int vconv_ncomp(int f) {   // components of an NVN float-type vertex form
 // values converted here too. Fire Emblem: Three Houses: the terrain's heights are RGBA16I into a uint input; negative heights read as 32768-65535 and the ground under close-up
 // cameras was never drawn (the lighting then saw depth 0 and painted fog there)
 static int vconv_int(int f, int *bits, int *sgn) {   // components of an 8 / 16-bit integer format (with its component size and signedness); 0 = not one
-    static const uint8_t T[16] = { 0x03, 0x04, 0x08, 0x09, 0x0F, 0x10, 0x14, 0x15, 0x1B, 0x1C, 0x20, 0x21, 0x27, 0x28, 0x2C, 0x2D };   // per component count: UI8, I8, UI16, I16
-    for (int i = 0; i < 16; i++) if (T[i] == f) { *bits = i & 2 ? 16 : 8; *sgn = i & 1; return i / 4 + 1; }
-    return 0;
+    // Upper nibble counts components, bit 1 selects a 16-bit component and bit 0 its sign.
+    static const uint8_t fmt[] = {
+        [0x03] = 0x10, [0x04] = 0x11, [0x08] = 0x12, [0x09] = 0x13,
+        [0x0f] = 0x20, [0x10] = 0x21, [0x14] = 0x22, [0x15] = 0x23,
+        [0x1b] = 0x30, [0x1c] = 0x31, [0x20] = 0x32, [0x21] = 0x33,
+        [0x27] = 0x40, [0x28] = 0x41, [0x2c] = 0x42, [0x2d] = 0x43
+    };
+    unsigned k = (unsigned)f < sizeof fmt ? fmt[f] : 0;
+    if (!k) return 0;
+    *bits = k & 2 ? 16 : 8;
+    *sgn = k & 1;
+    return (int)(k >> 4);
 }
 // *_UI2F / *_I2F formats (0x51-0x68, R8 R16 R32 RG8 … RGBA32, unsigned then signed): integers that the fetch converts to float without normalizing (200 → 200.0). Metal has no such vertex
 // format and refuses an integer format into a float input, so they are converted here too; an integer input of the same format takes the float32 bits, as from Maxwell's fetch.
