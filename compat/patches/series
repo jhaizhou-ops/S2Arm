@@ -777,3 +777,4 @@
 20261221-1459-hid-joydual-one-side.patch
 20261202-0228-shader-float-atomic-add.patch
 20261222-2107-ampere-narrow-warp-emulate.patch
+20261224-1039-ampere-tex-handle-slot.patch

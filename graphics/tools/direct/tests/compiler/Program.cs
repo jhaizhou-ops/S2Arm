@@ -1302,6 +1302,36 @@ internal static unsafe class Program
                     .Where(d => d.GetProperty("method").GetString() == "QueryAmpereComputeC0Layout").Select(d => d.GetProperty("value").GetString()).ToArray();
                 Check(layout.Length >= 1 && layout.All(v => v == "1,2,3,256,16,5,6,8"), "NVN2 compute c0 layout read from its control (" + string.Join(" | ", layout) + ")");
             }
+            // Ampere 1D TLD.LZ：0x367 的句柄来自 R6（线程号 x），不能查虚构的 c2[0]；
+            // 0xb66 / TXQ 直接取 c[6][0x20]，只给这一条事实。STS 留住结果，避免死代码消除。
+            foreach (uint op in new uint[] { 0x367, 0xb66, 0xb6f })
+            {
+                bool dynamicHandle = op == 0x367;
+                UInt128 tex = dynamicHandle
+                    ? Ins(op, (24, 255), (32, 6), (59, 1), (64, 255), (72, 1), (81, 7), (87, 1))
+                    : Ins(op, (24, 255), (32, 255), (40, 8), (54, 6), (64, 255), (72, 1), (81, 7), (87, op == 0xb66 ? 1u : 0u));
+                var prog = Nvn2(null, A(Ins(0x919, (16, 6), (72, 0x21)), tex, Ins(0x388, (24, 255), (73, 4)), exit), 5, csFacts);
+                const string fact = """[{"stage":"cs","handle":8,"cbufSlot":6,"samplerType":"buffer","format":"R8G8B8A8Unorm","isBuffer":true,"normalized":false,"separate":false,"arrayLength":1}]""";
+                byte[] req = Patch(RequestJson(profile, "compute", 2, 1, $"nvn2-tex-{op:x}", cs: cs, localSize: 64, sharedBytes: 0x100,
+                    csCbUse: dynamicHandle ? 0u : 1u << 6, textureFacts: dynamicHandle ? null : fact), (0, prog.code, prog.ctl, prog.c1));
+                try
+                {
+                    using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(req));
+                    JsonElement content = doc.RootElement.GetProperty("content");
+                    string[] queries = content.GetProperty("dependencies").EnumerateArray()
+                        .Where(d => d.GetProperty("method").GetString() == "QuerySamplerType").Select(d => d.GetProperty("arguments").GetString()).ToArray();
+                    Check(dynamicHandle ? queries.Length == 0 : queries.Contains("handle=8,cbufSlot=6"),
+                        $"NVN2 CS {op:x} sampler type source ({string.Join(", ", queries)})");
+                    if (dynamicHandle)
+                    {
+                        var pools = content.GetProperty("bindings").EnumerateArray().Where(b => b.TryGetProperty("pool", out var pool) && pool.GetString() == "buffer-texture").ToArray();
+                        Check(pools.Length == 1 && pools[0].GetProperty("stage").GetString() == "cs" && pools[0].GetProperty("source").GetString() == "buffer-texture" &&
+                              pools[0].GetProperty("count").GetInt32() == 64 && !pools[0].TryGetProperty("slot", out _), "NVN2 CS 1D TLD.LZ binds the texel-buffer pool");
+                    }
+                }
+                catch (DirectCompileException e) { Check(false, $"NVN2 CS {op:x} {e.Code}: {e.Message}"); }
+            }
+
             var hmmaCode = Enumerable.Range(0, 8).Select(i => MovC(i + 4, 0, i)).ToList();
             hmmaCode.Add(Ins(0x23c, (16, 0), (24, 4), (32, 8), (64, 10), (75, 1)));
             hmmaCode.Add(Ins(0xb82, (16, 12), (24, 255), (38, 0x10), (73, 5)));

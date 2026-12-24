@@ -43,6 +43,9 @@ RP_STUB int rp_buf_alias_span(uint64_t addr, uint64_t len, uint64_t *phys) {
 RP_STUB int rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off) {
     (void)c; (void)addr; (void)len; (void)buf; (void)off; rp_stub_unreached(__func__, "rp_buf.c");
 }
+RP_STUB int rp_buf_resolve_multi(int n, const uint64_t *addr, const uint64_t *len, nvn_gpu_buf *buf, uint64_t *off, unsigned char *ok) {
+    (void)n; (void)addr; (void)len; (void)buf; (void)off; (void)ok; rp_stub_unreached(__func__, "rp_buf.c");
+}
 RP_STUB nvn_gpu_buf rp_buf_for_null_storage(void) { rp_stub_unreached(__func__, "rp_buf.c"); }
 int rp_buf_gpu_unlanded(void);
 RP_STUB int rp_buf_gpu_unlanded(void) { rp_stub_unreached(__func__, "rp_buf.c"); }

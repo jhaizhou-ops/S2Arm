@@ -195,7 +195,7 @@ case('MUFU.TANH', True, [f32(0.0), f32(20.0), f32(-20.0)], [MOVC(4, 0), MOVC(5, 
 # ---- 一维 TLD.LZ（tbuf_oob，11-04 越界读）：TLD.LZ R0, R4（0xb66，维 0、LZ、只取 R，贴图句柄 c[2][0xa0] = 槽 16；字段照 Pokopia 00012055e7421703 的实指令）。
 #   描述符是缓冲：第 x 个元素，x ≥ 元素数读 0（硬件）；是一维纹理：第 x 个纹素，越界同样 0。被读物第 i 个 = float(i + 1)，之后是 999.0（读到它 = 读到缓冲之外）。
 #   宿主按 Ampere 折行读的约定绑「精确行」（nvn_tbuf_rows_exact：W × H = 元素数，H > 1 时 W 是 2 的幂；一维纹理是 n × 1），翻译器从绑上的形式取 W、H、界外读 0
-TLD = lambda rd, ra: inst(0xb66, rd=(16, rd), ra=(24, ra), rb=(32, RZ), h=(40, 0x28), bank=(54, 2), scr=(60, 1), mask=(72, 1), rc=(64, RZ), res=(81, PT), lod=(87, 1))
+TLD = lambda rd, ra, bank=2, word=0x28: inst(0xb66, rd=(16, rd), ra=(24, ra), rb=(32, RZ), h=(40, word), bank=(54, bank), scr=(60, 1), mask=(72, 1), rc=(64, RZ), res=(81, PT), lod=(87, 1))
 for form, n, x, want, why in [
         ('exact', 20000, 0, 1, '界内首个'), ('exact', 20000, 19999, 20000, '界内末个（第 625 行）'),
         ('exact', 20000, 20000, 0, '越界 1 个：硬件读 0（固定 16384 列的行在这里读到缓冲之后）'), ('exact', 20000, 32767, 0, '原先最后一行末尾：读 0'),
@@ -348,7 +348,7 @@ def texel(x, y): return (x + 1, y * TW + x + 1, y + 1, 1)
 # 二维 TLD.LZ R4, R6（0xb66，坐标 R6 = x、R7 = y，四车道掩码 72..76 = 0b0011 → R4 = .x、R5 = .y）。R4 随即被 MOV R0, R5 之外再无人读：.x 那条拷贝是死代码。
 #   死代码删除顺着拷贝的源找到读指令，读指令的 .y 仍有人用、留在块里，修前却照样把它的源（坐标 R6 = c[3][0] + c[3][1]、R7 = c[3][2]）的用处摘掉，
 #   下一轮把算坐标的链删了，坐标成了未定义值（时之笛风场 04942f42cae10d0f 的读坐标 y 来自 undef）
-TLD2 = lambda rd, ra, m: inst(0xb66, rd=(16, rd), ra=(24, ra), rb=(32, RZ), h=(40, 0x28), bank=(54, 2), dim=(61, 1), mask=(72, m), rc=(64, RZ), res=(81, PT), lod=(87, 1))
+TLD2 = lambda rd, ra, m, word=0x28: inst(0xb66, rd=(16, rd), ra=(24, ra), rb=(32, RZ), h=(40, word), bank=(54, 2), dim=(61, 1), mask=(72, m), rc=(64, RZ), res=(81, PT), lod=(87, 1))
 IADD3 = lambda rd, ra, rb: alu(0x010, 1, rd, ra, rb=(32, rb), rc=(64, RZ), p0=(81, PT), p1=(84, PT), q0=(87, PT), q1=(77, PT))   # IADD3 Rd = Ra + Rb + RZ（NAK OpIAdd3）
 for x0, dx, y0 in [(2, 3, 9), (11, 2, 4)]:
     case(f'二维 TLD .x 不用 / .y 用：坐标链不被删（({x0}+{dx}, {y0})）', True, [x0, dx, y0],
@@ -389,6 +389,22 @@ ULDC2 = lambda urd, off: inst(0xab9, urd=(16, urd), off=(38, off), bank=(54, 2),
 ULOP3_OR = lambda urd, ura, urb: alu(0x092, 1, urd, ura, rb=(32, urb), rc=(64, URZ), lut=(72, 0xfc), pd=(81, PT), q=(87, PT))   # ULOP3.LUT URd = URa | URb
 TEXU = lambda op, ur, **f: inst(op, rd=(16, 0), ra=(24, 4), rb=(32, RZ), ur=(40, ur), dim=(61, 1), mask=(72, 0xf), rc=(64, RZ), res=(81, PT), **f)   # 2D，句柄在 UR（40..46）
 def binds(j): return [(b.get('kind'), b.get('reg')) for b in json.loads(j).get('bindings', [])]
+
+# c[2][0x20] 是贴图槽 0。让二维读一直用它，一维读只换 bank，两次读的值分别写 R1、R0。
+def check_fetch1d(bank):
+    def check(msl, j):
+        bindings = json.loads(j)['bindings']
+        if bank == 6 and not any(b['kind'] == 'tex_ubo' and b['reg'] == 3 and b['off'] == 0x20 for b in bindings):
+            return '缺少 c[6][0x20] 的纹理绑定'
+        flags = [b.get('fetch1d', False) for b in bindings if b['kind'] == 'tex' and b['reg'] == 0]
+        return None if flags == [bank == 2] else f'槽 0 的 fetch1d 实得 {flags}'
+    return check
+
+for bank in (6, 2):
+    refl(f'TLD.LZ 一维 c[{bank}][0x20] 与二维 c[2][0x20] 的 fetch1d', bank == 6,
+         [MOVC(4, 0), MOVC(5, 1), TLD(0, 4, bank, 8), TLD2(1, 4, 1, 8), MOVI(2, 0), MOVI(3, 0)],
+         check_fetch1d(bank), '只有一维读来自 c[2] 时才标记槽 0')
+
 def has_tex_samp(tex, samp):
     def f(msl, j):
         b = binds(j)
