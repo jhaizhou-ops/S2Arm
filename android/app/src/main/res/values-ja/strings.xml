@@ -82,6 +82,12 @@
         <item>FSR</item>
     </string-array>
     <string name="scaling_filter_note">シャープ拡大と FSR は毎フレーム GPU の処理が少し増えるため、フレームレートと消費電力にわずかに影響します。</string>
+    <string name="gpu_turbo_mode">GPU クロック固定</string>
+    <string-array name="gpu_turbo_mode_labels">
+        <item>自動</item>
+        <item>オフ</item>
+    </string-array>
+    <string name="gpu_turbo_mode_note">フレームレート低下時に GPU クロックを自動で引き上げます。オフにするとシステム制御になり、発熱と消費電力を抑えられます。</string>
     <string name="fps_overlay_description">ゲームのフレーム提出に成功した回数（毎秒更新、画面のリフレッシュレートではありません）、この App のメモリ使用量（5 秒ごとに更新）、バッテリー温度とシステムの発熱レベル（毎秒更新）</string>
     <string name="fps_overlay_fps">%1$s FPS</string>
     <string name="fps_overlay_item_fps">FPS</string>
