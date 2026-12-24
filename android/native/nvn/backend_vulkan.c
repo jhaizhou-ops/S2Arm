@@ -15161,7 +15161,9 @@ static nvn_gpu_rc tex_create_or_query(const nvn_gpu_tex_desc *d, nvn_gpu_tex *ou
 
     struct tip_handle claimed;
     struct tip_miss miss = {TIP_MISS_NONE, -1};
-    uint64_t ma_req;   // 显存账分桶的申请字节（tex-pad 行比对用）：现建取 req.size，从 tip 池领的取池里那份的 mem_size
+    uint64_t ma_req = 0;   // 显存账分桶的申请字节（tex-pad 行比对用）：现建取 req.size，从 tip 池领的取池里那份的 mem_size
+    uint64_t tip_t0 = 0;
+    VkMemoryRequirements req = {0};
     if (sparse) {
         struct sp_shape shape = {0};
         nvn_gpu_rc r = sp_probe(d, &ci, &shape, err);
@@ -15189,7 +15191,7 @@ static nvn_gpu_rc tex_create_or_query(const nvn_gpu_tex_desc *d, nvn_gpu_tex *ou
         goto publish_tex;
     }
 
-    const uint64_t tip_t0 = g_tip_on ? now_ns() : 0;   // 独立于 tc_t0 / nvk_hitch_log，确保排序使用真实建图耗时
+    tip_t0 = g_tip_on ? now_ns() : 0;   // 独立于 tc_t0 / nvk_hitch_log，确保排序使用真实建图耗时
     if (vkCreateImage(g.d, &ci, NULL, &t->image) != VK_SUCCESS) {
         free(t);
         return fail(err, NVN_GPU_E_UNSUPPORTED, "vkCreateImage 拒绝（格式 0x%x / usage 0x%x / %ux%u）", d->d.format, usage, storage_w, storage_h);
@@ -15209,7 +15211,7 @@ static nvn_gpu_rc tex_create_or_query(const nvn_gpu_tex_desc *d, nvn_gpu_tex *ou
     } else {
         vkGetImageMemoryRequirements(g.d, t->image, &requirements.memoryRequirements);
     }
-    const VkMemoryRequirements req = requirements.memoryRequirements;
+    req = requirements.memoryRequirements;
     uint32_t type = s2a_vk_memory_type(g.dev, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, NULL);
     if (type == UINT32_MAX) type = s2a_vk_memory_type(g.dev, req.memoryTypeBits, 0, NULL);
     VkMemoryAllocateInfo ai;
