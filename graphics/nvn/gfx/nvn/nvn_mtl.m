@@ -9600,7 +9600,14 @@ static void mesh_wait_note_pass(void) {   // the open pass ends: what it leaves 
     if (two) g_rt_since_n = 65;
     if (g_pass_writes || g_pass_buf_rt || two) g_mem_since = 1;
 }
+static struct {
+    uint64_t pass;
+    unsigned w, expanded, draws;
+    float left,right;
+} g_tile_coverage;
+static void panel_finish_coverage(void);
 static void rp_end(void) { if (!g_rlane) geo_run_flush(); if (g_enc) { AP_B;
+    if (g_tile_coverage.pass) panel_finish_coverage();
     if (enc_label_on()) { static uint64_t lf = ~0ull, base; uint64_t f = atomic_load(&g_cur_frame); if (f != lf) { lf = f; base = g_stat_pass - 1; }   // Intra-frame serial: the same pass has the same name every frame, so the table can aggregate by name
         [(id)g_enc setLabel:[NSString stringWithFormat:@"p%02llu %dx%d %s d%d", (unsigned long long)(g_stat_pass - base), g_el_w, g_el_h, g_el_key[0] ? g_el_key : "-", g_el_draws]]; }
 #ifdef NVN_RT_RANGE_TEST
@@ -19856,7 +19863,7 @@ static int attr_read(int a, const p_draw *dw, const p_draw_idx *di, float P[64][
 //   pools, GPU writes queued in this submission all refused the same way), uniforms from guest memory (the game's own values, not the widen-rewritten copy).
 //   Returns 1 covers (NDC x reaches -1 and +1), 0 part of the canvas, -1 cannot tell, -2 no slice (libraries built before 11-06: unchanged behaviour)
 static const p_draw *g_wdg_dw; static const p_draw_idx *g_wdg_di; static __unsafe_unretained NvProg *g_wdg_pr;
-typedef struct { const p_draw *dw; const p_draw_idx *di; NvShader *vs; int n; uint32_t vid[2048]; } wdg_ctx;
+typedef struct { const p_draw *dw; const p_draw_idx *di; NvShader *vs; int n; uint32_t vid[2048]; int prev_binding, prev_reg; } wdg_ctx;
 // Vertex attribute formats the geometry check decodes (what the shader sees after the fetch: normalized -> float, integer -> integer bits); packed / RG11B10 are refused
 static int wdg_fmt(MTLVertexFormat f, int *kind, int *comps, int *csz) {   // kind: 0 f32, 1 f16, 2 unorm, 3 snorm, 4 uint, 5 sint
     switch (f) {
@@ -19901,8 +19908,16 @@ static int wdg_attr(void *u, int loc, int lane, uint32_t vid, uint32_t iid, uint
     memcpy(bits, &f, 4); return 1;
 }
 static int wdg_ubo(void *u, int binding, int off, uint32_t *bits) {
-    wdg_ctx *c = u; int reg = -2;
-    for (NSArray *e in c->vs->posu) if ([e isKindOfClass:[NSArray class]] && e.count == 2 && [e[0] intValue] == binding) { reg = [e[1] intValue]; break; }
+    // One position evaluation may fetch many words from the same
+    // binding. Cache only its register, never a value or an address.
+    wdg_ctx *c = u;
+    int reg = c->prev_reg;
+    if (reg == -2 || binding != c->prev_binding) {
+        reg = -2;
+        for (NSArray *e in c->vs->posu) if ([e isKindOfClass:[NSArray class]] && e.count == 2 && [e[0] intValue] == binding) { reg = [e[1] intValue]; break; }
+        c->prev_binding = binding;
+        c->prev_reg = reg;
+    }
     if (reg == -1) {   // the shader's own constant segment c1 (json c1, as loaded into rf.c1)
         if (off < 0 || !c->vs->rf.c1 || (uint32_t)off + 4 > c->vs->rf.c1_len) return 0;
         memcpy(bits, c->vs->rf.c1 + off, 4); return 1; }
@@ -19925,7 +19940,7 @@ static int wdg_ubo(void *u, int binding, int off, uint32_t *bits) {
     memcpy(bits, hp, 4); return 1;
 }
 static int wd_geom_why(int r, const char *why, const char *key) { static uint64_t n; if (n++ < 24) MLOG("S2Arm widen geometry: vs %s cannot tell (%s)", key ? key : "-", why); return r; }
-static int wd_geom_cb(void) {
+static int wd_geom_data(float *positions) {
     const p_draw *dw = g_wdg_dw; const p_draw_idx *di = g_wdg_di; NvProg *pr = g_wdg_pr;
     NvShader *vs = pr ? pr->sh[0] : NULL;
     if (!vs || !vs->posb) return -2;
@@ -19934,8 +19949,11 @@ static int wd_geom_cb(void) {
     if ((dw && dw->ind) || (di && di->ind) || (!dw && !di)) return wd_geom_why(-1, "indirect / no draw", vs->key);   // indirect: the vertex count is on the GPU
     int n = dw ? dw->count : di->count, inst = dw ? dw->instances : di->instances;
     if (n < 1 || n > 2048) return wd_geom_why(-1, "vertex count not 1..2048", vs->key);
+    // The panel path writes at most six XY pairs. The coverage query
+    // below still accepts the full position range, including masked layers.
+    if (positions && (n > 6 || inst != 1 || (dw ? dw->base_instance : di->base_instance))) return -1;
     if (inst > 4) return 0;   // instanced scatter (more than 4 instances) is not a canvas-covering quad (same as GeomCoversNow)
-    static wdg_ctx c; c.dw = dw; c.di = di; c.vs = vs; c.n = n;
+    static wdg_ctx c; c.dw = dw; c.di = di; c.vs = vs; c.n = n; c.prev_reg = -2;
     if (dw) { for (int k = 0; k < n; k++) c.vid[k] = (uint32_t)(dw->first + k); }
     else {
         int isz = di->itype == 1 ? 2 : di->itype == 2 ? 4 : 0; if (!isz || pend_hits(di->ibuf, (uint64_t)n * isz)) return wd_geom_why(-1, "index type / GPU-written indices", vs->key);
@@ -19943,6 +19961,13 @@ static int wd_geom_cb(void) {
         for (int k = 0; k < n; k++) c.vid[k] = (uint32_t)((isz == 2 ? ((const uint16_t *)ib)[k] : ((const uint32_t *)ib)[k]) + di->base_vertex);
     }
     s2a_widen_geom_env env = {wdg_attr, wdg_ubo, &c};
+    if (positions) {
+        if (di && S.restart.on) {
+            uint32_t cut = S.restart.index & (di->itype == 1 ? 0xffffu : UINT32_MAX);
+            for (int k = 0; k < n; k++) if (c.vid[k] - (uint32_t)di->base_vertex == cut) return -1;
+        }
+        return s2a_widen_positions(strtoull(vs->key,NULL,16),vs->pos.bytes,(int)vs->pos.length,c.vid,n,0,&env,positions);
+    }
     float lox = 1e30f, hix = -1e30f, loy = 1e30f, hiy = -1e30f;
     for (int i = 0; i < (inst < 1 ? 1 : inst); i++) {
         float mm[4]; int r = s2a_widen_geom_xy(strtoull(vs->key, NULL, 16), vs->pos.bytes, (int)vs->pos.length, c.vid, n, (uint32_t)i, &env, mm);
@@ -19956,6 +19981,7 @@ static int wd_geom_cb(void) {
     static uint64_t nlog; if (nlog++ < 32) MLOG("S2Arm widen geometry: vs %s draw %d vertices x%d instances: NDC x [%.3f, %.3f] y [%.3f, %.3f] -> mask %d", vs->key, n, inst < 1 ? 1 : inst, lox, hix, loy, hiy, r);
     return r;
 }
+static int wd_geom_cb(void) { return wd_geom_data(NULL); }
 static int first_draw_covers(int i, id<MTLTexture> t, NSUInteger level) {
     const p_draw *dw = g_fd_dw; const p_draw_idx *di = g_fd_di;
     int n = dw ? dw->count : di->count, prim = dw ? dw->prim : di->prim;
@@ -23439,7 +23465,7 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
             rect[1]=0; rect[3]=g_pass.ch;
         }
         float x=rect[0], w=rect[2];
-        v.originX=x; v.width=w; v.originY=rect[1]; v.height=rect[3];
+        v.originX=x+g_panel_dx; v.width=w+g_panel_dw; v.originY=rect[1]+g_panel_shift; v.height=rect[3];
         if (x + w > (float)(tw / g_pass.rs.x) + 1.0f && x + w > r0 + 0.5f) RED_ONCE(113, "widen: viewport %.0f+%.0f past the target's storage width %lu (ser=%llu, storage not widened): the right part is clipped (first case)", x, w, (unsigned long)tw,
                                               (unsigned long long)(R.has_rt && R.rt.n > 0 && R.rt.color[0] ? R.rt.color[0]->serial : 0)); }   // S2Arm widen: the storage is narrower than the widened viewport (tex_widen could not widen it); up to a texel over is level rounding: 391 wide, level 2 is 97, 80 x k = 97.75; only past what the game's own viewport reached (Monster Hunter Rise draws a 156-wide viewport on a 78-wide target, widen off as well)
       if (!rs_xy_one(g_pass.rs)) { v.originX *= g_pass.rs.x; v.originY *= g_pass.rs.y; v.width *= g_pass.rs.x; v.height *= g_pass.rs.y; }   // S2Arm internal resolution: canvas → storage (nvn_rscale.inc)
@@ -25711,13 +25737,17 @@ uint64_t nvn_be_copy_cut_count(void) { return g_copy_cuts; }
 // that attachment, or the depth / the stencil bits of the clear's write mask, inside the scissor, with the depth test ALWAYS and no visibility counting. The value is read from
 // the frame arena through the triangle's own argument tables (the draws' g_vt / g_ft are put back after it), so the pipelines depend only on the pass formats, the slot and the
 // mask. Clears the load action expresses keep it. Adapted from MacNativeGames' clear_quad / clear_ds_quad (github.com/ly05010419/MacNativeGames, MIT).
-// vertex clr_vs (the triangle, depth from buffer 0) and fragment clr_fs_<kind>_<slot> (colour slot `slot` of type float / uint / int from buffer 0): one fixed library for all 24
+// vertex clr_vs (the triangle, depth from buffer 0) and fragment clr_fs_<kind>_<slot> (colour slot `slot` of type float / uint / int from buffer 0): one fixed library for the 24 clears and the panel backing
 //   (registered helper, nvn_helper.h: offline library in the pack, otherwise built in the background at session start, not on the submit thread)
 #define CLR_FS(ty, k, s) "struct O" #k "_" #s " { " #ty "4 c [[color(" #s ")]]; };\nfragment O" #k "_" #s " clr_fs_" #k "_" #s "(device const " #ty "4 *v [[buffer(0)]]) { O" #k "_" #s " o; o.c = v[0]; return o; }\n"
 #define CLR_FS8(ty, k) CLR_FS(ty, k, 0) CLR_FS(ty, k, 1) CLR_FS(ty, k, 2) CLR_FS(ty, k, 3) CLR_FS(ty, k, 4) CLR_FS(ty, k, 5) CLR_FS(ty, k, 6) CLR_FS(ty, k, 7)
 static const char k_clr_msl[] = "#include <metal_stdlib>\nusing namespace metal;\nstruct V { float4 p [[position]]; };\n"
     "vertex V clr_vs(uint i [[vertex_id]], device const float *z [[buffer(0)]]) { V o; o.p = float4(float2(float((i << 1) & 2), float(i & 2)) * 2.0 - 1.0, z[0], 1.0); return o; }\n"
-    CLR_FS8(float, 0) CLR_FS8(uint, 1) CLR_FS8(int, 2);
+    CLR_FS8(float, 0) CLR_FS8(uint, 1) CLR_FS8(int, 2)
+    "fragment float4 panel_backing(V i [[stage_in]], device const float4 *v [[buffer(0)]],"
+    " texture2d<float, access::read> back [[texture(0)]]) { "
+    "float a=smoothstep(v[0].x,v[0].y,abs(v[0].z-i.p.x)); "
+    "return float4(back.read(uint2(i.p.xy)).rgb,1.0f-a); }\n";
 #undef CLR_FS8
 #undef CLR_FS
 S2A_HELPER(h_clr, "clr", k_clr_msl);
@@ -25727,15 +25757,26 @@ static id<MTLLibrary> clr_lib(void) {
     if (!lib) { failed = 1; MLOG("【红】 clear-triangle shader library failed: %s", e.localizedDescription.UTF8String); }
     return lib;
 }
-typedef struct { int32_t slot, kind, mask; uint32_t cfmt[8], dfmt, sfmt, samples; } clr_key;   // slot -1: a depth / stencil clear (no fragment function)
+typedef struct { int32_t slot, kind, mask; uint32_t cfmt[8], dfmt, sfmt, samples, dim; } clr_key;   // slot -1: a depth / stencil clear (no fragment function)
 static id<MTLRenderPipelineState> clr_pso(const clr_key *k) {
     static NSMutableDictionary<NSData *, id<MTLRenderPipelineState>> *cache; if (!cache) cache = [NSMutableDictionary dictionary];
     NSData *kd = [NSData dataWithBytes:k length:sizeof *k]; id<MTLRenderPipelineState> ps = cache[kd]; if (ps) return ps;
     id<MTLLibrary> lib = clr_lib(); if (!lib) return nil;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    d.vertexFunction = [lib newFunctionWithName:@"clr_vs"]; if (k->slot >= 0) d.fragmentFunction = [lib newFunctionWithName:[NSString stringWithFormat:@"clr_fs_%d_%d", k->kind, k->slot]];
+    d.vertexFunction = [lib newFunctionWithName:@"clr_vs"];
+    if (k->slot >= 0) {
+        NSString *name = k->dim == 2 ? @"panel_backing" : [NSString stringWithFormat:@"clr_fs_%d_%d", k->kind, k->slot];
+        d.fragmentFunction = [lib newFunctionWithName:name];
+        if (!d.fragmentFunction) { MLOG("【红】 clear-triangle function unavailable: %s", name.UTF8String); return nil; }
+    }
     for (int i = 0; i < 8; i++) if (k->cfmt[i]) { d.colorAttachments[i].pixelFormat = (MTLPixelFormat)k->cfmt[i]; d.colorAttachments[i].writeMask = MTLColorWriteMaskNone; }   // the other attachments stay as they are
     if (k->slot >= 0) d.colorAttachments[k->slot].writeMask = (MTLColorWriteMask)((k->mask & 1 ? MTLColorWriteMaskRed : 0) | (k->mask & 2 ? MTLColorWriteMaskGreen : 0) | (k->mask & 4 ? MTLColorWriteMaskBlue : 0) | (k->mask & 8 ? MTLColorWriteMaskAlpha : 0));
+    if (k->dim) {
+        MTLRenderPipelineColorAttachmentDescriptor *ca=d.colorAttachments[0];
+        ca.blendingEnabled=YES;
+        ca.sourceRGBBlendFactor=k->dim==2 ? MTLBlendFactorSourceAlpha : MTLBlendFactorZero;
+        ca.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+    }
     d.depthAttachmentPixelFormat = (MTLPixelFormat)k->dfmt; d.stencilAttachmentPixelFormat = (MTLPixelFormat)k->sfmt; d.rasterSampleCount = k->samples ? k->samples : 1;
     NSError *e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:d error:&e];
     if (!ps) { static int n; if (n++ < 4) MLOG("【红】 cannot create the clear-triangle pipeline (slot %d color format %u depth %u stencil %u samples %u): %s; this clear is skipped", k->slot, k->slot >= 0 ? k->cfmt[k->slot] : 0, k->dfmt, k->sfmt, k->samples, e.localizedDescription.UTF8String); return nil; }
@@ -25781,14 +25822,24 @@ static int clr_scissor(MTLScissorRect *sc, const tex_t *t) {   // the clear's sc
     if (x1 <= x0 || y1 <= y0) return 0;
     *sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)}; return 1;
 }
-static void clr_tri(id<MTL4RenderCommandEncoder> en, id<MTLRenderPipelineState> ps, id<MTLDepthStencilState> ds, MTLScissorRect sc, NSUInteger width, NSUInteger height, const uint32_t val[4], float z, uint32_t sref) {
+static void clr_strip(id en, id<MTLRenderPipelineState> ps, id<MTLDepthStencilState> ds, MTLScissorRect sc, NSUInteger width, NSUInteger height, const uint32_t val[4], float z, uint32_t sref, id<MTLTexture> back) {
     static id vt, ft;
     if (!ft) { NSError *e = nil;
         vt = rec_table(tab_new(1, 0, 0, &e)); ft = vt ? rec_table(tab_new(1, 0, 0, &e)) : nil;
         if (!ft) { vt = nil; static int n; if (!n++) MLOG("【红】 cannot create the clear-triangle argument table: %s; this clear is skipped", e.localizedDescription.UTF8String); return; } }
     id<MTLBuffer> b; size_t o = arena_alloc(32, &b); uint8_t *p = (uint8_t *)b.contents + o; memcpy(p, val, 16); memcpy(p + 16, &z, 4);   // colour at 0, depth at 16
-    tab_buf(ft, b, o, 0); tab_buf(vt, b, o + 16, 0);
-    enc_r_table(en, vt, MTLRenderStageVertex); enc_r_table(en, ft, MTLRenderStageFragment);
+    static id strip;
+    if (back) {
+        if (!strip) {
+            NSError *error=nil;
+            strip=rec_table(tab_new(1,1,0,&error));
+            if (!strip) return;
+        }
+        tab_tex(strip,back,0);
+    }
+    id frag=back?strip:ft;
+    tab_buf(frag, b, o, 0); tab_buf(vt, b, o + 16, 0);
+    enc_r_table(en, vt, MTLRenderStageVertex); enc_r_table(en, frag, MTLRenderStageFragment);
     enc_r_pso(en, ps); g_enc_pso = nil; enc_r_dss(en, ds); g_enc_dss = nil;   // the next draw sets its own again
     if (g_enc_vis) { enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; }   // not counted by an occlusion query; the next counted draw turns counting back on
     enc_r_viewport(en, (MTLViewport){0, 0, (double)width, (double)height, 0, 1}); enc_r_scissor(en, sc);
@@ -25798,6 +25849,9 @@ static void clr_tri(id<MTL4RenderCommandEncoder> en, id<MTLRenderPipelineState> 
     g_udc_precise = 1;
     enc_r_draw(en, MTLPrimitiveTypeTriangle, 0, 3);
     enc_r_table(en, g_vt, MTLRenderStageVertex); enc_r_table(en, g_ft, MTLRenderStageFragment);
+}
+static void clr_tri(id<MTL4RenderCommandEncoder> en, id<MTLRenderPipelineState> ps, id<MTLDepthStencilState> ds, MTLScissorRect sc, NSUInteger width, NSUInteger height, const uint32_t val[4], float z, uint32_t sref) {
+    clr_strip(en,ps,ds,sc,width,height,val,z,sref,nil);
 }
 static void clear_tex_tri(const p_clear_tex *c, id<MTLTexture> t, unsigned level, unsigned layer) {
     NSUInteger w = MAX(t.width >> level, 1u), h = MAX(t.height >> level, 1u);
@@ -25825,6 +25879,36 @@ static void clr_note(int slot, int depth, int stencil) {   // as udc_note_draw f
     if (slot >= 0 && R.rt.color[slot]) { zskip_del(R.rt.color[slot]->serial); g_zskip_cand_ok[slot] = 0; }
     for (int i = 0; i < g_nsd; i++) { sd_att *t = &g_sd[i];
         if ((t->depth == 0 && slot >= 0 && t->idx == slot) || (t->depth == 1 && depth) || (t->depth == 2 && stencil)) { if (t->lskip && !t->wrote) noload_witness(i, 2, 2); t->wrote = 1; t->wwhy = 2; } }
+}
+// A tiled surface may not contain an outer tile beyond the original
+// overscan. Where the producer stops early, reveal the existing backing
+// layer through a short ramp on alpha. Never stretch the last tile.
+static void panel_finish_coverage(void) {
+    typeof(g_tile_coverage) c=g_tile_coverage;
+    g_tile_coverage.pass=0;
+    if (c.pass!=g_pass.serial || c.draws<2 || !g_pass.cfmt[0] || g_pass.hd || g_pass.hs ||
+        c.expanded!=g_pass.tw || !rs_xy_one(g_pass.rs) || g_pass.samples!=1 ||
+        pf_int_kind((MTLPixelFormat)g_pass.cfmt[0])!=0 || !g_panel_underlay ||
+        g_panel.frame!=g_wd_frame || g_panel_underlay.width!=c.expanded ||
+        g_panel_underlay.height!=g_pass.th) return;
+    unsigned cut[2]={0};
+    unsigned span[2]={nvn_panel_backing_span(g_columns.w,c.w,c.expanded,-c.left,&cut[0]),
+                      nvn_panel_backing_span(g_columns.w,c.w,c.expanded,c.right,&cut[1])};
+    if (!(span[0] || span[1])) return;
+    clr_key k={0}; k.mask=7;k.dim=2;k.samples=1;
+    memcpy(k.cfmt,g_pass.cfmt,sizeof k.cfmt);
+    id<MTLRenderPipelineState> ps=clr_pso(&k);
+    id<MTLDepthStencilState> ds=clr_dss(0,0);
+    if (!ps || !ds) return;
+    if (g_panel_debug && !(g_wd_frame%120))
+        MLOG("[panel] coverage strips %u %u on %u -> %u",span[0],span[1],c.w,c.expanded);
+    for (int j=0;j<2;++j) if (span[j]) {
+        float data[4]={(float)cut[j],(float)span[j],j?(float)c.expanded:0,0};
+        uint32_t v[4]; memcpy(v,data,sizeof v);
+        MTLScissorRect sc={j?c.expanded-span[j]:0,0,span[j],g_pass.th};
+        clr_strip(g_enc,ps,ds,sc,g_pass.tw,g_pass.th,v,0,0,g_panel_underlay);
+    }
+    // This attachment already received the tile draws in this pass.
 }
 static uint64_t g_clr_tri[2];   // clears drawn as a triangle: colour, depth / stencil
 static void clear_color_tri(const p_clear_color *c) {

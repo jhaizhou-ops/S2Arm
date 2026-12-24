@@ -8,6 +8,7 @@
 // Unit test tests/t_refl.m computes the expectations by hand from real reflection.
 #pragma once
 #include <stdint.h>
+#include <string.h>
 // SPILL：计算核共享内存超过设备上限时挪出来的线程组数组（安卓直连编译器 DirectSharedSpill，同 iOS SpillFix 的 spill_slot）：每个线程组一片，回放按派发组数从暂存区分配
 
 enum { NVN_RB_CBUF = 1, NVN_RB_SAMP, NVN_RB_TEX, NVN_RB_IMG, NVN_RB_TBUF,
@@ -71,6 +72,14 @@ typedef struct {
 //   GEOMETRY（几何着色器模拟的辅助缓冲，reg 0 顶点捕获 / 1 几何顶点输出 / 2 几何索引输出 / 3 信息 / 4 装配表）：geo[reg] = 本笔临时区里该段的字节数。
 //   11-06 鬼灭 #37：#1204 加固（11-02 de14970a6）只填前三类，几何缓冲一项没有；几何内核只有几何缓冲时表长 1，内核读 [2..4] 读到表外的环形临时区残值，
 //   按它夹写：读到 0 一条不写、读到小值只写一部分，没写的索引槽留着上一次的内容被打包成三角形（越界索引、顶满容量把真三角形挤掉）→ 人物脸空白、手缺失
+// The UV remap table is indexed by argument id. All unmodified entries
+// after the last transformed texture have to be the identity too.
+static inline void nvn_uvx_store(void *dst, const void *src, size_t used, size_t count) {
+    const size_t row = sizeof(float[4]);
+    memcpy(dst, src, used * row);
+    if (count > used) memset((uint8_t *)dst + used * row, 0, (count - used) * row);
+}
+
 typedef uint32_t (*nvn_sbsz_bound_fn)(void *ctx, const nvn_rbind *b);
 // 指针式存储缓冲（SBUFU / SBUFQ）可读多少字节：解析不到内存池（resolved 0，含地址 0）读的是占位缓冲 → 占位缓冲长 dummy；解析到了 → 从绑定点到那块 Metal 缓冲末尾
 //   to_end，游戏推了大小（SBUFQ 的 {地址, 大小}，pushed 非 0）就再取小；超过 4 GiB 夹成 UINT32_MAX & ~15（同 SBUFP）

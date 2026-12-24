@@ -241,6 +241,7 @@ static int nvn_be_shutdown_session_body(void) {
     for (int s = 0; s < 6; s++) for (int b = 0; b < 16; b++) { free(g_wd_cbv[s][b]); g_wd_cbv[s][b] = NULL; }
     wd_reset_draw_state();
     g_wd_community = g_wd_taller = g_wd_wider = g_wd_restore = 0;
+    g_panel_on = -1; g_panel_debug = 0;
     g_wd = -1; g_wd_sh = g_wd_sh_push = g_wd_nt = g_wd_npr = g_wd_npr_arm = 0;
     memset(g_wd_t, 0, sizeof g_wd_t); memset(g_wd_s3d, 0, sizeof g_wd_s3d); g_wd_s3d_n = 0;   // 表本身也清（上一行只清了条数）：按贴图序号查，同序号同尺寸直接返回旧局的值、不向新的宽屏核心会话登记
     g_wd_fskey = "-";
