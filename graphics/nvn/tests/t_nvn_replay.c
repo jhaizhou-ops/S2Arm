@@ -8629,12 +8629,26 @@ static void t_gmem_lookup(void) {
     enum { map_bytes = 8192 * 32, log_off = map_bytes + 1024, header = map_bytes + 2048 };
     // 使用独立地址，避免注销同一块共享测试内存上更早登记的另一份池。
     static _Alignas(4096) uint8_t pool[8 * PG];
+    // #3427 的 56 MiB 池和只多出 128 字节的尾片。末端后留哨兵，先冷后热走真实写回。
+    enum { original = 56 << 20, need = original + 0x15f80, short_need = (64 << 10) + 0x80 };
+    static _Alignas(4096) uint8_t extended[need + PG], short_tail[short_need + PG];
+    uint8_t *tails[] = {extended, short_tail};
+    const size_t sizes[] = {need, short_need};
     pass_fresh();
     int old_auto = g_buf_cpu_auto;
     g_buf_cpu_auto = 1;
     g_caps_max_ssbo = 1 << 20; g_caps_writable_stages = 1 << NVN_GPU_SH_CS;
     rp_draw_reset();
     nvn_be_pool_add(pool, sizeof pool);
+    nvn_unimpl_reset();
+    const int red = g_red_lines;
+    for (int p = 0; p < 2; p++) {
+        size_t initial = p ? 64 << 10 : original;
+        nvn_be_pool_add_obj(tails[p], tails[p], initial);
+        nvn_be_pool_cover(tails[p], tails[p], initial, sizes[p]);
+        tails[p][sizes[p]-1] = 0;
+        tails[p][sizes[p]] = 0;
+    }
     pool[33] = 0x9d;
     g_cresolves = g_cresolve_rc = g_cpipe_gets = g_ndisp = g_cbinds = 0;
     memset(&g_cprog, 0, sizeof g_cprog); g_cprog.is_compute = 1; g_cprog.sh[0] = &g_fsh[0];
@@ -8658,7 +8672,8 @@ static void t_gmem_lookup(void) {
                 memcpy(row, bytes+i*32, sizeof row);
                 if (row[0] >= (uintptr_t)pool) break;
             }
-            CHECK(g_cb[0].u.b.len == header + (turn == 1 ? sizeof pool : 0));
+            // 第三次提交只带两段热尾片（0x5f80 和提前一页切出的 0x1080）。
+            CHECK(g_cb[0].u.b.len == header + (turn == 1 ? sizeof pool : turn == 2 ? 0x5f80 + 0x1080 : 0));
             if (turn == 0) {
                 CHECK(row[0] == (uintptr_t)pool && row[1] == row[0] && row[2] == row[0]+sizeof pool);
                 bytes[map_bytes+(i-1)/8] |= 1u << ((i-1)%8);
@@ -8679,10 +8694,37 @@ static void t_gmem_lookup(void) {
                     bytes[header + 5] = 0x5a; pool[5] = 0;
                 }
             } else CHECK(row[0] != (uintptr_t)pool);
+            // 第二次提交记访问位，第三次核对热片的独占末端并修改最后一个字节。
+            if (turn != 0) for (int p = 0; p < 2; p++) {
+                uint64_t end = (uintptr_t)tails[p] + sizes[p];
+                unsigned j = 1;
+                for (; j < 8192; j++) {
+                    memcpy(row, bytes + j*32, sizeof row);
+                    if (row[0] >= end) break;
+                    if (row[0] >= (uintptr_t)tails[p] && (turn == 1 ? row[2] : row[1]) == end) break;
+                }
+                CHECK(j < 8192 && row[0] < end && end - row[0] >= PG);
+                if (j >= 8192 || row[0] >= end) continue;
+                if (turn == 1) {
+                    bytes[map_bytes+(j-1)/8] |= 1u << ((j-1)%8);
+                } else {
+                    uint64_t last = end - 1 + row[2];
+                    CHECK(last >= header && last < g_cb[0].u.b.len);
+                    if (last >= header && last < g_cb[0].u.b.len) bytes[last] = 0x6d;
+                    tails[p][sizes[p]] = 0xe7;   // 建表后改，越界写回会盖掉
+                    bytes[log_off+j/8] |= 1u << (j%8);
+                }
+            }
         }
         nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         if (turn == 1) CHECK(pool[5] == 0x5a);
         if (turn == 1) nvn_be_pool_del(pool);
+    }
+    printf("t_gmem_lookup: dispatch=%d/4 red=%d unimpl=%d\n", g_ndisp, g_red_lines-red, nvn_unimpl_kinds());
+    CHECK(g_ndisp == 4 && g_red_lines == red && nvn_unimpl_kinds() == 0);
+    for (int p = 0; p < 2; p++) {
+        CHECK(tails[p][sizes[p]-1] == 0x6d && tails[p][sizes[p]] == 0xe7);
+        nvn_be_pool_del_obj(tails[p], tails[p]);
     }
     g_caps_max_ssbo = g_caps_writable_stages = 0; g_buf_cpu_auto = old_auto;
     pass_fresh();
@@ -18582,6 +18624,11 @@ static void t_c1_sig_ptr(void) {
 #endif  // C1 零表用例只在 S2A_GPU_LAND_TEST 编译（t_nvn_res / draw_same 也带这份 fixture）
 int main(int argc, char **argv) {
     rp_perf_refresh();
+    if (argc == 2 && !strcmp(argv[1], "--gmem-lookup")) {
+        CASE(t_gmem_lookup);
+        printf("t_gmem_lookup: %d checks, %d failures\n", g_checks, g_fail);
+        return g_fail != 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--pass-store-order")) {
 #ifdef S2A_TEST_STORE_ORDER
         t_pass_store_facts();

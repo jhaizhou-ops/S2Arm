@@ -5,7 +5,8 @@
 （SPDX MIT，字段经 nvdisasm 核过）——每例注释写出所依字段。
 用法：cases.py <frag_run 可执行> [--list] [--filter 正则]；DSH_CMP_DLL 指定被测翻译器（缺省按 dshfn.py 现编）。退出码 0 = 全过。
 负对照（去掉修复必红）：DSH_CMP_DLL 指向改动前的翻译器跑同一批例，标了 new 的例必须红（翻不过或结果不符），见 02_Ampere指令集_报告.md 的读数"""
-import json, os, re, struct, subprocess, sys, tempfile
+import base64, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, '../..'))
 sys.path.insert(0, os.path.join(ROOT, 'graphics/tools/direct/tests')); import dshfn
@@ -772,6 +773,33 @@ def cx_case(name, data, body, expect, why, pool=G1, touched=True):
          why, ('pool', 100, pool, 0, 1))
 
 CX_HEAD = [ULDC(4, 0), ULDC(5, 1)]
+# 同一个句柄的多次读取。A、B 客体相邻，常驻模式分别分配，lazy 下 B 冷。
+edge = G2 - (4 << 20)
+cross = CX_HEAD + [ldcx(0, 8), ldcx(1, 12), ldcx(2, 16), ldcx(3, 20)]
+for mode, tail, bits, why in [
+        (0, [0xb0000000, 0xb0000001], [], 'B 独立分配，前两字在 A、后两字在 B，低字跨 4 GiB'),
+        (1, [0, 0], [0x220, 0xb0000010], 'B 冷，读零并记两位')]:
+    case('cx 跨片 ' + why, True, cx_handle(G2 - 16, 32), cross,
+         [0xa00ffffe, 0xa00fffff] + tail + [0, 0] + bits, why, ('pool', 100, edge, 0, mode))
+case('cx 跨片 B 之后无映射', True, cx_handle(G2 - 16, 32), cross,
+     [0xb00ffffe, 0xb00fffff, 0, 0, 0, 0], '后两字不在任何片，不能沿用前片差值', ('pool', 100, edge - (4 << 20), 0))
+cx_case('跨片后两字越界', cx_handle(G2 - 16, 16), cross, [0xa00ffffe, 0xa00fffff, 0, 0],
+        '恰到界的一字有效，后两字不可记 B 的位', edge)
+idx = CX_HEAD + [MOVC(9, 2)] + [ldcx(i, 12 + 4*i, 9) for i in range(4)]
+cx_case('Rc 为 -16，立即数 16 抵消', cx_handle(G1, 16) + [-16], idx,
+        [0, 0xa0000000, 0xa0000001, 0xa0000002], '首字负偏移，随后从偏移 0 开始')
+cx_case('窗口全空', cx_handle(G1, 0) + [0], idx, [0]*4, '空描述符不记位', touched=False)
+cx_case('窗口末端加四回绕', cx_handle(G1 + 16, 16) + [-28], idx, [0]*4,
+        '偏移 0xfffffff0..0xfffffffc，越界不记位', G1 + (1 << 32), touched=False)
+cx_case('窗口中途重写句柄', cx_handle(G1, 16) + cx_handle(G1 + 64, 16),
+        CX_HEAD + [ldcx(0), ldcx(1, 4), ULDC(4, 2), ULDC(5, 3), ldcx(2), ldcx(3, 4)],
+        [0xa0000000, 0xa0000001, 0xa0000010, 0xa0000011], '后两字读新句柄')
+for write, want in [(STG32(10, 7, 0), 5), (inst(0x3a8, rd=(16, RZ), ra=(24, 10), rb=(32, 7), e=(72, 1), p=(81, PT)), 0xa0000005)]:
+    case('cx 两读夹写 ' + ('STG' if want == 5 else 'ATOMG.ADD'), True, lohi(G1) + cx_handle(G1, 16),
+         RAW_HEAD + [ULDC(4, 2), ULDC(5, 3), MOVI(7, 5), ldcx(0), ldcx(1, 4), write, ldcx(2), ldcx(3, 4)],
+         [0xa0000000, 0xa0000001, want, 0xa0000001, 0x10, 0x10, 0x20, 0xb0000010],
+         '前两字保留旧值，后两字看见同址写入，记录第 100 项', ('pool', 100, G1, 0, 1))
+
 cx_case('句柄取整与恰好到界', lohi(0x200012345678),
         CX_HEAD + [ldcx(0, 8, size=5), movcx(2, 12), movcx(3, 16)],
         [0xa0000002, 0xa0000003, 0xa0000003, 0], '3 字节向上取整为 16，8 + 8 和 12 + 4 恰到上界', 0x123456780)
@@ -938,6 +966,141 @@ def arg_spec(msl, refl_j=None):
     return out
 
 
+def compare_cx_offline(baseline, jobs):
+    """缺省对拍改前产物摘要，浅克隆也能跑。S2A_TEST_CX_BASE 可另指定旧 DLL 逐例对拍。"""
+    inputs = [(name, args) for (name, *_), (_, args) in zip(CASES, jobs) if name.startswith('cx ')]
+    if not inputs: raise SystemExit('✗ cx 离线对照无输入')
+    requests = [('ampere_offline_bytes', args) for _, args in inputs]
+    current = dshfn.batch(requests, dsx=dshfn.DSX)
+    for (name, _), r in zip(inputs, current):
+        pair = r.get('ok')
+        if not isinstance(pair, list) or len(pair) != 2 or not all(pair) or pair[0] == 'fail':
+            raise SystemExit(f'✗ {name} 离线 MSL / SPIR-V 翻译失败')
+    if not baseline:
+        # ad02cf1b78 随仓 Shader.dll (f18cc0b2f862c288) + 同一 dsh_cmp/libdsx。
+        # 按用例顺序拼每份原始文件的 SHA-256 再取摘要，文件分界也在对照内。
+        expected = [('MSL', '02091618399cba32d010f879f6440feb280624c230621a5a2ba26024480f8931'),
+                    ('SPIR-V', 'b54b1f37e410aeea7e36a2723612b4626489bf1f0f4cbbb38a26fe6037458609')]
+        for index, (kind, want) in enumerate(expected):
+            hashes = [hashlib.sha256(base64.b64decode(r['ok'][index], validate=True)).digest() for r in current]
+            got = hashlib.sha256(b''.join(hashes)).hexdigest()
+            if got != want: raise SystemExit(f'✗ cx 离线 {kind} 字节摘要不同，期望 {want}，实测 {got}')
+        print(f'✓ cx 离线对照 {len(inputs)} 组，MSL 和 SPIR-V 字节摘要分别与 ad02cf1b78 一致')
+        return
+    driver = Path(dshfn.dll())
+    shader = 'Ryujinx.Graphics.Shader.dll'
+    if Path(baseline).read_bytes() == (driver.parent / shader).read_bytes():
+        raise SystemExit('✗ cx 离线对照两边是同一份着色器库')
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        for lib in driver.parent.iterdir():
+            if lib.suffix in ('.dll', '.json') and lib.name != shader:
+                shutil.copyfile(lib, tmp / lib.name)
+        shutil.copyfile(baseline, tmp / shader)
+        req, out = tmp / 'cases.json', tmp / 'result.json'
+        req.write_text(json.dumps([dict(fn=fn, args=args) for fn, args in requests]))
+        subprocess.run([dshfn.dotnet(), str(tmp / driver.name), '--fn', str(req), str(out), '--dsx', dshfn.DSX], check=True)
+        previous = json.loads(out.read_text())
+        if len(previous) != len(inputs): raise SystemExit('✗ cx 离线对照缺输出')
+        for (name, _), old, new in zip(inputs, previous, current):
+            if old.get('ok') != new['ok']:
+                raise SystemExit(f'✗ {name} 离线 MSL / SPIR-V 翻译失败或字节不同')
+    print(f'✓ cx 离线对照 {len(inputs)} 组，MSL 和 SPIR-V 各自逐字节一致')
+
+
+def cx_fixtures(tmp):
+    """只在缺工具时跳过。编译失败、缺模块和错误读回均判红。"""
+    tools = ['cc', os.environ.get('SPIRV_VAL', 'spirv-val'), os.environ.get('SPIRV_CROSS', 'spirv-cross')]
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    directory = os.environ.get('S2A_TEST_CX_DIR')
+    if missing and not directory:
+        print('跳过直连 cx 读回，缺工具 ' + ', '.join(missing))
+        return None
+    if directory:
+        return directory
+    sys.path.insert(0, os.path.join(ROOT, 'tools'))
+    import dotnet_timeout
+    out = Path(tmp) / 'bin'
+    directory = Path(tmp) / 'cx'
+    proj = Path(ROOT) / 'graphics/tools/direct/tests/compiler/DirectCompiler.Tests.csproj'
+    cmd = [dshfn.dotnet(), 'build', str(proj), '-c', 'Release', '-m:1', '-nodeReuse:false',
+           '-p:NuGetAudit=false', '-p:OutputPath=' + str(out) + os.sep, '-v:q']
+    subprocess.run(cmd, cwd=ROOT, check=True, **dotnet_timeout.kw(cmd, 120))
+    subprocess.run([dshfn.dotnet(), str(out / 'S2A.DirectCompiler.Tests.dll'), '--emit-cx', str(directory)],
+                   cwd=ROOT, check=True, timeout=90)
+    return directory
+
+
+def relative_cx(directory, tmp, lines, todo):
+    """由生产降级器把同步导出的物理模块转成逻辑模块，再转 MSL 核对字值与访问位。"""
+    lower = os.path.join(tmp, 'direct_nvn_program_result_test')
+    subprocess.run(['cc', '-std=c11', '-Iandroid/native', '-Iandroid/native/direct', '-Iandroid/native/nvn',
+                    'android/tests/direct_nvn_program_result_test.c', 'android/native/nvn/nvn_vk_program_result.c',
+                    'android/native/direct/json.c', 'android/native/direct/jv.c', '-o', lower], cwd=ROOT, check=True)
+    subprocess.run([lower], check=True)
+    modules = ['page', 'tail', 'vector', 'span', 'span-over', 'rebind', 'rc', 'barrier', 'store', 'atomic', 'narrow', '92x1', '92x2']
+    for name in modules:
+        path = os.path.join(directory, ('cx' if name.startswith('92') else 'cx-') + name + '.spv')
+        logical = os.path.join(tmp, name + '.spv')
+        subprocess.run([lower, '--lower-cx', path, logical], check=True)
+        subprocess.run([os.environ.get('SPIRV_VAL', 'spirv-val'), '--target-env', 'vulkan1.1', logical], check=True)
+        if name not in ('92x1', '92x2'):
+            subprocess.run([os.environ.get('SPIRV_CROSS', 'spirv-cross'), '--msl', '--msl-version', '30100',
+                            '--msl-argument-buffers', logical, '--output', logical + '.metal'], check=True)
+    print(f'✓ 直连 cx：{len(modules)} 份 SPIR-V 经 Android 降级、逻辑模块复核和 spirv-val')
+
+    base = G2 - 65536
+    a, b = 0xa0000000, 0xb0000000
+    def add(name, mode, inputs, outputs, bits, pool=base, layout=''):
+        lines.append('\t'.join([os.path.join(tmp, name + '.spv.metal'), '-a', '0:0:in', '-a', '1:0:map', '-a', '1:1:log',
+                                '-R', f'{pool:x}:{mode}{layout}', *[f'{u32(x):08x}' for x in inputs]]))
+        todo.append(('直连 cx ' + name, outputs + [bits], f'片模式 {mode}{layout}，末字为访问位图'))
+
+    # 低字进位，B 在宿主上与 A 隔开 64 KiB。0 两片热、1 B 冷、2 B 不映射、3 A 冷。
+    for mode, answer, bits in [(0, [a+16382, a+16383, b, b+1], 3), (1, [a+16382, a+16383, 0, 0], 3),
+                               (2, [a+16382, a+16383, 0, 0], 1), (3, [0, 0, b, b+1], 3)]:
+        add('page', mode, cx_handle(G2-16, 32)+[0], answer, bits)
+    for mode in (0, 1):
+        add('page', mode, cx_handle(G2-16, 16)+[0], [a+16382, a+16383, 0, 0], 1)
+    add('page', 0, cx_handle(G2-16, 0)+[0], [0]*4, 0)
+    add('page', 0, cx_handle(base, 16)+[-16], [0, 0, a, a+1], 1)
+    add('page', 0, cx_handle(base, 16)+[-8], [a, a+1, a+2, a+3], 1)
+    add('page', 0, cx_handle(base+16, 32)+[-24], [0]*4, 0, base+(1<<32))
+    add('page', 0, cx_handle(base, 16)+[8], [0]*4, 0)
+    # #3427：窗口 [0x15f00,0x16100)，读首字、A 最后一字、片外首字及窗口最后一字。
+    tail = cx_handle(G2+0x15f00, 512)+[0]
+    for mode, start_b, high, bits in [(2, 0x16000, [0, 0], 1), (0, 0x15f80, [b, b+95], 3),
+                                     (0, 0x16000, [0, b+63], 3), (1, 0x15f80, [0, 0], 3)]:
+        add('tail', mode, tail, [a+0x57c0, a+0x57df] + high, bits, G2, f':15f80:{start_b:x}:10000')
+    add('tail', 0, cx_handle(G2+0x15f90, 512)+[0], [0, b+3, b+4, b+99], 2, G2, ':15f80:16000:10000')
+    add('tail', 0, cx_handle(G2-128, 512)+[0], [a+16352, a+16383, b, 0], 3, base, ':10000:10000:80')
+    # A 冷也要找到紧邻的 B。若 A 跨过 4 GiB 后才结束，页边界不能吃掉真正的第二片。
+    add('tail', 3, tail, [0, 0, b, b+95], 3, G2, ':15f80:15f80:10000')
+    for mode, last, bits in [(0, b+63, 3), (2, 0, 1)]:
+        add('tail', mode, cx_handle(G2-128, 512)+[0], [a+16352, a+16383, a+16384, last], bits, base,
+            ':10080:10080:10000')
+    add('vector', 0, cx_handle(base, 16)+[4], [a+1, a+2, 0, 0], 1)
+    add('vector', 0, cx_handle(base, 16)+[12], [0]*4, 0)
+    add('vector', 0, cx_handle(base+16, 16)+[-4], [0, 0, a+5, a+6], 1)
+    add('vector', 0, cx_handle(G2-16, 32)+[12], [a+16383, b, b+1, b+2], 3)
+    # 从边界前 128 字节起每道读 8 字节，前 16 道在 A。MATCH R3 匹配第二字，
+    # REDUX.SUM R0 对每 32 道的第一字求和。位置按客体字节算，两个池各自从字 0 编号。
+    first = [a + (65536 + off)//4 if off < 0 else b + off//4 for off in range(-128, 384, 8)]
+    warp = []
+    for start in (0, 32):
+        total = u32(sum(first[start:start+32]))
+        for lane in range(32):
+            warp += [1 << lane, total]
+    add('narrow', 0, cx_handle(G2-128, 512), warp, 3)
+    add('rebind', 0, cx_handle(base, 16)+cx_handle(G2, 16)+[0], [a, a+1, b, b+1], 3)
+    add('rc', 0, cx_handle(base, 0x20000)+[0, 65536], [a, a+1, b, b+1], 3)
+    add('barrier', 0, cx_handle(base, 16)+[0], [a, a+1, a, a+1], 1)
+    add('span', 0, cx_handle(G2-16, 4096)+[0], [b+1019, a+16380, a+16383, a+16382], 3)
+    add('span-over', 0, cx_handle(G2-16, 4112)+[0], [a+16380, a+16381, b+1019, b+1020], 3)
+    for name, val in [('store', 5), ('atomic', a+5)]:
+        add(name, 0, cx_handle(base, 16)+[0]+lohi(base), [a, a+1, val, a+1], 1)
+
+
 def main():
     global CASES, REFL
     run = sys.argv[1]
@@ -949,12 +1112,17 @@ def main():
     if '--list' in sys.argv:
         for c in CASES + REFL: print(('新 ' if c[1] else '旧 ') + c[0])
         return 0
+    if not shutil.which(dshfn.dotnet()):
+        print('ampere_isa：缺 dotnet，无法运行翻译器（环境未就绪）')
+        return 75
     ir_bad = False
     if any(c[0].startswith('maxwell_shf_') for c in CASES):
         import shf_ir_test
         ir_bad = shf_ir_test.main() != 0   # 继续跑 GPU，旧 DLL 不能因 CPU 红而省略 GPU 负控
     jobs = [('ampere_compile', [st, code.hex(), ctl.hex(), json.dumps({'fout': {'0': 'uint'}})]) for _, _, _, body, _, _, _ in CASES for st, code, ctl in [refl_job(body)]]
     jobs += [('ampere_compile', [st, code.hex(), ctl.hex(), json.dumps(fx[0] if fx else {'fout': {'0': 'uint'}} if st == 'ps' else {})]) for _, _, body, _, _ in REFL for st, code, ctl, *fx in [refl_job(body)]]   # 第 4 项：答案表行（缺省同出包）
+    if '--filter' not in sys.argv or os.environ.get('S2A_TEST_CX_BASE'):
+        compare_cx_offline(os.environ.get('S2A_TEST_CX_BASE'), jobs)
     res = dshfn.batch(jobs, dsx=dshfn.DSX)
     res, rres = res[:len(CASES)], res[len(CASES):]
     bad = 0
@@ -974,6 +1142,12 @@ def main():
             pool = tex and tex[0] == 'pool'
             texarg = ['-P', f'{tex[1]}:{tex[2]:x}:{tex[3]}' + ''.join(f':{x}' for x in tex[4:])] if pool else ['-T', f'{os.environ.get("TBUF_FORM", tex[0]) if tex[0] not in ("tex1d", "tex2d") else tex[0]}:{tex[1]}'] if tex else []   # TBUF_FORM=fixed：负对照
             lines.append('\t'.join([mp, *arg_spec(v[0], v[1] if pool else None), *texarg, *[f'{w:08x}' for w in inputs]])); todo.append((name, want, why))
+        direct = 0
+        if '--filter' not in sys.argv and (directory := cx_fixtures(t)):
+            before = len(todo)
+            relative_cx(directory, t, lines, todo)
+            direct = len(todo) - before
+            print(f'直连 cx 读回 {direct} 例加入同一批 Metal 测试')
         p = subprocess.run([run, '--batch'], input='\n'.join(lines) + '\n', capture_output=True, text=True, timeout=60 + 5 * len(lines))
         outs = p.stdout.splitlines()
         if len(outs) != len(todo): bad += 1; print(f'✗ frag_run 批量只回了 {len(outs)} / {len(todo)} 行（退出 {p.returncode}）：{p.stderr.strip()[:300]}')
@@ -982,8 +1156,8 @@ def main():
             got = [int(w, 16) for w in f[1].split()] if f[0] == 'ok' else None
             ok = got == want; bad += not ok
             print(f'{"✓" if ok else "✗"} {name}：期望 {" ".join(f"{w:08x}" for w in want)} → 真结果 {" ".join(f"{w:08x}" for w in got) if got else f[-1][:200]}（{why}）')
-    n = len(CASES) + len(REFL)
-    print(f'Ampere 指令单测：{n - bad}/{n} 例过（GPU 读回 {len(CASES)} 例 + 只看翻译结果 {len(REFL)} 例；标「新」的 {sum(c[1] for c in CASES) + sum(c[1] for c in REFL)} 例）')
+    n = len(CASES) + len(REFL) + direct
+    print(f'Ampere 指令单测：{n - bad}/{n} 例过（GPU 读回 {len(CASES) + direct} 例 + 只看翻译结果 {len(REFL)} 例；标「新」的 {sum(c[1] for c in CASES) + sum(c[1] for c in REFL)} 例）')
     return 1 if bad or ir_bad else 0
 
 

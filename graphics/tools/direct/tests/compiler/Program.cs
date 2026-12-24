@@ -1117,10 +1117,89 @@ internal static unsafe class Program
         finally { File.Delete(path); }
     }
 
+    // Helpers have no debug names in release SPIR-V. Identify RawLookup by its two bitmap
+    // atomics, and RawWindow by its two static calls of that lookup.
+    private static void CheckCxWindows(byte[] spv, string name, int windows, int words, bool narrow = false)
+    {
+        uint[] w = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
+        uint function = 0, main = 0;
+        List<(uint Caller, uint Target)> calls = [];
+        List<uint> notes = [], loops = [];
+        HashSet<uint> priv = [], read = [];
+        List<(uint Function, uint Id)> stores = [];
+        int pointers = 0, barriers = 0;
+        for (int i = 5; i < w.Length; i += (int)(w[i] >> 16))
+        {
+            switch (w[i] & 65535)
+            {
+                case 15: main = w[i + 2]; break; // OpEntryPoint
+                case 54: function = w[i + 2]; break; // OpFunction
+                case 57: calls.Add((function, w[i + 3])); break;
+                case 59 when w[i + 3] == 6: priv.Add(w[i + 2]); break; // Private, per invocation
+                case 61 when function == main: read.Add(w[i + 3]); break;
+                case 62: stores.Add((function, w[i + 1])); break;
+                case 120: pointers++; break; // OpConvertUToPtr
+                case 224: barriers++; break; // OpControlBarrier
+                case 241: notes.Add(function); break; // OpAtomicOr
+                case 246 when w[i + 3] == 2: loops.Add(function); break;
+            }
+        }
+        // A separate Store/Atomic helper may also set the write-log bitmap.
+        Check(loops.Count == 1 && notes.Count(f => f == loops[0]) == 2,
+            $"{name}: expected one DontUnroll search and two bitmap sites, got {loops.Count} / {notes.Count}");
+        if (loops.Count != 1) return;
+        var probes = calls.Where(c => c.Target == loops[0]).GroupBy(c => c.Caller).Where(g => g.Count() == 2).ToArray();
+        int count = probes.Length == 1 ? calls.Count(c => c.Target == probes[0].Key) : 0;
+        Check(count == windows, $"{name}: expected {windows} calls of the two-probe helper, got {count}");
+        if (words > 0)
+        {
+            Check(calls.Count(c => c.Target == loops[0]) == 2 && calls.Count == windows + 2 &&
+                pointers == words + 4 && notes.Count == 2, $"{name}: expected {words} live word loads, 2 bitmap reads and 2 notes");
+        }
+        if (narrow)
+        {
+            priv.IntersectWith(read);
+            priv.IntersectWith(stores.Where(s => probes.Length == 1 && s.Function == probes[0].Key).Select(s => s.Id));
+            Check(barriers > 0 && priv.Count == 5, $"{name}: expected emulation barriers and 5 private words (bases, A end, B start and length) written by RawWindow and read by main, got {barriers} / {priv.Count}");
+        }
+    }
+
+    private static void CheckCxInline(byte[] spv, string name, int descriptors)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"s2a-{name}-{Environment.ProcessId}.spv");
+        try
+        {
+            File.WriteAllBytes(path, spv);
+            var info = new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_OPT") ?? "spirv-opt");
+            foreach (string arg in new[] { "--merge-return", "--inline-entry-points-exhaustive", "--eliminate-dead-functions", path, "-o", path + ".inlined" })
+                info.ArgumentList.Add(arg);
+            using var process = System.Diagnostics.Process.Start(info);
+            process.WaitForExit();
+            Check(process.ExitCode == 0, $"{name}: spirv-opt failed");
+            if (process.ExitCode != 0) return;
+            byte[] inlined = File.ReadAllBytes(path + ".inlined");
+            Check(SpirvVal(inlined, name + "-inline"), $"{name}: inlined module validates");
+            var w = MemoryMarshal.Cast<byte, uint>(inlined);
+            int instructions = 0, calls = 0;
+            for (int i = 5; i < w.Length; i += (int)(w[i] >> 16))
+            {
+                instructions++;
+                if ((w[i] & 65535) == 57) calls++;
+            }
+            // ad02cf1b78: 98,113 / 195,998 instructions with the same exhaustive inlining.
+            Console.WriteLine($"{name} words={spv.Length / 4} inlined={instructions} remaining calls={calls}");
+            Check(calls == 0 && instructions < 20000 * descriptors, $"{name}: inlined size or leftover calls");
+        }
+        finally { File.Delete(path); File.Delete(path + ".inlined"); }
+    }
+
     private static void Main(string[] args)
     {
         string sampledSpvDir = args.Length == 2 && args[0] == "--emit-sampled" ? Path.GetFullPath(args[1]) : null;
         if (sampledSpvDir != null) Directory.CreateDirectory(sampledSpvDir);
+        bool emitCx = args.Length == 2 && args[0] == "--emit-cx";
+        string cxSpvDir = emitCx ? Path.GetFullPath(args[1]) : Environment.GetEnvironmentVariable("S2A_TEST_CX_DIR");
+        if (!string.IsNullOrEmpty(cxSpvDir)) Directory.CreateDirectory(cxSpvDir);
         // GPU oracle: transform the exact reference shader with production code.
         if (args.Length == 4 && args[0] == "--spill-spirv")
         {
@@ -1284,7 +1363,7 @@ internal static unsafe class Program
 
             // RE Engine 日志的三种 cx 形式。原样保留守卫、调度和 ALU 标志，给输入配上 c[3] 的运行期值，
             // 等写屏障后把结果送到片元出口，防止把整次访问当死代码删掉。
-            if (args.Length == 0)
+            if (args.Length == 0 || emitCx)
             {
                 static UInt128 Handle(int ur) => Ins(0xab9, (16, (ulong)ur), (54, 3), (73, 5));
                 static UInt128 Out(int rd, int src, bool uniform = false) =>
@@ -1307,6 +1386,67 @@ internal static unsafe class Program
                         Check(SpirvVal(content.GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64(), name), $"cx {name}: spirv-val");
                     }
                     catch (DirectCompileException e) { Check(false, $"cx {name}: {e.Code} {e.Message}"); }
+                }
+
+                // Keep every word live through a reduction. The two descriptors are interleaved.
+                static UInt128 Cx(int rd, int imm, int ur = 4, int rc = 9, int size = 4) =>
+                    Ins(0x582, (16, (ulong)rd), (24, (ulong)ur), (38, (ulong)imm), (64, (ulong)rc), (73, (ulong)size), (91, 1));
+                static UInt128 Sum(int rd, int src) =>
+                    Ins(0x210, (16, (ulong)rd), (24, (ulong)rd), (32, (ulong)src), (64, 255), (81, 7), (84, 7), (87, 7), (77, 7));
+                byte[] CxModule(string name, UInt128[] body, bool uintOutput = false)
+                {
+                    byte[] request = CxRequest(body);
+                    if (uintOutput)
+                    {
+                        var json = System.Text.Json.Nodes.JsonNode.Parse(request);
+                        json["program"]["graphicsState"]["fragmentOutputTypes"][0] = "Uint";
+                        request = Encoding.UTF8.GetBytes(json.ToJsonString());
+                    }
+                    using var doc = ParseResult(DirectShaderCompiler.Compile(request));
+                    byte[] spv = doc.RootElement.GetProperty("content").GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64();
+                    Check(SpirvVal(spv, name), $"cx {name}: spirv-val");
+                    if (!string.IsNullOrEmpty(cxSpvDir))
+                        File.WriteAllBytes(Path.Combine(cxSpvDir, name + ".spv"), spv);
+                    return spv;
+                }
+                foreach (int descriptors in new[] { 1, 2 })
+                {
+                    var body = new List<UInt128> { Handle(4), Handle(6) | (UInt128)8 << 38, MovC(9, 3, 4), Movi(0, 0), Movi(1, 0) };
+                    for (int i = 0; i < 92; i++)
+                    {
+                        for (int d = 0; d < descriptors; d++)
+                        {
+                            body.Add(Cx(10, i * 4, 4 + 2 * d));
+                            body.Add(Sum(d, 10));
+                        }
+                    }
+                    string name = "cx92x" + descriptors;
+                    byte[] spv = CxModule(name, body.ToArray());
+                    CheckCxWindows(spv, name, descriptors, 92 * descriptors);
+                    if (!emitCx) CheckCxInline(spv, name, descriptors);
+                }
+
+                // Also export uint-output fixtures for the host pool lowerer and exact pixel readback.
+                void Window(string name, int count, UInt128[] instructions, int words = 4)
+                {
+                    byte[] spv = CxModule(name, instructions, true);
+                    CheckCxWindows(spv, name, count, words);
+                }
+                Window("cx-page", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 8), Cx(1, 12), Cx(2, 16), Cx(3, 20)]);
+                Window("cx-tail", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 124), Cx(2, 128), Cx(3, 508)]);
+                Window("cx-vector", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 0, size: 5), Cx(2, 8, size: 5)]);
+                Window("cx-span", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 4092), Cx(1, 0), Cx(2, 12), Cx(3, 8)]);
+                Window("cx-span-over", 2, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 4), Cx(2, 4092, size: 5)]);
+                Window("cx-rebind", 2, [Handle(4), MovC(9, 3, 4), Cx(0, 0), Cx(1, 4),
+                    Handle(4) | (UInt128)8 << 38, Cx(2, 0), Cx(3, 4)]);
+                Window("cx-rc", 2, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 4), MovC(9, 3, 3), Cx(2, 0), Cx(3, 4)]);
+                Window("cx-barrier", 2, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 4), Ins(0x992), Cx(2, 0), Cx(3, 4)]);
+                foreach (bool atomic in new[] { false, true })
+                {
+                    UInt128 write = atomic ? Ins(0x3a8, (16, 255), (24, 10), (32, 7), (72, 1), (81, 7))
+                        : Ins(0x386, (24, 10), (32, 7), (72, 1), (73, 4));
+                    Window(atomic ? "cx-atomic" : "cx-store", 2, [Handle(4), MovC(9, 3, 2), MovC(10, 3, 3),
+                        MovC(11, 3, 4), Movi(7, 5), Cx(0, 0), Cx(1, 4), write, Cx(2, 0), Cx(3, 4)], 0);
                 }
 
                 static UInt128 Hex(string hex) => UInt128.Parse(hex, System.Globalization.NumberStyles.HexNumber);
@@ -1543,6 +1683,32 @@ internal static unsafe class Program
                     var f = WarpFacts(DirectShaderCompiler.Compile(WarpReq(16)));
                     Check(f.native == 0 && f.scopes.Contains(2) && !f.scopes.Contains(3),
                         $"REDUX / MATCH on a 16-lane host: no native subgroup op or lane input left, workgroup barriers only (native {f.native}, barrier scopes {string.Join(",", f.scopes)})");
+                }
+                // Feed a pair of cx loads into the existing MATCH / REDUX test. S2ANarrowWarp
+                // may share its exchange buffer, but never the cache or the window return slots.
+                // Each invocation reads and writes its own pair, offset = threadIdx.x * 8.
+                var cxWarp = Nvn2(null, A(
+                    Ins(0xab9, (16, 6), (54, 3), (73, 5)),
+                    Ins(0x919, (16, 8), (72, 0x21)),
+                    Ins(0x819, (16, 9), (24, 8), (32, 3), (64, 255), (73, 3)),
+                    Ins(0x582, (16, 0), (24, 6), (64, 9), (73, 4), (91, 1)),
+                    Ins(0x582, (16, 3), (24, 6), (38, 4), (64, 9), (73, 4), (91, 1)),
+                    warpCode[2], warpCode[3], warpCode[4], warpCode[5],
+                    Ins(0x210, (16, 12), (24, 12), (32, 9), (64, 255), (81, 7), (84, 7), (87, 7), (77, 7)),
+                    warpCode[6], warpCode[7], exit), 5, csFacts);
+                using (var doc = ParseResult(DirectShaderCompiler.Compile(Patch(WarpReq(16), (0, cxWarp.code, cxWarp.ctl, cxWarp.c1)))))
+                {
+                    byte[] binary = doc.RootElement.GetProperty("content").GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64();
+                    if (!string.IsNullOrEmpty(cxSpvDir))
+                        File.WriteAllBytes(Path.Combine(cxSpvDir, "cx-narrow.spv"), binary);
+                    Check(SpirvVal(binary, "cx-narrow"), "cx narrow: spirv-val");
+                    CheckCxWindows(binary, "cx-narrow", 1, 0, narrow: true);
+                }
+                if (emitCx)
+                {
+                    Console.WriteLine($"cx fixtures: {_checks} checks, {_failures} failures");
+                    Environment.ExitCode = _failures == 0 ? 0 : 1;
+                    return;
                 }
                 var fsWarp = Nvn2(Sph(2u | 3u << 5 | 5u << 10, true), A(MovC(0, 0, 4), MovC(3, 0, 5), Ins(0x3a1, (16, 1), (24, 3), (79, 1)), Movi(0, colors[0]), Movi(2, colors[2]), Movi(3, colors[3]), exit), 1);
                 string gfxNarrow = Fail(Patch(RequestJson(ProfileJson(subgroupSize: 16), "graphics", 1, 1, "nvn2-warp-fs-16", vs, fs), (0, vs2.code, vs2.ctl, vs2.c1), (1, fsWarp.code, fsWarp.ctl, fsWarp.c1)));

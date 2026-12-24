@@ -45,7 +45,7 @@ static void gm_op(uint32_t opc, const uint32_t *a, uint32_t n) {
     gmem_w[gmem_nw++] = ((n + 1) << 16) | opc;
     for (uint32_t i = 0; i < n; i++) gmem_w[gmem_nw++] = a[i];
 }
-static size_t gmem_write_module(int notes_n) {
+static size_t gmem_module(int notes_n, int read_only_loads) {
     const uint32_t hdr[5] = {0x07230203u, 0x00010500u, 0, 256, 0};
     memcpy(gmem_w, hdr, sizeof hdr); gmem_nw = 5;
     uint32_t a[8];
@@ -71,22 +71,28 @@ static size_t gmem_write_module(int notes_n) {
     a[0] = 33; a[1] = 50; a[2] = 20; a[3] = 40; a[4] = 40; gm_op(SpvOpAccessChain, a, 5);
     uint32_t nxt = 100;
     uint32_t cc[4] = {12, 0, 40, 40}, bc[3] = {14, 0, 0}, cv[3] = {15, 0, 0};
-    // 一组物理指针访问：读、写、原子各一。
-    cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); uint32_t comp = nxt++;
-    bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); uint32_t b64 = nxt++;
-    cv[1] = nxt; cv[2] = b64; gm_op(SpvOpConvertUToPtr, cv, 3); uint32_t ptr = nxt++;
-    a[0] = 10; a[1] = nxt++; a[2] = ptr; a[3] = SpvMemoryAccessAlignedMask; a[4] = 4; gm_op(SpvOpLoad, a, 5);
-    cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); comp = nxt++;
-    bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); b64 = nxt++;
-    cv[1] = nxt; cv[2] = b64; gm_op(SpvOpConvertUToPtr, cv, 3); ptr = nxt++;
-    // 真实翻译器先算地址再算值：Store / 原子前可以夹值表达式指令（局部读、位运算），指针结果不紧跟 Convert。
-    a[0] = 10; a[1] = nxt++; a[2] = 40; a[3] = 40; gm_op(SpvOpIAdd, a, 4);
-    a[0] = ptr; a[1] = 40; a[2] = SpvMemoryAccessAlignedMask; a[3] = 4; gm_op(SpvOpStore, a, 4);
-    cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); comp = nxt++;
-    bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); b64 = nxt++;
-    cv[1] = nxt; cv[2] = b64; gm_op(SpvOpConvertUToPtr, cv, 3); ptr = nxt++;
-    a[0] = 10; a[1] = nxt++; a[2] = 40; a[3] = 40; gm_op(SpvOpIAdd, a, 4);
-    a[0] = 10; a[1] = nxt++; a[2] = ptr; a[3] = 40; a[4] = 40; a[5] = 40; gm_op(SpvOpAtomicIAdd, a, 6);
+    // 只读 cx 的最小形状：两处位图记位以外，另有三次读。
+    // 写模块另测 Store / AtomicIAdd。
+    uint32_t comp, b64, ptr;
+    for (int k = 0; k < (read_only_loads ? read_only_loads : 1); k++) {
+        cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); comp = nxt++;
+        bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); b64 = nxt++;
+        cv[1] = nxt; cv[2] = b64; gm_op(SpvOpConvertUToPtr, cv, 3); ptr = nxt++;
+        a[0] = 10; a[1] = nxt++; a[2] = ptr; a[3] = SpvMemoryAccessAlignedMask; a[4] = 4; gm_op(SpvOpLoad, a, 5);
+    }
+    if (!read_only_loads) {
+        cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); comp = nxt++;
+        bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); b64 = nxt++;
+        cv[1] = nxt; cv[2] = b64; gm_op(SpvOpConvertUToPtr, cv, 3); ptr = nxt++;
+        // 真实翻译器先算地址再算值：Store / 原子前可以夹值表达式指令（局部读、位运算），指针结果不紧跟 Convert。
+        a[0] = 10; a[1] = nxt++; a[2] = 40; a[3] = 40; gm_op(SpvOpIAdd, a, 4);
+        a[0] = ptr; a[1] = 40; a[2] = SpvMemoryAccessAlignedMask; a[3] = 4; gm_op(SpvOpStore, a, 4);
+        cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); comp = nxt++;
+        bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); b64 = nxt++;
+        cv[1] = nxt; cv[2] = b64; gm_op(SpvOpConvertUToPtr, cv, 3); ptr = nxt++;
+        a[0] = 10; a[1] = nxt++; a[2] = 40; a[3] = 40; gm_op(SpvOpIAdd, a, 4);
+        a[0] = 10; a[1] = nxt++; a[2] = ptr; a[3] = 40; a[4] = 40; a[5] = 40; gm_op(SpvOpAtomicIAdd, a, 6);
+    }
     for (int k = 0; k < notes_n; k++) {   // 访问位图记位的固定形状（Load + Bitcast + AtomicOr）
         cc[1] = nxt; gm_op(SpvOpCompositeConstruct, cc, 4); comp = nxt++;
         bc[1] = nxt; bc[2] = comp; gm_op(SpvOpBitcast, bc, 3); b64 = nxt++;
@@ -303,7 +309,27 @@ static void t_vertex_compute(void) {
     }
 }
 
-int main(void) {
+// DirectCompiler.Tests 的真实 cx 夹具，表固定在 set 1 / binding 0。只给宿主读回测试写逻辑模块。
+static int lower_cx(const char *input, const char *output) {
+    FILE *f = fopen(input, "rb");
+    if (!f) return 1;
+    size_t cap = 1u << 20;
+    uint8_t *mod = malloc(cap);
+    size_t bytes = mod ? fread(mod, 1, cap, f) : 0;
+    int bad = !bytes || bytes == cap || ferror(f);
+    fclose(f);
+    if (!bad) bad = s2a_spv_gmem_lower(mod, &bytes, 1, 0) || s2a_spv_gmem(mod, &bytes, 1, 0, 1);
+    if (!bad) {
+        f = fopen(output, "wb");
+        bad = !f || fwrite(mod, 1, bytes, f) != bytes;
+        if (f && fclose(f)) bad = 1;
+    }
+    free(mod);
+    return bad;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--lower-cx")) return lower_cx(argv[2], argv[3]);
     t_vertex_compute();
     char why[192] = "";
     struct fd_program p;
@@ -787,14 +813,19 @@ int main(void) {
 
     {   // 物理指针的读 / 写 / 原子都能降到池表 SSBO 的逻辑访问；缺访问位图记位仍拒收；解析器收池表 + 写日志绑定
         uint32_t *mod = malloc(sizeof gmem_w); char msg[384];
-        size_t words = gmem_write_module(2); memcpy(mod, gmem_w, words * 4); size_t bytes = words * 4;
+        size_t words = gmem_module(2, 0); memcpy(mod, gmem_w, words * 4); size_t bytes = words * 4;
         int rc = s2a_spv_gmem((uint8_t *)mod, &bytes, 0, 0, 0);
         CHECK(rc == 0 && bytes < words * 4, "gmem 写模块降级成功（读 / 写 / 原子）");
         size_t lb = bytes;
         CHECK(s2a_spv_gmem((uint8_t *)mod, &lb, 0, 0, 1) == 0 && lb == bytes, "降级后的逻辑模块再核通过");
         // 负对照：少一个访问位图记位 → 拒收
-        words = gmem_write_module(1); bytes = words * 4;
+        words = gmem_module(1, 0); bytes = words * 4;
         CHECK(s2a_spv_gmem((uint8_t *)gmem_w, &bytes, 0, 0, 0) != 0, "负对照：少一条位图记位 → 拒");
+        bytes = gmem_module(2, 2) * 4;
+        CHECK(s2a_spv_gmem_lower((uint8_t *)gmem_w, &bytes, 0, 0) != 0, "负对照：只读模块仅两处读 → 拒");
+        bytes = gmem_module(2, 3) * 4;
+        CHECK(s2a_spv_gmem_lower((uint8_t *)gmem_w, &bytes, 0, 0) == 0 &&
+              s2a_spv_gmem((uint8_t *)gmem_w, &bytes, 0, 0, 1) == 0, "cx 只读模块：两处记位、三处读，降级并复核");
         bytes = lb;
         // 用降级后的逻辑模块做 parser JSON（vs / fs 共用；map 在 set0/binding0，写日志在 binding1、cbOffset=4）
         static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

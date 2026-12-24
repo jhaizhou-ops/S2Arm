@@ -780,3 +780,4 @@
 20261226-0754-hostlog-key-names.patch
 20261224-1130-ampere-bindless-cbuf-cx.patch
 20261224-1039-ampere-tex-handle-slot.patch
+20261224-1313-spirv-gmem-loop-cx-window.patch
