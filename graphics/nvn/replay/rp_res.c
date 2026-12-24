@@ -5037,7 +5037,7 @@ void rp_res_tex_evict(nvn_gpu_cmd c) {
         if (s->pool_gone) continue;   // 池已销毁，等待贴图对象 Finalize
         struct rp_tex *x = s->owner;
         if (sp_sync(s, &x->src, c, NULL) != SP_SYNC_OK) {
-            if (g_pool_delta_on == 1) pool_image_wake_locked(x->g);
+            if (g_pool_delta_on == 1) { if (x->g) pool_image_wake_locked(x->g); }
             else g_pool_backing_gen++;
         }
     }
