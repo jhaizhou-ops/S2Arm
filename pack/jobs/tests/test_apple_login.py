@@ -17,7 +17,6 @@ ROOT = JOBS.parents[1]
 sys.path.insert(0, str(JOBS))
 sys.path.insert(0, str(JOBS / "tests"))
 import apple_login  # noqa: E402
-REAL_SOURCE_CLEAN = apple_login._source_clean   # 真探测函数（setUp 会把模块里的打桩成 None，探测解析测试用这个真的）
 import install  # noqa: E402
 import jobcase  # noqa: E402
 from core import Failure  # noqa: E402
@@ -43,13 +42,6 @@ FAKE = textwrap.dedent('''\
         print("Error: Authentication failed: -20101 Your Apple ID or password was entered incorrectly."); sys.exit(1)
     if mode == "refused":   # 苹果边缘层拒收（#1864 / 11-20 起的 503 原句）
         print("Error: HTTP request error 503 attempting to connect to https://gsa.apple.com/grandslam/GsService2"); sys.exit(1)
-    if mode == "refused1":   # 第一次 503，第二次（换了干净源重试）往下走成功：#3374 兜底换源重试
-        m = rec + ".tries"
-        try: n = int(open(m).read())
-        except Exception: n = 0
-        open(m, "w").write(str(n + 1))
-        if n == 0:
-            print("Error: HTTP request error 503 attempting to connect to https://gsa.apple.com/grandslam/GsService2"); sys.exit(1)
     if mode == "badpw22406":   # D-W2VH：plumesign 实际原句
         print("Error: Authentication SRP error -22406: Enter the correct password for this Apple Account."); sys.exit(1)
     print("Logging in...")
@@ -93,9 +85,6 @@ class AppleLogin(unittest.TestCase):
         env = patch.dict(os.environ, {"S2A_UNIVERSAL_SHELL": "1", "S2A_PLUMESIGN": str(fake), "FAKE_PLUME_RECORD": str(self.rec), "FAKE_PLUME_TEAM": TEAM})
         env.start(); self.addCleanup(env.stop)
         os.environ.pop("S2A_PLUME_HOME", None)
-        # anisette 选源探测缺省打桩成「探不到」，使全部登录测试不连网络、行为与改动前一致；要测换源的用例自己覆盖 side_effect
-        sc = patch.object(apple_login, "_source_clean", lambda url: None)
-        sc.start(); self.addCleanup(sc.stop)
         (self.t / "logs").mkdir(); (self.t / "private").mkdir()
         self.keys = []
         self.c = jobcase.fake_context(self.t, r=dict(account=ACCOUNT), engine=ROOT, task="login1", apple_password=PASSWORD)
@@ -219,91 +208,16 @@ class AppleLogin(unittest.TestCase):
                 apple_login.login(self.c)
         self.assertFalse(f.exists(), "密码错 = 苹果没拒收：冷却清零")
 
-    def test_poisoned_source_switch_decision(self):
-        # #3374 负对照核心：按生效源 client_info 系统名决定换 / 不换（期望值只看系统名，不跑被测逻辑就能定）
-        install.mac_plume(self.c)   # 设好 S2A_PLUME_HOME（anisette 数据目录 = <私有>/plumesign/PlumeImpactor）
-        W = install.win_install_mod(self.c)
-        f = apple_login._anisette_dir(W) / apple_login.V3_URL_FILE
-        DEF, FB = apple_login.V3_DEFAULT, apple_login.V3_FALLBACK
-        # 正样：默认源报 macOS;（会被苹果 503）、备用源报 Mac OS X; → 必须换到备用源、写文件、给出 host.log 可见行
-        verdict = {DEF.rstrip("/"): False, FB.rstrip("/"): True}
-        with patch.object(apple_login, "_source_clean", lambda u: verdict.get(u.rstrip("/"))):
-            new, mark = apple_login._avoid_poisoned_source(W)
-        self.assertEqual(new, FB)
-        self.assertEqual(f.read_text(encoding="utf-8").strip(), FB)
-        self.assertTrue(mark.startswith(apple_login.SRC_MARK) and FB in mark and "macOS;" in mark, mark)   # 可见行含锚点、新源、原因
-        # 负对照①：默认源报 Mac OS X;（干净）→ 不换、不写文件
-        f.unlink()
-        with patch.object(apple_login, "_source_clean", lambda u: True):
-            self.assertIsNone(apple_login._avoid_poisoned_source(W))
-        self.assertFalse(f.exists())
-        # 负对照②：默认源、备用源都报 macOS; → 没有更干净的候选 → 不换
-        with patch.object(apple_login, "_source_clean", lambda u: False):
-            self.assertIsNone(apple_login._avoid_poisoned_source(W))
-        self.assertFalse(f.exists())
-        # 负对照③：登录前探不到源（None）→ 不猜、不换
-        with patch.object(apple_login, "_source_clean", lambda u: None):
-            self.assertIsNone(apple_login._avoid_poisoned_source(W))
-        self.assertFalse(f.exists())
-
-    def test_source_clean_reads_client_info(self):
-        # 本地假源回放 client_info，核真探测解析：Mac OS X; → 干净、macOS; → 会被 503、连不上 → 未知
-        import http.server
-        import threading
-        bodies = {"/mac": '{"client_info":"<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>","user_agent":"akd/1.0"}',
-                  "/osx": '{"client_info":"<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>","user_agent":"akd/1.0"}'}
-
-        seen_ua = []
-
-        class H(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def do_GET(self):
-                seen_ua.append(self.headers.get("User-Agent"))
-                b = bodies["/mac" if self.path.startswith("/mac") else "/osx"].encode()
-                self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=srv.serve_forever, daemon=True).start(); self.addCleanup(srv.shutdown); self.addCleanup(srv.server_close)
-        base = f"http://127.0.0.1:{srv.server_address[1]}"
-        self.assertEqual(REAL_SOURCE_CLEAN(base + "/mac"), False)   # macOS; → 会被苹果 503
-        self.assertEqual(REAL_SOURCE_CLEAN(base + "/osx"), True)    # Mac OS X; → 干净
-        self.assertIsNone(REAL_SOURCE_CLEAN("http://127.0.0.1:1"))  # 连不上 → 未知，不猜
-        # 探测必须带 akd UA：默认源 mac-ani 对 urllib 缺省 UA 回 403，不带就一律探不到、永不换源
-        self.assertEqual(seen_ua, ["akd/1.0", "akd/1.0"])
-
-    def test_pre_auth_503_switches_source_and_retries(self):
-        # 兜底：核账号前 GSA 503、默认源探不到 → 换到干净的备用源重试一次、成功。plumesign 起了两次
-        install.mac_plume(self.c)
-        W = install.win_install_mod(self.c)
-        f = apple_login._anisette_dir(W) / apple_login.V3_URL_FILE
-        DEF, FB = apple_login.V3_DEFAULT, apple_login.V3_FALLBACK
-        verdict = {DEF.rstrip("/"): None, FB.rstrip("/"): True}   # 登录前默认源探不到（不猜、不换）；兜底时备用源干净
-        self.answer(["123456"])   # 验证码在重试那次问到时才写（503 在核账号前、第一次根本没问码）
-        with patch.object(apple_login, "_source_clean", lambda u: verdict.get(u.rstrip("/"))), \
-             patch.dict(os.environ, {"FAKE_PLUME_MODE": "refused1"}):
-            got = apple_login.login(self.c)
-        self.assertEqual(got["account"], ACCOUNT)
-        self.assertEqual(f.read_text(encoding="utf-8").strip(), FB)     # 兜底换到了干净源
-        self.assertEqual(Path(str(self.rec) + ".tries").read_text(), "2")   # 503 → 重试，plumesign 起了两次
-        self.assertEqual(self.keys, ["appleLogin", "appleLogin", "appleLogin.needCode", "appleLogin"])   # 第一次 503，重试那次问码后成功
-        loglines = (self.t / "logs" / "login1-login.log").read_text(encoding="utf-8")
-        self.assertIn(apple_login.SRC_MARK, loglines)   # host.log 可见换源行写进了诊断日志
-        self.assertIn("核账号前 GSA 503", loglines)
-
-    def test_all_sources_poisoned_no_hang(self):
-        # ③ 补充：所有源都报 macOS; → 不卡死、照常尝试、给明确报错 apple_login_refused，不重试
-        install.mac_plume(self.c)
-        W = install.win_install_mod(self.c)
-        f = apple_login._anisette_dir(W) / apple_login.V3_URL_FILE
-        with patch.object(apple_login, "_source_clean", lambda u: False), \
-             patch.dict(os.environ, {"FAKE_PLUME_MODE": "refused"}):
+    def test_refused_503_single_attempt_no_retry(self):
+        # 删掉启动器 #3374 按源 client_info 换源后：核账号前 GSA 503（苹果拒收 macOS; 源）→ 明确报 apple_login_refused，
+        # 只起一次 plumesign、不再换源重试（身份已在 omnisette 层 (b) 规整，换到旧机型源反而会 -23782）。期望只看「单次登录」。
+        with patch.dict(os.environ, {"FAKE_PLUME_MODE": "refused"}):
+            self.c.apple_password = PASSWORD
             with self.assertRaises(Failure) as e:
                 apple_login.login(self.c)
         self.assertEqual(e.exception.code, "apple_login_refused")   # 明确报错，不是卡住
-        self.assertFalse(f.exists())   # 没有更干净的候选 → 不换源
-        self.assertFalse((Path(str(self.rec) + ".tries")).exists())   # refused 模式不记 tries；且只起了一次 plumesign（没重试）
-        self.assertEqual(self.keys, ["appleLogin"])   # 只登录一次
+        self.assertFalse((Path(str(self.rec) + ".tries")).exists())   # 没有换源重试
+        self.assertEqual(self.keys, ["appleLogin"])   # 只起一次 plumesign
 
     def test_waits_out_cooldown_before_contacting_apple(self):
         import time
@@ -355,48 +269,6 @@ class AppleLogin(unittest.TestCase):
             with self.assertRaises(Failure) as e:
                 install.phone_for(self.c)
         self.assertEqual(e.exception.code, "apple_not_signed_in")
-
-
-class AnisetteSourceWindows(unittest.TestCase):
-    """#3374 Windows / Linux：打开 Impactor 登录 / 装机前的换源入口（apple_login.prepare_source / main.py prepareAnisette 子命令，C# 启动器 ExportPages 开 Impactor 前调），
-    与 Mac 登录共用 _switch_source 这一份探测。平台无关（靠 S2A_PLUME_HOME 指数据目录），Mac 开发机也跑；换源决定逻辑另见 AppleLogin.test_poisoned_source_switch_decision。"""
-    def setUp(self):
-        import shutil
-        self.home = Path(tempfile.mkdtemp(prefix="s2arm-anisette ")); self.addCleanup(shutil.rmtree, self.home, True)
-        env = patch.dict(os.environ, {"S2A_PLUME_HOME": str(self.home)}); env.start(); self.addCleanup(env.stop)
-        self.f = self.home / "PlumeImpactor" / apple_login.V3_URL_FILE   # 换源写这里（= _plume_dir()/anisette-v3-url，Impactor 补丁 0001 effective_anisette_url_v3 读它）
-        self.DEF, self.FB = apple_login.V3_DEFAULT, apple_login.V3_FALLBACK
-
-    def test_prepare_source_switches_on_poison(self):
-        # 默认源报 macOS;（会被苹果 503）、备用源报 Mac OS X; → prepare_source 换到备用源、写文件、返回含锚点的可见行
-        verdict = {self.DEF.rstrip("/"): False, self.FB.rstrip("/"): True}
-        with patch.object(apple_login, "_source_clean", lambda u: verdict.get(u.rstrip("/"))):
-            mark = apple_login.prepare_source()
-        self.assertTrue(mark and mark.startswith(apple_login.SRC_MARK) and self.FB in mark and "macOS;" in mark, mark)
-        self.assertEqual(self.f.read_text(encoding="utf-8").strip(), self.FB)
-
-    def test_prepare_source_clean_no_switch(self):
-        # 生效源已干净（Mac OS X;）→ 不换、不写文件、返回 None（不给已登录账号添乱）
-        with patch.object(apple_login, "_source_clean", lambda u: True):
-            self.assertIsNone(apple_login.prepare_source())
-        self.assertFalse(self.f.exists())
-
-    def test_prepare_source_all_poisoned_no_switch(self):
-        # 所有候选都报 macOS; → 没有更干净的源 → 不换、不写文件（照常走，失败如实报，不卡死）
-        with patch.object(apple_login, "_source_clean", lambda u: False):
-            self.assertIsNone(apple_login.prepare_source())
-        self.assertFalse(self.f.exists())
-
-    def test_prepareanisette_subcommand_prints_mark_and_writes(self):
-        # main.py prepareAnisette 子命令（C# 启动器 ExportPages 开 Impactor 前调的那个）：换了源要打印 S2A_ANISETTE_SRC 一行并写文件；rc=0 不挡登录
-        import io, contextlib, main
-        verdict = {self.DEF.rstrip("/"): False, self.FB.rstrip("/"): True}
-        out = io.StringIO()
-        with patch.object(apple_login, "_source_clean", lambda u: verdict.get(u.rstrip("/"))), contextlib.redirect_stdout(out):
-            rc = main.cli(["prepareAnisette"])
-        self.assertEqual(rc, 0)
-        self.assertIn(apple_login.SRC_MARK, out.getvalue())
-        self.assertEqual(self.f.read_text(encoding="utf-8").strip(), self.FB)
 
 
 class PlumeMacPhoneBorrowsWinInstall(unittest.TestCase):

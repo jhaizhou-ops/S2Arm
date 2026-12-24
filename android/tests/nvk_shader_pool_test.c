@@ -198,7 +198,7 @@ void nvn_plat_log(int level, const char *cls, const char *text) {
     if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && strstr(text, "常量缓冲句柄指向没登记的贴图")) {
         ubo_default_lines++; snprintf(last_ubo_default_line, sizeof last_ubo_default_line, "%s", text);
     }
-    if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && (strstr(text, "texture_pool_reject_program") || strstr(text, "image_fact_reject"))) {
+    if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && (strstr(text, "texture_pool_reject_program") || strstr(text, "image_fact_reject") || strstr(text, "sep_fact_reject"))) {
         size_t n = strlen(reject_lines);
         snprintf(reject_lines + n, sizeof reject_lines - n, "%s\n", text);
     }
@@ -2245,6 +2245,69 @@ static const char *img_reject_error_cbuf(const char *stage, unsigned cbuf, unsig
 static const char *img_reject_error(const char *stage, unsigned word) { return img_reject_error_cbuf(stage, 2, word); }   // c2：驱动句柄表
 static const char *const img_counters[] = {"image_fact_unbound", "image_fact_no_texture", "image_fact_no_fact", "image_fact_given", "image_fact_word_unexpected",
                                            "image_fact_cbuf_other"};
+static void reject_log_reset(void);
+// #3457 真机（一款大型 3D 游戏，fs）：采样贴图事实缺在 c2 分离表——编译器报 MISSING_FACT QueryS2ASampledTextureFormat (stage=fs,handle=126,cbufSlot=-1)，
+//   宿主分离槽循环（字 90 + 2×槽，槽 18 = 字 126）三种静默跳过要能说清是哪一种：sep_fact_reject reason=… 带字 / 槽 / 句柄 / 贴图号（见 nvk_shader.c sep_reject_context）。
+//   期望手算：字 126 → 槽 (126-90)/2 = 18、读 rp_S.tex[阶段][128+18]；cbufSlot 只认 -1 / 2，字只认 90..344 偶数，别的坐标不出这一行、不记计数。
+static const char *sep_missing_error(const char *stage, long word, long cbuf) {
+    static char b[256];
+    snprintf(b, sizeof b, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryS2ASampledTextureFormat has no source (stage=%s,handle=%ld,cbufSlot=%ld)\"}", stage, word, cbuf);
+    return b;
+}
+static const char *const sep_counters[] = {"sep_fact_unbound", "sep_fact_no_texture", "sep_fact_no_fact", "sep_fact_given", "sep_fact_stage_unexpected"};
+static void graphics_sep_reject_context_test(void) {
+    const int sf0 = separate_fixture, gs0 = fake_gs_success; const char *fe0 = fake_compile_error;   // 跑完还原：后面的用例接着上一个用例留下的夹具
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
+    uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
+    memset(&gs_program, 0, sizeof gs_program); gs_program.magic = MAGIC('P','R','O','G');
+    gs_program.serial = 961; gs_program.nstage = 2;
+    memset(gs_stages, 0xff, sizeof gs_stages); memset(gs_keys, 0, sizeof gs_keys);
+    for (unsigned st = 0; st < 2; st++) { gs_stages[st] = (uint8_t)st; memcpy(gs_keys[st], keys[st], 8); }
+    gs_keys_ok = 3; p_bind_program_id bind = {&gs_program, gs_program.serial, 0x1f, 0};
+    CHECK(rp_state_op(OP_BIND_PROGRAM, &bind, sizeof bind + 8), "sep-reject program binds");
+    bind_pools(100); fake_reg_changes = 0;
+    struct rp_shader_req q = {0}; q.prim = 4; const struct rp_prog *p = NULL;
+    struct { const char *label; int st, slot; uint64_t tex; int fixture; const char *stage; long word, cbuf; int want; const char *at, *tail; } cases[] = {
+        {"constant handle 126, slot 18 handle names an unregistered texture", 1, 18, 99, 1, "fs", 126, -1, 1, "reason=no_texture stage=fs word=126 cbuf=-1 slot=18", "handle=0x63 texture=99"},
+        {"slot 18 unbound, pool entry 0 not registered", 1, 18, 0, 1, "fs", 126, -1, 0, "reason=unbound stage=fs word=126 cbuf=-1 slot=18", "handle=0x0 texture=0"},
+        {"slot 18 registered texture whose format has no fact", 1, 18, 78, 4, "fs", 126, -1, 2, "reason=no_fact stage=fs word=126 cbuf=-1 slot=18", "handle=0x4e texture=78 format=0x63"},
+        {"slot 18 registered, fact given, compiler still asks", 1, 18, 78, 1, "fs", 126, -1, 3, "reason=given stage=fs word=126 cbuf=-1 slot=18", "handle=0x4e texture=78 format="},
+        {"cbuf 2 coordinate, first slot (word 90)", 1, 0, 99, 1, "fs", 90, 2, 1, "reason=no_texture stage=fs word=90 cbuf=2 slot=0", "handle=0x63 texture=99"},
+        {"last slot 127 (word 344), vertex stage", 0, 127, 99, 1, "vs", 344, -1, 1, "reason=no_texture stage=vs word=344 cbuf=-1 slot=127", "handle=0x63 texture=99"},
+        {"stage the program does not have", 1, 18, 99, 1, "gs", 126, -1, 4, "reason=stage_unexpected stage=gs word=126 cbuf=-1 slot=18", ""},
+    };
+    fake_gs_success = 0;
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char *L = cases[i].label;
+        rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); memset(rp_S.img, 0, sizeof rp_S.img);
+        rp_S.tex[cases[i].st][128 + cases[i].slot] = cases[i].tex;
+        separate_fixture = cases[i].fixture; fake_compile_error = sep_missing_error(cases[i].stage, cases[i].word, cases[i].cbuf); reject_log_reset();
+        CHECK(rp_shader_resolve(&q, &p) != 0 && compiler_calls == 1, "%s: the compiler rejection reaches the host once (calls=%d)", L, compiler_calls);
+        for (unsigned k = 0; k < sizeof sep_counters / sizeof sep_counters[0]; k++)
+            CHECK(nvn_unimpl_count("shader", sep_counters[k]) == (k == (unsigned)cases[i].want ? 1u : 0u), "%s: counter %s = %llu", L, sep_counters[k],
+                  (unsigned long long)nvn_unimpl_count("shader", sep_counters[k]));
+        CHECK(count_substr(reject_lines, "sep_fact_reject") == 1 && strstr(reject_lines, cases[i].at) && strstr(reject_lines, cases[i].tail),
+              "%s: one separate-fact line that says why: %s", L, reject_lines);
+        if (cases[i].want == 0 || cases[i].want == 1) CHECK(!strstr(reject_lines, "format="), "%s: nothing registered, no format printed: %s", L, reject_lines);
+    }
+    // 不是 c2 分离表的坐标：不出这一行、不记计数（odd 字、表外字、别的常量缓冲槽、别的 MISSING_FACT）
+    struct { const char *label; const char *err; } other[] = {
+        {"odd word 127", NULL}, {"word 88 below the table", NULL}, {"word 346 above the table", NULL}, {"cbuf slot 1", NULL},
+        {"other missing fact", "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"control section for stage fs is missing\"}"},
+    };
+    char e0[256], e1[256], e2[256], e3[256];
+    snprintf(e0, sizeof e0, "%s", sep_missing_error("fs", 127, -1)); snprintf(e1, sizeof e1, "%s", sep_missing_error("fs", 88, -1));
+    snprintf(e2, sizeof e2, "%s", sep_missing_error("fs", 346, 2)); snprintf(e3, sizeof e3, "%s", sep_missing_error("fs", 126, 1));   // 槽 1：不是 c2，也不是会被 ubo_need_learn 学走的 c3..c18（c3 会先被学走、根本到不了这里）
+    other[0].err = e0; other[1].err = e1; other[2].err = e2; other[3].err = e3;
+    for (unsigned i = 0; i < sizeof other / sizeof other[0]; i++) {
+        rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); rp_S.tex[1][128 + 18] = 99; separate_fixture = 1;
+        fake_compile_error = other[i].err; reject_log_reset();
+        CHECK(rp_shader_resolve(&q, &p) != 0, "%s: rejected", other[i].label);
+        unsigned long long sum = 0; for (unsigned k = 0; k < sizeof sep_counters / sizeof sep_counters[0]; k++) sum += nvn_unimpl_count("shader", sep_counters[k]);
+        CHECK(!strstr(reject_lines, "sep_fact_reject") && sum == 0, "%s: no separate-fact line or counter (sum=%llu): %s", other[i].label, sum, reject_lines);
+    }
+    fake_compile_error = fe0; separate_fixture = sf0; fake_gs_success = gs0; rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex);
+}
 static void reject_log_reset(void) { reject_lines[0] = 0; nvn_unimpl_reset(); compiler_calls = 0; }
 static void graphics_reject_context_test(void) {
     rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
@@ -3262,6 +3325,49 @@ static void test_prepared_fragment(const uint8_t alternate_vs[8]) {
     CHECK(shader_load_count == 2 && compiler_calls == 0 && first->c1[0] &&
           first->c1[0] == second->c1[0] && first->c1[0][0] == 0x31,
           "%s reuses stage load across Float masks and identities, loads=%d", prepare_shape, shader_load_count);
+    if (!strcmp(prepare_shape, "fetch")) {
+        // One shader key, three numeric variants, two identities per variant.
+        const uint32_t formats[] = {NVN_FORMAT_RGBA8UI, NVN_FORMAT_RGBA8I, NVN_FORMAT_RGBA8};
+        const uint8_t classes[] = {1, 2, 0};
+        const struct rp_prog *variant[3] = {NULL, NULL, first};
+        for (unsigned pass = 0; pass < 2; pass++) for (unsigned i = 0; i < 3; i++) {
+            sampled_fixture_format = formats[i];
+            bind_pools(120 + pass);
+            int rc = rp_shader_resolve(&q, &p);
+            CHECK(!rc && p && p->lib_sourced && p->dcls[1][0] == classes[i] && !compiler_calls,
+                  "fetch variant %u pass %u must use typed LibPack, translations=%d", i, pass, compiler_calls);
+            if (rc || !p) continue;
+            if (variant[i]) {
+                CHECK(memcmp(variant[i]->identity, p->identity, 32) && variant[i]->sh[1] == p->sh[1],
+                      "fetch variant %u reuses only its prepared module", i);
+            } else variant[i] = p;
+        }
+        CHECK(shader_load_count == 6, "three typed VS/FS pairs loaded once, got %d", shader_load_count);
+        if (variant[0] && variant[1]) {
+            CHECK(memcmp(variant[0]->identity, variant[1]->identity, 32) &&
+                  memcmp(variant[0]->identity, variant[2]->identity, 32), "integer formats have distinct identities");
+            struct nvk_prog_rec rec = {.stage_mask=3, .lp_ok=2};
+            memcpy(rec.keys, gs_keys, 16);
+            // A fresh identity not present in the refusal table even on the red baseline.
+            bind_pools(122);
+            sampled_fixture_format = formats[0];
+            fixture_no_libpack = 1;
+            int rc = rp_shader_resolve(&q, &p);
+            fixture_no_libpack = 0;
+            CHECK(!rc && p && !p->lib_sourced, "obtain isolated warm identity");
+            if (rc || !p) goto done;
+            memcpy(rec.identity, p->identity, 32);
+            compiler_calls = 0;
+            rp_shader_reset();
+            CHECK(!nvk_prog_warm_build(&rec), "warm fetch without texture facts");
+            bind_pools(122);
+            CHECK(!rp_shader_resolve(&q, &p) && p && p->lib_sourced && p->dcls[1][0] == 1 &&
+                  !memcmp(p->identity, rec.identity, 32) && !compiler_calls,
+                  "warm Float candidate retired before Uint re-fetch, translations=%d", compiler_calls);
+        }
+        sampled_fixture_format = 0;
+        goto done;
+    }
     if (!scalar) goto done;
 #ifdef S2A_TEST_LP_PREPARED
     const uint32_t float_formats[] = {
@@ -3523,6 +3629,23 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
         {lp_key(k[2]), 112, (const uint8_t *)jg0, strlen(jg0)}, {lp_key(k[2]), 115, (const uint8_t *)jg3, strlen(jg3)},
         {lp_key(k[2]), 120, (const uint8_t *)spv_vg0, sizeof spv_vg0}, {lp_key(k[2]), 123, (const uint8_t *)spv_vg3, sizeof spv_vg3},
     };
+    // The original fixture is now a safe fetch. Keep a strict cold/warm refusal
+    // control by routing the very same image through a legal OpCopyObject.
+    uint32_t copied[sizeof libpack_frag_spv / 4 + 4];
+    if (numeric == 1) {
+        memcpy(copied, libpack_frag_spv, sizeof libpack_frag_spv);
+        const size_t n = sizeof libpack_frag_spv / 4;
+        size_t i = 5;
+        while (i < n && copied[i] != (4u << 16 | 100u)) i += copied[i] >> 16; // OpImage
+        if (i + 9 > n || (copied[i+4] & 65535) != 95 || copied[i+7] != copied[i+2]) return 1;
+        memmove(copied+i+8, copied+i+4, (n-i-4)*4);
+        copied[i+4] = 4u << 16 | 83u;
+        copied[i+5] = copied[i+1];
+        copied[i+6] = copied[i+11] = copied[3]++;
+        copied[i+7] = copied[i+2];
+        rec[3].d = (const uint8_t *)copied;
+        rec[3].n = sizeof copied;
+    }
     // The fragment consumes input location 37; neither synthetic producer exports a user location.
     static const uint32_t fragment_input[] = {
         0x07230203, 0x00010300, 0, 8, 0, 0x00040047, 4, 30, 37, 0x00030016, 1, 32,
@@ -3621,7 +3744,9 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
             struct rp_shader_req q = {0}; q.prim = 4;
             const struct rp_prog *pg = NULL;
             int rc = rp_shader_resolve(&q, &pg);
-            CHECK(!rc && pg && pg->lib_sourced == (i == 0) && compiler_calls == (i != 0),
+            const int accept = numeric == 2 || i == 0;
+            CHECK(!rc && pg && pg->lib_sourced == accept && compiler_calls == !accept &&
+                  (!accept || pg->dcls[1][1] == i),
                   "cold sampled numeric admission format %u, rc=%d translations=%d", formats[i], rc, compiler_calls);
             // 旧清单从一次普通编译取得；独立池长让它不会命中上面冷路径刚写的拒收表。
             bind_pools(101); rp_shader_reset(); fixture_no_libpack = 1;
@@ -3633,7 +3758,8 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
             rp_shader_reset(); compiler_calls = 0;
             CHECK(!nvk_prog_warm_build(&rec), "warm candidate built before request facts");
             pg = NULL; rc = rp_shader_resolve(&q, &pg);
-            CHECK(!rc && pg && pg->lib_sourced == (i == 0) && compiler_calls == (i != 0),
+            CHECK(!rc && pg && pg->lib_sourced == accept && compiler_calls == !accept &&
+                  (!accept || pg->dcls[1][1] == i),
                   "warm sampled numeric admission format %u, rc=%d translations=%d", formats[i], rc, compiler_calls);
         }
         goto cleanup_gs;
@@ -4601,6 +4727,7 @@ int main(int argc, char **argv) {
         output_fixture_class = atoi(argv[3]);
         return gs_libpack_test(0, 0);
     }
+    if (argc == 2 && !strcmp(argv[1], "--lp-numeric-fetch")) return gs_libpack_test(0, 2);
     if (argc == 2 && !strcmp(argv[1], "--lp-numeric")) return gs_libpack_test(0, 1);
     if (argc == 2 && !strcmp(argv[1], "--lp-ubo-peek")) { fixture_ubo_peek = 1; return gs_libpack_test(0, 0); }
 #ifdef S2A_TEST_LP_PREPARED
@@ -4726,6 +4853,7 @@ int main(int argc, char **argv) {
     graphics_ubo_sep_cache_test();
     graphics_ubo_len_learn_test();
     graphics_reject_context_test();
+    graphics_sep_reject_context_test();
     query_sampler_test();
     compute_pool_test();
     compute_ubo_const_sampler_test();

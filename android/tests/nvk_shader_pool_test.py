@@ -12,6 +12,9 @@ sys.path.insert(0, str(ROOT / 'android/tests'))
 import host_link
 sys.path.insert(0, str(ROOT / 'android/core-link'))
 import link_symbols
+# Linux 上 TSan 程序关掉本进程地址随机化再跑：mmap_rnd_bits 调高的内核（WSL2 / Ubuntu 24.04 为 32）上
+# gcc 的 TSan 影子内存映射会撞上，起进程就 FATAL「unexpected memory mapping」，而且时好时坏；只改本进程，不动系统设置
+NORAND = ['setarch', os.uname().machine, '-R'] if sys.platform.startswith('linux') and shutil.which('setarch') else []
 
 def main():
     out = ROOT / 'build/nvk-shader-pool-test'
@@ -63,7 +66,8 @@ def main():
         exe = out/name
         src = [ROOT/'android/tests/nvk_shader_pool_test.c', source, *(extra_libs if extra_libs is not None else libs)]
         host_link.run(base + list(extra_flags) + [str(p) for p in src] + [strip, '-lm', '-o', str(exe)], check=True, timeout=60)
-        return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=30, env=env)
+        tsan = '-fsanitize=thread' in base or '-fsanitize=thread' in extra_flags
+        return subprocess.run([*(NORAND if tsan else []), str(exe), *args], capture_output=True, text=True, timeout=30, env=env)
 
     if sys.argv[1:] in ([], ['--peek-queue']):
         result = run('peek-queue', ROOT/'android/tests/nvk_shader_peek_queue_test.c',
@@ -240,6 +244,7 @@ def main():
 
     if sys.argv[1:] in (['--lp-prepared'], ['--lp-prepared-plain'], ['--lp-prepared-mutants']):
         cases = [('scalar', 'sampler2D tex', '', 'texture(tex, uv)'),
+                 ('fetch', 'sampler2D tex', '', 'texelFetch(tex, ivec2(uv), 0)'),
                  ('array', 'sampler2D tex[2]', '', 'texture(tex[int(gl_FragCoord.x) & 1], uv)'),
                  ('alias', 'sampler2D tex', 'layout(set=0,binding=10) uniform sampler2D aliasTex;',
                   'texture(tex, uv) + texture(aliasTex, uv)'),
@@ -282,6 +287,8 @@ void main() {{
 
         if sys.argv[1:] == ['--lp-prepared-mutants']:
             variants = [
+                ('warm-numeric', 'if (retry_warm || (outputs_ok && e->warm))', 'if (!outputs_ok && retry_warm)',
+                 'fetch', 'warm Float candidate retired before Uint re-fetch'),
                 ('empty-source', 'if (atomic_load_explicit(&g_lp_prep_v2, memory_order_relaxed) &&',
                  'if (0 && atomic_load_explicit(&g_lp_prep_v2, memory_order_relaxed) &&',
                  'scalar', 'empty resident table source acquires'),
@@ -314,7 +321,7 @@ void main() {{
         name = 'libpack-prepared' if sanitized else 'libpack-prepared-plain'
         first = build(name, shader_text, ('--lp-prepared',))
         results = [first]
-        arms = [('--lp-prepared-off',), ('--lp-prepared-facts',),
+        arms = [('--lp-prepared-off',), ('--lp-prepared-facts',), ('--lp-numeric',), ('--lp-numeric-fetch',),
                 *(('--lp-prepared', *fixture) for fixture in fixtures)]
         for args in arms:
             results.append(subprocess.run([str(out / name), *args],
@@ -333,6 +340,10 @@ void main() {{
             return 0
 
         variants = [
+            ('no-memo-numeric', 'if (gfx->sampled_numeric_count)', 'if (0 && gfx->sampled_numeric_count)',
+             'cold memo for numeric class 1'),
+            ('no-source-numeric', '    s2a_sha256_update(&h, q->memo_key + LP_MEMO_SNUM, 32);', '',
+             'source key separates 1 from 0'),
             ('one-class', '    return fi.kind == NVN_FMT_UINT ? 2 : fi.kind == NVN_FMT_SINT ? 3 : 1;',
              '    return 1;', 'prepared rejects cross-class R8Unorm -> R8Uint'),
             ('skip-class-comparison',
@@ -573,7 +584,7 @@ void main() {{
         return rc
 
     live_modes = ('--tess-request', '--live-compile-default', '--live-compile-thread', '--peek-live',
-                  '--cs-libpack', '--lp-gate', '--lp-numeric', '--lp-ubo-peek')
+                  '--cs-libpack', '--lp-gate', '--lp-numeric', '--lp-numeric-fetch', '--lp-ubo-peek')
     if len(sys.argv) == 2 and sys.argv[1] in live_modes:
         result = run(sys.argv[1][2:], original, args=(sys.argv[1],))
         sys.stdout.write(result.stdout)
@@ -1114,7 +1125,7 @@ void main() {{
     if sys.argv[1:] == ['--cs-ubo-sampler-mutants']:
         # 负对照（#1594 片 10）：计算程序装载时把游戏 UBO 形态的类型 3 句柄放进程序的 usrc 表（build_compute 的 usrc_put），撤掉 / 改成对所有项都放，默认流程里的用例必红
         code = original.read_text()
-        guard = '        if ((le->src_kind == NVN_RB_TEXU || le->src_kind == NVN_RB_TBUFU) && !usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }\n'
+        guard = '        if (needs_usrc(le) && !usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }\n'
         for name, new, expected in (
             ('no-usrc-put', '', 'compute UBO constant sampler layout entry'),
             ('usrc-put-for-all', '        if (!usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }\n',
@@ -1386,6 +1397,20 @@ void main() {{
              'a texture-kind rejection prints only the program line'),
             ('image-counter-not-recorded', '    nvn_unimpl("shader", name, NULL);\n    g_img_reject_total++;',
              '    (void)0;\n    g_img_reject_total++;', 1, 'slot unbound, pool entry 0 not registered: counter image_fact_unbound'),
+            # c2 分离表采样事实缺失（#3457 sep_fact_reject）：分类、坐标换算、坐标过滤、接线各撤一次，对应用例必须变红
+            ('sep-unbound-as-no-texture', 'miss->why = h ? IMGF_NO_TEXTURE : IMGF_UNBOUND; continue;', 'miss->why = IMGF_NO_TEXTURE; continue;', 1,
+             'slot 18 unbound, pool entry 0 not registered: counter sep_fact_unbound'),
+            ('sep-no-fact-dropped', '{ miss->why = (uint8_t)IMGF_NO_FACT; continue; }', '{ continue; }', 1,
+             'slot 18 registered texture whose format has no fact: counter sep_fact_no_fact'),
+            ('sep-slot-offset', 'const int slot = (int)((word - 90) / 2);', 'const int slot = (int)((word - 88) / 2);', 1,
+             'constant handle 126, slot 18 handle names an unregistered texture: counter'),
+            ('sep-word-range-widened', 'word < 90 || word > 344', 'word < 90 || word > 346', 1, 'word 346 above the table: no separate-fact line'),
+            ('sep-cbuf-ignored', '(cbuf != -1 && cbuf != 2) || ', '', 1, 'cbuf slot 1: no separate-fact line'),
+            ('sep-odd-word-accepted', 'word > 344 || (word & 1)) return;', 'word > 344) return;', 1, 'odd word 127: no separate-fact line'),
+            ('sep-never-called', '    sep_reject_context(s, reason, message, key);\n', '    if (0) sep_reject_context(s, reason, message, key);\n', 1,
+             'constant handle 126, slot 18 handle names an unregistered texture: counter'),
+            ('sep-texture-not-printed', '" handle=0x%x texture=%d", m->handle, (int)m->id', '" handle=0x%x texture=%d", m->handle, 0', 1,
+             'constant handle 126, slot 18 handle names an unregistered texture: one separate-fact line that says why'),
         ]
         for name, before, after, count, expected, *more in changes:
             assert text.count(before) == count, (name, 'mutation anchor')

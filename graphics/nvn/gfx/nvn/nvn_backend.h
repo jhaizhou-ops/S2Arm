@@ -319,6 +319,10 @@ typedef struct {
 // 标记位在采样器槽范围（0..127）之外：不认这种编码的旧消费方会落进「src_reg2 >= 128」的形状检查具名跳过，不会把它当槽号静默绑错。
 #define NVN_GPU_SAMP2_CONST   0x8000u
 #define NVN_GPU_SAMP2_ID_MASK 0x0FFFu
+// src_reg2 的「采样器半在游戏 UBO」编码（#3457）：贴图在 c2 分离贴图槽（src_reg 128..255）、采样器半是游戏 UBO 里的一个字（类型 1 句柄字 / 类型 2 采样器号）。
+//   标记位 | 程序 usrc 表下标（低 8 位，< RP_PROG_USRC_MAX），那一项的 samp 是采样器字来源（NVN_RB_SAMPU）。同样在 0..127 之外：旧消费方具名跳过。
+#define NVN_GPU_SAMP2_UBO     0x4000u
+#define NVN_GPU_SAMP2_UBO_IDX 0x00FFu
 typedef struct {
     const nvn_gpu_layout_ent *ent; uint32_t nent;
     uint32_t push_off, push_bytes;   // 本阶段 push 常量范围（0 字节 = 不用）；nvn_gpu_push 只许写进这个范围
@@ -813,6 +817,9 @@ void nvn_gpu_present_ext_sync(nvn_gpu_surface s, int wait_fd, int want_done);
 // 取完成 fd。-1 一律表示「已读完、可直接复用」：要了完成 fd 却导不出（没有扩展 / 导出失败）时，这里在主机上等合成段做完才回 -1；
 //   这一帧没提交合成段（没读源图）也回 -1。线程：[上屏]
 int nvn_gpu_present_ext_done_fd(nvn_gpu_surface s);
+// 上屏器的外部图入口（定义与正本说明在 graphics/nvn/replay/rp_present.c / rp_exec.h）：这里再声明一次给 GL 直通的 EGL 层
+//   （graphics/nvn/gfx/gles/gles_egl.c）用，免得它为一个函数引回放层的头。两处签名必须一致：回放层源码经 rp_exec.h 同时看到两份，不一致编不过
+uint64_t rp_present_external(nvn_gpu_view v, uint32_t w, uint32_t h, int wait_fd, int *done_fd, double period_s);
 typedef struct { uint64_t ticket; uint32_t status; double at; } nvn_gpu_shown;   // at 只在 SHOWN_AT 时有意义（主机单调秒）
 typedef void (*nvn_gpu_presented_fn)(void *user, const nvn_gpu_shown *s);
 // 把 src 画进 drawable 并呈现。后端自己持有内部 blit / present 命令，排在同一 owner 之前提交的段之后，寿命归 close 管（定稿 #8）。

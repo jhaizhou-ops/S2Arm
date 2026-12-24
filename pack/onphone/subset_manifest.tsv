@@ -827,6 +827,7 @@
 文件	runtime/fix/match/01001B300B9BE000.tsv
 文件	runtime/fix/match/01001F5010DFA000.tsv
 文件	runtime/fix/match/01008DD013200000.tsv
+文件	runtime/fix/match/0100A8E016236000.tsv
 文件	runtime/fix/match/0100FE701475A000.tsv
 文件	runtime/fps/0d9649011312f62e.tsv
 文件	runtime/fps/1fee6f3f1d2a6a91.tsv
@@ -875,6 +876,7 @@
 文件	tools/redline.py
 文件	tools/refs_clone.py
 文件	tools/reglist.py
+文件	tools/rust_pin.py
 文件	tools/score_cells.py
 文件	tools/sha256_fast.py
 文件	tools/stage_deps.py

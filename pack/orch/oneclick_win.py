@@ -404,6 +404,28 @@ def from_extract(run, d):   # --from-extract：已解好的目录 → (x, 程序
     return x, tid, x.parent / '.s2a-no-source'
 
 
+TOOL_EXIT = 5   # 包已出好、但直连库工具出错（降级表 tool_error）：内部（出包道 / 门禁 / 普查）按失败计；作业层把 5 当出成、只给普通提示（同 pack/oneclick/oneclick.sh，12-21）
+
+
+def tool_error(*roots):
+    """产物根降级表（degrade.*.tsv）里的 tool_error 行（pack/stage_extract.sh、graphics/tools/direct/direct_lib.py 写）→ (说明列「直连库工具出错：原因」, 玩家提示列)；没有给 (None, None)"""
+    for r in roots:
+        for p in sorted(Path(r).glob('degrade.*.tsv')) if r else ():
+            for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
+                f = line.split('\t')
+                if len(f) == 5 and f[1].strip() == 'tool_error': return f[4].strip() or '直连库工具出错', f[3].strip()
+    return None, None
+
+
+def done_line(te):
+    """收尾行的头：直连库工具出错就不打 🟢（12-21：原先工具出错照报 🟢，出包道 / 普查当成通过）"""
+    return '🔴' if te else '🟢'
+
+
+def done_tail(te):
+    return f'；{te}（包已出好、可以玩，内部按失败计，退 {TOOL_EXIT}）' if te else ''
+
+
 def aoc_missing(cur):   # 没解出的追加内容原始包文件名（产物根 aoc.log 的「追加内容缺」行，同 pack/roots.sh root_aoc_missing）
     try: return [c[1] for c in (l.split('\t') for l in (Path(cur) / 'aoc.log').read_text(encoding='utf-8', errors='replace').splitlines()) if len(c) > 1 and c[0] == '追加内容缺' and c[1]]
     except OSError: return []
@@ -784,6 +806,7 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
 
 
 SHADERS_PARTIAL = '有一部分着色器没能提前编好：'   # 作业层按这一行上完成页（pack/jobs/milestones.py ShaderNotes）
+SHADERS_NONE = '这款游戏的着色器库没能编出来：'   # 安卓直连链一段失败、包照出不带库：作业层按这一行上完成页说真话（ShaderNotes → direct_none，12-23 D-784W）
 
 
 def extract_lost(log):
@@ -1149,7 +1172,7 @@ def refresh_stage(run, game, name):
 def android_chain(run, game, cur, jobs, tid):
     """安卓 direct 链（配置推导 → 抽取 → 直连库，出离线 Vulkan 库 shaders/direct/b-<链>-vk/）：按唯一的阶段清单逐段跑，同 Mac pack/refresh.sh 安卓段——
     标 windows=direct_lib 的几段由 direct()（同 iOS，调 graphics/tools/direct/direct_lib.py，目标 android）一次做完，其余经 pack.orch.refresh 单跑；
-    跑不跑问同一个开关（package.py direct_enabled）；三段在 target.json 里都是红口径（12-10），一段失败即停出包；Vulkan / OpenGL 款各段正常退 0、不出库。
+    跑不跑问同一个开关（package.py direct_enabled）；失败口径看 target.json：黄的一段失败打黄、后面不跑、照常出包（手机首遇现编），红的停出包（12-23 D-784W：三段回黄口径）。
     （11-19 起 Windows 安卓段一直没接这条链，Windows 出的安卓包从来不带直连库，12-04 补上）→ (现行根, 库目录或 None)"""
     pkg = android_package()
     chain = [r for r in pkg.refresh_plan('windows') if r['chain']]
@@ -1168,7 +1191,7 @@ def android_chain(run, game, cur, jobs, tid):
         except Fail as e:
             if r['fail'] == 'red':
                 raise
-            run.say(f'🟡 安卓直连库没出（{r["id"]}：{e}；运行时现编），接着出包')
+            run.say(f'🟡 {SHADERS_NONE}安卓直连库没出（{r["id"]}：{e}），接着出包')
             run.ev('direct_skipped', reason='android_' + r['id'] + '_failed')
             return cur, None
     return cur, dlib
@@ -1346,9 +1369,10 @@ def main(argv=None):
                 cur, dlib = android_chain(run, game, cur, a.jobs, tid)
                 w = run.step('组工作根', lambda: product(run, cur, dlib))
                 program, res = android(run, w)
-                run.say(f'🟢 {tid} 安卓程序 → {program} + 资源包 {res}；合计 {time.time() - t0:.0f} 秒')
-                run.ev('result', ok=True, program=str(program), pack=str(res), aoc_missing=aoc_missing(cur), elapsed=int(time.time() - t0))
-                return 0
+                te, th = tool_error(w, cur)
+                run.say(f'{done_line(te)} {tid} 安卓程序 → {program} + 资源包 {res}；合计 {time.time() - t0:.0f} 秒{done_tail(te)}')
+                run.ev('result', ok=True, program=str(program), pack=str(res), aoc_missing=aoc_missing(cur), direct_tool_error=te, direct_tool_hint=th, elapsed=int(time.time() - t0))
+                return TOOL_EXIT if te else 0
         cur = stages(run, game, x, src_dir, own=not a.from_extract)   # 本单自己解的包（下次解包整目录重建）：播种整目录搬 RomFS；--from-extract 是别人的目录，照旧克隆
         early = Early(run, a, cur, game).start() if a.install and a.target == 'ios' else None
         dlib = direct(run, cur, a.target, a.jobs, tid)
@@ -1356,12 +1380,13 @@ def main(argv=None):
         w = run.step('组工作根', lambda: product(run, cur, dlib))
         if (run.out / 'cpso.count').is_file(): shutil.copy2(run.out / 'cpso.count', w / '.stage_direct_cpso.count')   # 完成页读（pack/jobs/ipa.py base_pipelines_note）
         sub_programs(run, a, x, w, src_dir)
+        te, th = tool_error(w, cur)
         if a.target == 'ios':
             p, title = ipa(run, w, game, a.shell, a.bundle_id, a.suffix if a.suffix is not None else ('Win' if a.install else ''))
             bid, gm = ipa_facts(p); pk = w / 'pkg' / 'pack'; files = [f for f in pk.rglob('*') if f.is_file()]
-            run.say(f'🟢 {title}（{tid}）→ {p}（{p.stat().st_size // 1048576} MB）+ 资源包 {pk}；合计 {time.time() - t0:.0f} 秒')
+            run.say(f'{done_line(te)} {title}（{tid}）→ {p}（{p.stat().st_size // 1048576} MB）+ 资源包 {pk}；合计 {time.time() - t0:.0f} 秒{done_tail(te)}')
             run.ev('result', ok=True, ipa=str(p), pack=str(pk), files=len(files), size=f'{(sum(f.stat().st_size for f in files) + p.stat().st_size) / 1048576:.0f}M',
-                   build_id=bid, graphics_mode=gm, aoc_missing=aoc_missing(cur), elapsed=int(time.time() - t0))
+                   build_id=bid, graphics_mode=gm, aoc_missing=aoc_missing(cur), direct_tool_error=te, direct_tool_hint=th, elapsed=int(time.time() - t0))
             if a.install:
                 if early:
                     er, ee = early.finish()
@@ -1369,9 +1394,9 @@ def main(argv=None):
                     else: run.say(f'出包期间已先装 App、先推 {er["files"]} 个文件（{er.get("seconds", "?")} 秒，与直连库编译并行）'); run.ev('early', ok=True, **er)
                 install(run, a, p, pk)
         else:
-            run.say(f'🟢 {tid} Mac 目标产物根 → {w}（含 Mac 直连库）；合计 {time.time() - t0:.0f} 秒')
-            run.ev('result', ok=True, root=str(w), aoc_missing=aoc_missing(cur), elapsed=int(time.time() - t0))
-        return 0
+            run.say(f'{done_line(te)} {tid} Mac 目标产物根 → {w}（含 Mac 直连库）；合计 {time.time() - t0:.0f} 秒{done_tail(te)}')
+            run.ev('result', ok=True, root=str(w), aoc_missing=aoc_missing(cur), direct_tool_error=te, direct_tool_hint=th, elapsed=int(time.time() - t0))
+        return TOOL_EXIT if te else 0
     except Fail as e:
         run.say(f'【红】{e}'); run.ev('result', ok=False, msg=str(e)); return e.code
     except Exception as e:   # 没想到的异常也给一条结果（同 Mac evexit），再照常抛出看栈

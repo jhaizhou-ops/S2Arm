@@ -28,6 +28,7 @@ S2A_DIRECT_TARGETS=android（#783，发布目标 S2A_DIRECT_PUBLISH=android）�
 import ctypes, ctypes.util, collections, errno, fnmatch, glob, json, os, re, shutil, signal, subprocess, sys, threading, time
 
 WIN = os.name == 'nt'
+TOOL_HINT = '包已出好，可以玩；部分画面首次出现时可能卡一下，已自动记进诊断'   # 直连库工具出错的玩家提示（同 pack/stage_extract.sh tool_error 行；不叫失败、不用红，12-21）
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', '..', 'tools'))
 from progress import Ticker  # noqa: E402
@@ -63,6 +64,39 @@ def die(msg=None, code=1):
 
 
 RED_LINES, RED_BYTES = 20, 1600   # 报红行里带的子命令原文：至多 20 行、按字节封顶（UTF-8 按字节截、不截半个字）
+
+
+def vk_fail_notes(tsv, pkg, smap, top=5):
+    """安卓 Vulkan 库翻译失败的诊断行（12-23 D-784W：一款 10723 键全失败，诊断只有总数，没有逐键原因、没有原件，定不了因）：
+    ① 失败原因按类计数（地址 / 16 位键 / 记录序号抹成占位，同一原因不因地址不同拆成上万类），取前 top 类；
+    ② 第一支失败的着色器（vk_build.tsv 按键名排序的第一个 failed）：shader_map.tsv 来源列里抽取认出的容器类型（「/路径#BNSH@0x2000#var0」取 BNSH）
+       与来源，加机器码前 32 字节十六进制——只取格式头、不取着色器内容，判抽取格式没认出（11-30 D-ASSQ「0x0 读到像头部的数据」）不用原件。
+    只读、只出文字：读不到哪样就写哪样读不到，不报红、不挡出包。不放 vklib/ 里：那个目录整个进 Vulkan 指纹 VkFp，改了玩家旧包的离线库全失效"""
+    out = []
+    try: rows = [l.split('\t') for l in lines_of(tsv) or []]
+    except Exception as e: return [f'Vulkan 失败诊断：vk_build.tsv 读不了（{type(e).__name__}）']
+    bad = [r for r in rows if len(r) > 2 and r[2] == 'failed']
+    if not bad: return out
+    norm = lambda w: re.sub(r'#\d+', '#…', re.sub(r'\b[0-9a-f]{16}\b', '<键>', re.sub(r'0x[0-9A-Fa-f]+', '0x…', w)))[:160]
+    for why, n in collections.Counter(norm(r[3] if len(r) > 3 else '') for r in bad).most_common(top):
+        out.append(f'Vulkan 失败原因 ×{n}：{why or "（没写原因）"}')
+    key = bad[0][0]
+    try:
+        loc = next((c for c in (l.split('\t') for l in lines_of(smap) or [] if not l.startswith('#')) if len(c) > 3 and c[3] == key), None)
+        if loc is None: return out + [f'Vulkan 第一支失败 {key}：shader_map.tsv 里没有这个键']
+        src = loc[4] if len(loc) > 4 else ''
+        m = re.search(r'#([A-Za-z0-9_]+)@', src)
+        kind = m.group(1) if m else '没认出'
+        head = '读不了'
+        try:
+            sys.path.insert(0, HERE)
+            import merge_extract as mx
+            code, _ = mx.split_rec(mx.Pack(os.path.join(pkg, loc[0]))[int(loc[1])])
+            head = f'{len(code)} 字节，前 32 字节 {code[:32].hex()}'
+        except Exception as e: head = f'读不了（{type(e).__name__}: {str(e)[:80]}）'
+        out.append(f'Vulkan 第一支失败 {key}（{loc[2]}，{loc[0]}#{loc[1]}）：容器 {kind}，来源 {src[:160]}；机器码 {head}')
+    except Exception as e: out.append(f'Vulkan 第一支失败 {key}：查不到位置（{type(e).__name__}: {str(e)[:80]}）')
+    return out
 
 
 def tail_of(text, n=RED_LINES, cap=RED_BYTES):
@@ -750,7 +784,9 @@ class Lib:
                 if rc != 0: red('出运行时现编空直连库失败', cmd, rc, run.err + '\n' + o)
                 g = (lines_of(W + '/direct_gap.txt') or [''])[0].strip()
                 why = '直连抽取工具出错（不是合法缺口，见 extract.log），' if xrc == 4 else ''
-                if xrc == 4: say(f'🔴 {TID} 直连抽取工具出错（{g[:200]}）；照出运行时现编空直连库，不拦出包')   # 红行留着看得见，退出码照旧 0
+                if xrc == 4:   # 红行留着看得见，退出码照旧 0；降级表记 tool_error：玩家只见普通提示，出包入口（oneclick_win.py / oneclick.sh）见它整单退 5、内部按失败计（12-21）
+                    say(f'🔴 {TID} 直连抽取工具出错（{g[:200]}）；照出运行时现编空直连库，不拦出包')
+                    self.deg('tool_error', 1, TOOL_HINT, '直连库工具出错：' + re.sub(r'^直连库失败：', '', g)[:240])
                 done[0] = True; say(f'🟡 {TID} {why}离线 0 支、运行时首遇现编（{g[:200]}）'); raise Exit(0)
             if xrc != 0: red(f'抽取失败（{X}）', [self.PY, self.R + '/graphics/tools/direct/extract.py'], xrc, log_text(W + '/extract.log'), W + '/extract.log')
         # 翻译编译开工前复核盘（pack/jobs/space_rule.py，#265）：预估不够只打黄、照常开编（space_rule.py 恒退 0，不许堵门）；真写满时写盘报 ENOSPC，那才是物理停（disk_full）
@@ -837,8 +873,10 @@ class Lib:
         brc = self.nostall([W + '/vk', OS], vcmd := [PY, R + '/graphics/tools/direct/vklib/dsh_vklib.py', 'build', '--pkg', W + '/merged/pkg', '--profile', P, '--out', K,
                                              '--lib', L, '--chain', V, '--dsx', os.environ.get('DSX_LIB') or R + '/build/dsx/libdsx.dylib', '--work', W + '/vk/work',
                                              '--cas', self.cache_dir() + '/store', '--jobs', self.J], W + '/build.log')
+        notes = vk_fail_notes(K + '/vk_build.tsv', W + '/merged/pkg', P + '/shader_map.tsv')
+        for n in notes: say(n)
         if not (brc == 0 and os.path.isfile(K + '/vk_build.tsv') and nonempty(L + '/lib.idx')):
-            red(f'安卓 Vulkan 库出库失败 rc={brc}', vcmd, brc, log_text(W + '/build.log'), W + '/build.log')
+            red(f'安卓 Vulkan 库出库失败 rc={brc}' + ''.join('；' + n for n in notes), vcmd, brc, log_text(W + '/build.log'), W + '/build.log')
         try: shutil.copy(K + '/vk_build.tsv', OS + '/vk_build.tsv')
         except OSError as e: red('vk_build.tsv 拷不进输出目录', text=str(e))
         rows = [l.split('\t') for l in lines_of(K + '/vk_build.tsv') or []]
