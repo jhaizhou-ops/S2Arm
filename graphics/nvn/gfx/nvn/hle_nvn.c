@@ -2322,9 +2322,11 @@ static void shh_set(const uint8_t *h, uintptr_t st) { if (!h) return; uintptr_t 
 //   长期列表 A 调用每帧在同一块内存里重录的 B：真机上 B 的句柄不变，A 跑的是此刻那块内存里的新内容；宿主每次重录换新句柄，靠这两张表从 A 记的旧句柄找到新录制
 static nvn_hmap g_shd = {.klen = 8}, g_shl = {.klen = 8};
 // 录 CALL 查活句柄 → 设备地址，回放 CALL 查设备地址 → 活句柄。分开记，两者不是一一对应：
-// 同地址重录时旧句柄可能还在隔离区，共用列表又没有设备地址。两个方向各占 128 KiB。
+// 同地址重录时旧句柄可能还在隔离区，共用列表又没有设备地址。两个方向各占 512 KiB。
+// 正向表同时缓存公开控制描述和原始录制。两种引用交错时会争同一组，
+// 4096 对的工作集测试中，2048 组要回锁重查 1615 次，8192 组无重查。
 // 真值仍在 g_shh / g_shd / g_shl。只返回同一代里成对读出的键和值，否则回到锁内重查。
-enum { SHL_CACHE_BITS = 11, SHL_CACHE_WAYS = 3 };
+enum { SHL_CACHE_BITS = 13, SHL_CACHE_WAYS = 3 };
 struct sh_cache_set {
     uint64_t seq, key[SHL_CACHE_WAYS], value[SHL_CACHE_WAYS];
     uint32_t rr, pad;
@@ -2417,6 +2419,7 @@ static void shl_cache_clear_locked(void) {
 
 #ifdef S2A_SHL_CACHE_TEST
 static uint64_t g_shl_test_slow, g_call_test_slow;
+static uint64_t g_control_test_slow;
 #endif
 // 仅用于偶数的宿主首记录。控制描述必须在同一把锁下解析出句柄和设备起点。
 static uint64_t sh_raw_call_device(uintptr_t k) {
@@ -2492,11 +2495,17 @@ static uintptr_t sh_publish_locked(cmd_t *o, uintptr_t dev) {
     nvn_hm_put(&g_shh, &h, (void *)raw);
     if (dev) nvn_hm_put(&g_shd, &h, (void *)dev);
     else nvn_hm_del(&g_shd, &h);
+    // Control descriptors are odd, disjoint from aligned raw handles.
+    // Remember only their device address. A live recording can be replaced
+    // independently, including between two calls of the same descriptor.
+    if (dev) sh_cache_put_locked(g_shd_cache, h, dev);
+    else sh_cache_del_locked(g_shd_cache, h);
     return h;
 }
 static void sh_control_forget(NVNcommandHandle h) {
     if (!(h & 1)) return;
     pthread_mutex_lock(&g_sh_mu);
+    sh_cache_del_locked(g_shd_cache, h);
     nvn_hm_del(&g_shh, &h); nvn_hm_del(&g_shd, &h);
     pthread_mutex_unlock(&g_sh_mu);
 }
@@ -2505,20 +2514,44 @@ static uintptr_t sh_control_target_locked(uintptr_t h, uintptr_t *dev) {
     *dev = (uintptr_t)nvn_hm_get(&g_shd, &h);
     if (*dev) {
         uint64_t live;
-        if (!sh_cache_get(g_shl_cache, *dev, &live)) live = (uintptr_t)nvn_hm_get(&g_shl, dev);
+        if (!sh_cache_get(g_shl_cache, *dev, &live)) {
+            live = (uintptr_t)nvn_hm_get(&g_shl, dev);
+            if (live) sh_cache_put_locked(g_shl_cache, *dev, live);
+        }
+        sh_cache_put_locked(g_shd_cache, h, *dev);
         if (live) return live;
     }
     // 活段沿用回放的设备地址缓存。只有借用段或已被覆盖的段才需要查录完时的宿主块。
     uintptr_t k = (uintptr_t)nvn_hm_get(&g_shh, &h);
     return k && nvn_hm_get(&g_shh, &k) && (uintptr_t)nvn_hm_get(&g_shd, &k) == *dev ? k : 0;
 }
+// Resolve both links at one instant. The outer generation must span the
+// whole inner lookup, not just the first key/value read. During republish,
+// eviction or reset we retry both links under the writer lock.
+static uintptr_t sh_control_target(uintptr_t h, uintptr_t *dev) {
+    const struct sh_cache_set *set = &g_shd_cache[sh_cache_index(h)];
+    const uint64_t s = __atomic_load_n(&set->seq, __ATOMIC_ACQUIRE);
+    if (!(s & 1)) for (unsigned w = 0; w < SHL_CACHE_WAYS; w++) {
+        if (__atomic_load_n(&set->key[w], __ATOMIC_RELAXED) != h) continue;
+        uint64_t d = __atomic_load_n(&set->value[w], __ATOMIC_RELAXED), live;
+        if (!d || !sh_cache_get(g_shl_cache, d, &live) || !live) break;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&set->seq, __ATOMIC_RELAXED) != s) break;
+        *dev = d;
+        return live;
+    }
+#ifdef S2A_SHL_CACHE_TEST
+    __atomic_fetch_add(&g_control_test_slow, 1, __ATOMIC_RELAXED);
+#endif
+    pthread_mutex_lock(&g_sh_mu);
+    uintptr_t raw = sh_control_target_locked(h, dev);
+    pthread_mutex_unlock(&g_sh_mu);
+    return raw;
+}
 static uintptr_t sh_public_target(uintptr_t h) {
     if (!(h & 1)) return h;
     uintptr_t dev;
-    pthread_mutex_lock(&g_sh_mu);
-    uintptr_t raw = sh_control_target_locked(h, &dev);
-    pthread_mutex_unlock(&g_sh_mu);
-    return raw;
+    return sh_control_target(h, &dev);
 }
 static srec *g_sh_qhead, *g_sh_qtail; static uint64_t g_sh_qbytes;
 static uint64_t g_sh_nlive, g_sh_live_bytes, g_sh_unanchored;
@@ -2745,6 +2778,20 @@ void s2a_hle_test_shl_record(uint64_t dev, uint64_t handle, int end) {
     shh_set(r.begin, end ? 1 : 2);
     if (end) shd_end(&r); else shd_kill(&r);
     pthread_mutex_unlock(&g_sh_mu);
+}
+uint64_t s2a_hle_test_control_publish(uint64_t addr, uint64_t raw, uint64_t dev) {
+    cmd_seg_t seg = {.c = {.begin = (uint8_t *)(uintptr_t)raw, .ctl_size = 256}, .ctl_base = addr, .ctl_parts = 1};
+    pthread_mutex_lock(&g_sh_mu);
+    uintptr_t h = sh_publish_locked(&seg.c, dev);
+    pthread_mutex_unlock(&g_sh_mu);
+    return h;
+}
+void s2a_hle_test_control_forget(uint64_t h) { sh_control_forget(h); }
+uint64_t s2a_hle_test_control_slow(void) { return __atomic_load_n(&g_control_test_slow, __ATOMIC_RELAXED); }
+uint64_t s2a_hle_test_control_target(uint64_t h, uint64_t *dev) {
+    uintptr_t d, t = sh_control_target(h, &d);
+    *dev = d;
+    return t;
 }
 void s2a_hle_test_shl_shutdown(void) { sh_shutdown(); }
 #endif
@@ -6819,10 +6866,8 @@ NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcom
     for (int i = 0; i < n; i++) {   // #1783：句柄后带上它此刻属于的设备地址（nvn_cmd_call_resolve_rec 按它判，句柄的宿主块之后被别的录制复用也认得出）
         uintptr_t k = h[i], d = 0;
         if (k & 1) {
-            pthread_mutex_lock(&g_sh_mu);
-            uintptr_t target = sh_control_target_locked(k, &d);
+            uintptr_t target = sh_control_target(k, &d);
             if (target) k = target;
-            pthread_mutex_unlock(&g_sh_mu);
         } else d = sh_raw_call_device(k);
         uint8_t *p = cmd_alloc(CB(c), OP_CALL, 24);
         unsigned parts = (unsigned)(h[i] >> 48);
