@@ -44,15 +44,20 @@ int main(void) { @autoreleasepool {
     memset(&g_xq[0], 0, sizeof g_xq[0]); g_xq[0].q = (void *)(uintptr_t)pk; g_xq[0].cont = malloc(16); g_nxq = 1;
     setenv("S2A_RES_SCALE","2",1); g_rs = -1; double rs0 = rs_setting(); atomic_store(&g_rs_over, 1); setenv("S2A_RES_SCALE","1",1);   // ③ 上一局 ×2，进程内重启时设置改成 1
     g_indirect_seen = NVN_INDIRECT_MASK | NVN_INDIRECT_CONVERT; g_mdx_pre_n = g_mdx_pre_rem = 2;
-    // The last draw may leave a sampler extension.
+    // The last draw may leave a sampler extension and unfinished panel work.
     g_wd_community = g_wd_wider = g_wd_taller = g_wd_row_on = g_wd_side_on = g_wd_uvx = 1;
     g_wd_uvext = 1.25f; g_wd_fsc = 1.25f; g_wd_fsyc = 1.16f;
+    g_panel_shift = 19; g_panel_fit = 1; g_panel_clip = 38;
+    g_panel_caps_pending = 1; g_panel_plan.rows = 38; g_bezel.target = 77;
     g_wd_cp[0][1] = 0x2000; g_wd_cn[0][1] = 64; g_wd_vsame[0] = 2;
     g_wd_ug[0][1] = 67; g_wd_us[0][1] = 5; g_wd_gpu[0][1] = 0x4000;
     g_wd_restore = 1;
     REQUIRE(!nvn_be_shutdown_session()); nvn_be_begin_session();
     CHECK(!g_wd_side_on && !g_wd_row_on && !g_wd_uvx && !g_wd_uvext,
           "下一局不能残留上一局的清边和采样方式");
+    CHECK(!g_panel_caps_pending && !g_panel_plan.rows && !g_bezel.target &&
+          !g_panel_shift && !g_panel_clip && !g_panel_fit,
+          "下一局不沿用旧蒙版、投影位移或内框");
     CHECK(!g_wd_community && !g_wd_taller && !g_wd_wider && g_wd_fsc == 1 && g_wd_fsyc == 1,
           "下一局恢复原始片元倍率");
     CHECK(!g_wd_gpu[0][1] && !g_wd_cp[0][1] && !g_wd_cn[0][1] &&

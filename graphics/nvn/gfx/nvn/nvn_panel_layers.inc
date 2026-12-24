@@ -309,6 +309,113 @@ static int panel_copy(const tex_t *t, int ntex, const s2a_widen_tex *tx) {
     }
     return 1;
 }
+// Some views are completely bounded by a rigid mask. Only preserve a fixed
+// frame after paired wings or four interlocking corners, the inset round trip,
+// then both horizontal bands and the actual final output are observed.
+static int panel_clamped(__unsafe_unretained NvShader *fs, uint64_t serial);
+static void panel_enclosure(const tex_t *t, __unsafe_unretained NvProg *pr, int ntex, const s2a_widen_tex *tx,
+                            float x, float y, uint32_t h1) {
+    uint32_t h=t->d.height;
+    if (g_panel.source || g_panel.composed || g_wd_inst!=1 || !ntex) return;
+    float xy[12]; nvn_panel_box b;
+    if (!x && !y && !g_bezel.copy && ntex==1 && tx[0].id &&
+        g_panel.scene==t->serial && g_panel.cover!=3 &&
+        g_wd_push[3] && wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b)) {
+        nvn_panel_mask mask={0};
+        if (g_bezel.target==t->serial && g_bezel.mask_source==tx[0].id) mask=g_bezel.mask;
+        if (nvn_panel_mask_add(&mask,b,h)) {
+            if (t->serial!=g_bezel.target)
+                g_bezel=(wd_bezel){.target=t->serial,.w=t->d.width,.h=h,.rows=h1-h};
+            g_bezel.mask_source=tx[0].id; g_bezel.mask=mask;
+            // Keep the provenance of this particular frame. An unrelated
+            // fullscreen copy may become the most recent scene before its
+            // horizontal borders and final composite are drawn.
+            g_bezel.live=g_panel.scene_full;
+            // An asymmetric corner is not a stretchable background.
+            memset(g_wd_push,0,sizeof g_wd_push);
+        }
+    }
+    if (y==0 && fabsf(fabsf(x)-1)<.001f && !g_bezel.copy && ntex==1) {
+        if (wd_geom_data(xy)<1 || !nvn_panel_quad(xy,6,&b)) return;
+        int side=nvn_panel_side(b);
+        if (!side) return;
+        if (t->serial!=g_bezel.target)
+            g_bezel=(wd_bezel){.target=t->serial,.w=t->d.width,.h=h,.rows=h1-h};
+        if (side<0) g_bezel.left=b;
+        else g_bezel.right=b;
+        // Only an adjacent pair with matching materials over a live scene
+        // can supply the two new arcs. Never extend a single side element.
+        if (!g_bezel.caps && g_panel.scene_full && g_panel.scene==t->serial && panel_pass(t) &&
+            S.prog && S.prog->serial && tx[0].id && tx[0].w>0 && tx[0].h>0 &&
+            panel_clamped(pr->sh[1],tx[0].id)) {
+            if (g_bezel.wing==-side && g_bezel.wing_draw+1==g_wd_draws &&
+                g_bezel.program==S.prog->serial && g_bezel.material_w==(uint32_t)tx[0].w &&
+                g_bezel.material_h==(uint32_t)tx[0].h &&
+                nvn_panel_aperture_fit(g_bezel.left,g_bezel.right,t->d.width,h,h1,
+                    (uint32_t)tx[0].w,(uint32_t)tx[0].h,&g_bezel.aperture))
+                g_panel_caps_pending=1;
+            g_bezel.wing=side; g_bezel.wing_draw=g_wd_draws; g_bezel.program=S.prog->serial;
+            g_bezel.material_w=(uint32_t)tx[0].w; g_bezel.material_h=(uint32_t)tx[0].h;
+        }
+    }
+    if (t->serial!=g_bezel.target || !g_bezel.copy || x!=0) return;
+    if (y==0 && !g_bezel.sampled) {
+        for(int i=0;i<ntex;++i) if(tx[i].id==(uint32_t)g_bezel.copy &&
+                tx[i].w==(int)g_bezel.w && tx[i].h==(int)g_bezel.inside) {
+            if(wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) &&
+               fabsf(b.left+1)<.001f && fabsf(b.right-1)<.001f &&
+               fabsf(b.top*h-g_bezel.inside)<.25f && fabsf(b.bottom*h+g_bezel.inside)<.25f)
+            {
+                g_bezel.sampled=1;
+                memset(g_wd_push,0,sizeof g_wd_push);
+            }
+            break;
+        }
+    } else if (g_bezel.sampled && g_bezel.sides!=3 && fabsf(fabsf(y)-1)<.001f) {
+        unsigned margin;
+        if(wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b)) {
+            int side=nvn_panel_margin(b,h,&margin);
+            if(side && 2*margin+g_bezel.inside==h) {
+                g_bezel.sides|=side<0?1:2;
+                g_bezel.band=side;
+            }
+        }
+    }
+}
+static int panel_animation(const tex_t *t, const tex_t *src) {
+    if (g_wd_inst<2 || !S.prog || !S.prog->serial || !src->serial || src->serial==t->serial ||
+        (g_wd_mode!=S2A_WIDEN_HOR && g_wd_mode!=S2A_WIDEN_SCALEK) ||
+        g_wd_side_on || g_wd_row_on || g_wd_uvext || t->d.width*9!=t->d.height*16 ||
+        wd_tex_h(t)<=t->d.height || !panel_pass(t)) return 0;
+    int verified=g_wd_mode==S2A_WIDEN_HOR;
+    if (!verified && (g_wd_had[0] || g_wd_had[1])) return 0;
+    for (uint32_t m=g_wd_bound[0];m;m&=m-1) {
+        unsigned r=__builtin_ctz(m);
+        if (g_wd_b[0][r].len!=16*sizeof(float) || (!!g_wd_gpu[0][r])!=verified) continue;
+        uint64_t ptr=g_wd_b[0][r].ptr;
+        int view=g_wd_viewm[0]>>r&1;
+        if (!view && (!ptr || pend_hits(ptr,64) || (g_nubd && ubd_hits(ptr,ptr+64)))) continue;
+        const float *p=view?(const float*)g_wd_cbv[0][r]:(const float*)(uintptr_t)ptr;
+        if (verified) {
+            const typeof(g_wd_last[0][0]) *prior=&g_wd_last[0][r];
+            if (prior->sub!=g_arena_gen || prior->gpu!=g_wd_gpu[0][r] || prior->len!=64 ||
+                !nvn_quad_centered(p,(const float*)prior->data,t->d.height,wd_tex_h(t))) continue;
+        }
+        nvn_quad_key key={t->serial,src->serial,S.prog->serial,g_wd_gen,g_wd_inst,r,t->d.width,t->d.height};
+        if (nvn_quad_carry(&g_overlay_run,g_wd_frame,key,p,verified)) {
+            // The original transform is still in use. A centered viewport
+            // preserves its animation without changing the shape of any glyph.
+            g_wd_mode=S2A_WIDEN_CENTER;
+            wd_uvx_set(g_wd_mode);
+            memset(g_wd_push,0,sizeof g_wd_push);
+            return 1;
+        }
+    }
+    return 0;
+}
+// During a transition the original plane may be filtered and composited
+// a second time. Follow the actual full-viewport copies so a blend never
+// mixes two different scales of the same image.
 static int panel_filtered(const tex_t *t, const s2a_widen_tex *tx) {
     return t && tx->w>0 && tx->h>0 &&
         nvn_panel_input(g_panel.filter,t->serial,(uintptr_t)t->pool,t->off,tx->w,tx->h);
@@ -357,14 +464,182 @@ static void panel_track_filter(const tex_t *t, int ntex, const s2a_widen_tex *tx
 // A filtered, full-canvas backing can alternate between Hor and ScaleK
 // during a handoff. Observe both. Only the following geometrically verified
 // border pieces may change, never the ScaleK backing itself.
+static int panel_scaled_backing(const tex_t *t, int count, const s2a_widen_tex *tx) {
+    return g_wd_mode==S2A_WIDEN_SCALEK && g_wd_inst==1 && count==1 &&
+           g_wd_had[0] && (g_wd_push[3] || g_wd_push[0] || g_wd_uvext) &&
+           tx[0].id && tx[0].id!=(uint32_t)t->serial && !g_panel.composed && !g_bezel.target &&
+           nvn_panel_backing_size(t->d.width,t->d.height,tx[0].w,tx[0].h);
+}
+
+static int panel_border_piece(const tex_t *t,int count,const s2a_widen_tex *tx,float x,float y) {
+    if (count!=1 || g_wd_inst!=1 || g_panel.composed || !tx[0].id || g_bezel.target ||
+        !(g_wd_push[3] || g_wd_push[0] || g_wd_uvext)) return 0;
+    int size=tx[0].w;
+    if (size!=tx[0].h) {
+        if (x || y || !nvn_panel_backing_size(t->d.width,t->d.height,size,tx[0].h)) return 0;
+        float xy[12]; nvn_panel_box b;
+        if (wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) && nvn_panel_layer(b,0))
+            g_panel.border=(nvn_panel_border){.target=t->serial,.draw=g_wd_draws};
+        return 0;
+    }
+    if (size<=1 || (uint64_t)size*2>=t->d.height ||
+        !nvn_panel_border_next(&g_panel.border,t->serial,g_wd_draws,tx[0].id,x,y)) return 0;
+    float xy[12]; nvn_panel_box frame;
+    if (wd_geom_data(xy)<1 || !nvn_panel_quad(xy,6,&frame) ||
+        !nvn_panel_frame_piece(frame,x,y,t->d.width,t->d.height)) return 0;
+    g_panel_fringe=g_wd_wider ?
+        nvn_panel_fringe(frame.left,frame.right,t->d.width,wd_tex_r(t)) :
+        nvn_panel_fringe(-frame.top,-frame.bottom,t->d.height,wd_tex_h(t));
+    memset(g_wd_push,0,sizeof g_wd_push);
+    wd_uvext_set(0);
+    return 1;
+}
+
+// A clip-space overlay can carry a copy of the screen dimensions even
+// when its vertex positions are unchanged. Compare the live shadow with
+// this draw's emitted bytes. Never dereference a pending guest binding.
+static int panel_unprojected(const tex_t *t) {
+    uint32_t mask = g_wd_had[0];
+    if (!mask) return 1;
+    if ((mask & (mask-1)) || !(mask & g_wd_viewm[0] & g_wd_bound[0])) return 0;
+    int r = __builtin_ctz(mask);
+    const typeof(g_wd_last[0][0]) *last = &g_wd_last[0][r];
+    if (!last->gpu || last->sub != g_arena_gen || last->gpu != g_wd_gpu[0][r] ||
+        last->ptr != g_wd_b[0][r].ptr || last->len != g_wd_b[0][r].len ||
+        last->len > sizeof g_wd_scr) return 0;
+    return nvn_panel_extent_only(g_wd_cbv[0][r],last->data,last->len,t->d.height,wd_tex_h(t));
+}
+
+// A clipped page keeps its original fade masks while it slides. Within
+// a small inset, sprites submitted directly in clip space must instead
+// inherit the pixel grid of the immediately preceding projected plane.
+static int panel_clipped(const tex_t *t, NvProg *pr, int n,
+                         const s2a_widen_tex *tx, const tex_t *tex) {
+    if (!R.has_sc || !t || (R.sc.w==t->d.width && R.sc.h==t->d.height) ||
+        !n || !tx[0].id || !tex[0].serial || tex[0].serial==t->serial ||
+        g_wd_inst<1 || g_wd_vc<6 || g_wd_vc%6 || g_wd_row_on || g_wd_side_on ||
+        !pr->sh[0] || !pr->sh[1] || pr->sh[0]->layer_out ||
+        !(S.color.blend_en & 1)) return 0;
+    unsigned w=t->d.width, h=t->d.height;
+    float xy[12]; nvn_panel_box b;
+    if (R.sc.y==0 && R.sc.h==h) {
+        if (g_wd_mode!=S2A_WIDEN_HOR || g_wd_inst!=1 || g_wd_vc!=6 ||
+            n!=3 || !pr->sh[0]->push || (g_wd_uvext && !g_wd_wider) ||
+            tx[0].w!=(int)w || tx[0].h!=(int)h ||
+            (nvn_panel_ramp(tx[1].w,tx[1].h) | nvn_panel_ramp(tx[2].w,tx[2].h))!=3)
+            return 0;
+        if (!panel_target(t) || wd_geom_data(xy)<1 || !nvn_panel_quad(xy,6,&b) ||
+            !nvn_panel_slide(b,w,R.sc.x,R.sc.w)) return 0;
+        __unsafe_unretained id<MTLTexture> src=tex_mtl(tex);
+        if (!src || rs_cw(src)!=wd_tex_r(t) || rs_ch(src)!=wd_tex_h(t)) return 0;
+        memset(g_wd_push,0,sizeof g_wd_push);
+        // A horizontal extension on the source would clip the moving text twice.
+        wd_uvext_set(0);
+        wd_uvx_set(S2A_WIDEN_KEEP);
+        return 1;
+    }
+    nvn_panel_inset key={t->serial,g_wd_draws,R.sc.x,R.sc.y,R.sc.w,R.sc.h};
+    if (g_wd_mode==S2A_WIDEN_SCALEK && n==1 && !pr->sh[1]->fragc &&
+        !g_wd_had[0] && !g_wd_uvext && tx[0].w>0 && tx[0].w<(int)w &&
+        tx[0].h>0 && tx[0].h<(int)h && nvn_panel_inset_matches(g_panel.inset,key) &&
+        panel_target(t)) {
+        // The next sprite may be another draw with no intervening plane.
+        g_panel.inset.draw=g_wd_draws;
+        g_wd_mode=S2A_WIDEN_CENTER;
+        memset(g_wd_push,0,sizeof g_wd_push);
+        wd_uvx_set(g_wd_mode);
+        return 1;
+    }
+    if (g_wd_mode==S2A_WIDEN_HOR && g_wd_inst==1 && g_wd_vc==6 &&
+        g_wd_had[0] && 2ull*R.sc.w<=w && 2ull*R.sc.h<=h &&
+        2LL*tx[0].w>=R.sc.w && 2LL*tx[0].h>=R.sc.h &&
+        panel_target(t) && wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) &&
+        nvn_panel_inset_plane(key,b,w,h,tx[0].w,tx[0].h)) g_panel.inset=key;
+    return 0;
+}
+
 static void panel_draw(const tex_t *t, NvProg *pr, int ntex, const s2a_widen_tex *tx, const tex_t *txt) {
     panel_track_filter(t,ntex,tx,txt);
+    if (panel_clipped(t,pr,ntex,tx,txt)) return;
+    // A live full-screen source differentiates a viewfinder from an unscrolled
+    // page using the very same border. Do not inherit proof from a previous frame.
+    if (t && t->serial && g_wd_mode==S2A_WIDEN_SCALEK && ntex==1 &&
+        g_wd_inst==1 && (g_wd_vc==3 || g_wd_vc==6) && txt[0].serial &&
+        txt[0].serial!=t->serial && tx[0].w>0 && tx[0].h>=180 &&
+        (uint64_t)tx[0].w*t->d.height==(uint64_t)tx[0].h*t->d.width &&
+        (uint64_t)t->d.width*9==(uint64_t)t->d.height*16 && panel_pass(t)) {
+        if (g_bezel.target==t->serial) g_bezel.live=0;
+        g_panel.scene=t->serial;
+        g_panel.scene_full=nvn_panel_full_source(tx[0].w,tx[0].h,tx[0].w,
+            (int)wd_tex_h(&txt[0]),t->d.height,wd_tex_h(t));
+        if (g_panel.backdrop==t->serial) g_panel.matte=(nvn_panel_matte){0};
+    }
+    // The last draw may be a format conversion into a different view. It
+    // need not be a planar UI draw, but it must copy only the proven target
+    // under a full viewport and scissor. Any later draw to this output cancels it.
+    if (t && t->serial && (g_bezel.sides==3 || g_panel.matte.ready)) {
+        int page=g_bezel.sides!=3 && !g_panel.source && !g_panel.composed &&
+            g_panel.cover==1 && g_panel.backdrop!=g_panel.scene;
+        uint64_t from=page ? g_panel.backdrop : g_bezel.target;
+        uint32_t w=page ? g_panel.page_w : g_bezel.w, h=page ? g_panel.page_h : g_bezel.h;
+        if (g_bezel.output==t->serial) g_bezel.output=0;
+        if ((page || g_bezel.sides==3) && from && t->serial!=from && ntex==1 &&
+            txt[0].serial==from && tx[0].w==(int)w && tx[0].h==(int)h && t->d.width==w &&
+            t->d.height==h && g_wd_mode==S2A_WIDEN_SCALEK && g_wd_inst==1 &&
+            (g_wd_vc==3 || g_wd_vc==6) && S.has_vp && S.vp[0][0]==0 &&
+            S.vp[0][1]==0 && S.vp[0][2]==w && S.vp[0][3]==h &&
+            (!R.has_sc || (R.sc.x<=0 && R.sc.y<=0 &&
+             (int64_t)R.sc.x+R.sc.w>=w && (int64_t)R.sc.y+R.sc.h>=h))) {
+            g_bezel.output=t->serial;
+            if (page) { g_bezel.w=w; g_bezel.h=h; g_bezel.rows=g_panel.page_rows; }
+        }
+    }
     if (!t || g_wd_inst < 1 || g_wd_vc != 6 || !pr->sh[0] || !pr->sh[1] || pr->sh[0]->layer_out ||
         g_wd != S2A_WIDEN_ALL) return;
     int same_layer = g_panel.expanded && panel_current() && g_panel_plan.composite == t->serial;
+    // An animated overlay can fill a framed opening even though the
+    // game still clips it to the original rows. During a handoff, require
+    // a centered backdrop and the preceding composite on the same target.
+    if (R.has_sc && R.sc.y>0) {
+        if (g_wd_mode!=S2A_WIDEN_HOR || g_wd_inst!=1 || ntex!=1 || !panel_target(t)) return;
+        uint32_t w=t->d.width, h=t->d.height, h1=wd_tex_h(t);
+        int live=g_bezel.target==t->serial && g_bezel.live && g_bezel.mask.corners==15;
+        int known=!g_bezel.target && g_panel.cover==1 && g_panel.backdrop==t->serial &&
+            g_panel_plan.frame+1==g_wd_frame && g_panel_plan.screen==g_wd_gen &&
+            g_panel_plan.composite==t->serial && g_panel_plan.w==w &&
+            g_panel_plan.h==h && h1>h && g_panel_plan.rows==h1-h;
+        unsigned margin=live ? g_bezel.mask.margin : known ? g_panel_plan.margin : 0;
+        float xy[12];
+        if (nvn_panel_opening(w,h,h1,margin,R.sc.x,R.sc.y,R.sc.w,R.sc.h) &&
+            wd_geom_data(xy)>0 && nvn_panel_oversized(xy)) g_panel_clip=h1-h;
+        return;
+    }
     if (!panel_pass_x(t, same_layer)) return;
+    // A screen-space sprite can supply clip coordinates directly. No
+    // projection will cancel the change of viewport in this case. Anchor
+    // it to the same center as the preceding, expanded tiled plane.
+    if ((same_layer || (g_panel.verified && !g_panel.stacked)) &&
+        g_panel.composed && !g_panel.still && !g_panel.top &&
+        !g_panel.bottom && !g_panel.inner && t->serial==g_panel.target &&
+        g_wd_mode==S2A_WIDEN_SCALEK && g_wd_inst==1 &&
+        !pr->sh[1]->fragc && ntex==1 && txt[0].serial && txt[0].serial!=t->serial &&
+        tx[0].w>0 && tx[0].h>0 && tx[0].w<(int)t->d.width && tx[0].h<(int)t->d.height &&
+        !g_wd_row_on && !g_wd_side_on && panel_unprojected(t)) {
+        g_wd_mode=S2A_WIDEN_CENTER;
+        memset(g_wd_push,0,sizeof g_wd_push);
+        return;
+    }
+    if (ntex==1 && g_wd_inst>=2 &&
+        !(pr->sh[1]->fragc && pr->sh[1]->exact!=0) && panel_animation(t,txt)) return;
     if (panel_copy(t, ntex, tx) || panel_source(t, pr, 1)) return;
-    if ((g_wd_mode!=S2A_WIDEN_HOR) || !pr->sh[0]->push ||
+    // A low-resolution backing can be drawn in the initial full-viewport
+    // pass before the first rigid plane. Observe it without changing that draw.
+    int fill=g_wd_mode==S2A_WIDEN_SCALEK && g_wd_inst==1 && ntex==1 &&
+        g_wd_push[3] && tx[0].id && tx[0].w>0 && tx[0].h>0 &&
+        (uint64_t)tx[0].w*2<t->d.width && (uint64_t)tx[0].h*2<t->d.height &&
+        (uint64_t)tx[0].w*t->d.height!=(uint64_t)tx[0].h*t->d.width &&
+        !g_panel.source && !g_panel.composed && !g_bezel.target && !g_panel.backdrop;
+    if ((g_wd_mode!=S2A_WIDEN_HOR && !fill && !panel_scaled_backing(t,ntex,tx)) || !pr->sh[0]->push ||
         (uint64_t)t->d.width*9 != (uint64_t)t->d.height*16) return;
     uint32_t h = t->d.height, h1 = wd_tex_h(t);
     if (h1 <= h) return;
@@ -380,6 +655,20 @@ static void panel_draw(const tex_t *t, NvProg *pr, int ntex, const s2a_widen_tex
         }
     }
     if (!planar) return;
+    if (panel_border_piece(t,ntex,tx,x,y)) return;
+    if (g_wd_mode!=S2A_WIDEN_HOR && !fill) return;
+    if (fill) {
+        float xy[12]; nvn_panel_box box;
+        if (center && wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&box) &&
+            nvn_panel_background(box)==1) {
+            g_panel.backdrop=t->serial;
+            g_panel.cover=1;
+            nvn_panel_matte_add(&g_panel.matte,tx[0].id,1,0);
+        }
+        return;
+    }
+    g_bezel.band=0;
+    panel_enclosure(t,pr,ntex,tx,x,y,h1);
     if (g_panel.filter.name && !g_panel.top && !g_panel.bottom && t->serial==g_panel.target &&
         g_wd_inst==1 && ntex>0 && !g_wd_uvext && y==0 && fabsf(x-g_panel.shift_x)<.001f &&
         panel_filtered(txt,tx)) {
@@ -415,6 +704,133 @@ static void panel_draw(const tex_t *t, NvProg *pr, int ntex, const s2a_widen_tex
                 else {
                     float k=(float)h/h1;
                     g_wd_push[1]=.994009f*k*k; g_wd_push[3]=1-k;
+                }
+                return;
+            }
+        }
+    }
+    // A rigid picture within a page can be backed by a taller texture.
+    // Restore its central sampling interval. Horizontal repeat cannot
+    // disprove a vertical remap. Keep non-expanded inputs untouched.
+    if (g_wd_inst==1 && ntex>0 && !g_wd_uvext && tx[0].w>0 && tx[0].h>=180 &&
+        llabs((int64_t)tx[0].w*9-(int64_t)tx[0].h*16)<=16) {
+        int same=1;
+        for (int j=0;j<ntex;++j) if (tx[j].w!=tx[0].w || tx[j].h!=tx[0].h ||
+            !txt[j].serial || txt[j].serial==t->serial) {same=0;break;}
+        float xy[12]; nvn_panel_box b;
+        if(same && wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) &&
+            nvn_panel_subview(b,t->d.width,h,tx[0].w,tx[0].h)) {
+            for(int j=0;j<ntex;++j) {
+                id<MTLTexture> src=tex_mtl(&txt[j]);
+                if (src && rs_cw(src)==(NSUInteger)tx[j].w && rs_ch(src)>(NSUInteger)tx[j].h &&
+                    fabs((double)rs_ch(src)*h-(double)h1*tx[j].h)<=h) {
+                    wd_uvx_set(S2A_WIDEN_KEEP);
+                    memset(g_wd_push,0,sizeof g_wd_push);
+                    return;
+                }
+            }
+        }
+    }
+    // A closed aperture with lateral masks cannot stretch vertically.
+    // Keep the original aperture, and move only the exterior frame.
+    if (g_bezel.sampled && g_bezel.sides && t->serial==g_bezel.target &&
+        nvn_panel_enclosure(g_bezel.left,g_bezel.right,h,g_bezel.inside) &&
+        !(g_bezel.rows&1) && !g_wd_row_on && !g_wd_side_on) {
+        if (g_bezel.band) {
+            // Extend just the full-width backing between the original inner
+            // edge and the screen edge. All ornaments are rigidly translated.
+            float k=(float)h/h1;
+            memset(g_wd_push,0,sizeof g_wd_push);
+            g_wd_push[1]=.994009f*k*k; g_wd_push[3]=1-k;
+            g_bezel.outer=1;
+            return;
+        }
+        if (fabsf(y)>=.5f*(float)g_bezel.inside/h && fabsf(y)<=1.001f) {
+            memset(g_wd_push,0,sizeof g_wd_push);
+            g_panel_shift=(y>0?-.5f:.5f)*(h1-h);
+        }
+        return;
+    }
+    // Full-size, already expanded scene copies need the full destination.
+    // Otherwise a second copy (e.g. a blur) shrinks an already centered image.
+    if (center && !g_panel.source && !g_bezel.target && ntex==1 && g_wd_inst==1 &&
+        txt[0].serial && txt[0].serial!=t->serial && txt[0].d.target==NVN_TEXTURE_TARGET_2D &&
+        tx[0].w>0 && tx[0].h>=180 && (int64_t)tx[0].w*9==(int64_t)tx[0].h*16 &&
+        !g_wd_push[0] && !g_wd_push[2] && !g_wd_push[3]) {
+        id<MTLTexture> src = tex_mtl(&txt[0]);
+        if (src && nvn_panel_full_source(tx[0].w,tx[0].h,(int)rs_cw(src),(int)rs_ch(src),h,h1)) {
+            float xy[12]; nvn_panel_box b;
+            if (wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) &&
+                fabsf(b.left+1)<.001f && fabsf(b.right-1)<.001f &&
+                fabsf(b.top-1)<.001f && fabsf(b.bottom+1)<.001f) {
+                float k=(float)h/h1;
+                g_wd_push[1]=.994009f*k*k; g_wd_push[3]=1-k;
+                return;
+            }
+        }
+    }
+    if (g_panel.matte.detail && !g_panel.matte.ready && g_panel.cover==1 &&
+        g_panel.backdrop==t->serial && g_panel.scene!=t->serial &&
+        ntex==1 && g_wd_inst==1 && y==0 && x!=0 && g_wd_push[3] && panel_pass(t)) {
+        float xy[12]; nvn_panel_box b;
+        if (wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) &&
+            nvn_panel_matte_edge(&g_panel.matte,tx[0].id,b)) {
+            g_panel.page_w=t->d.width; g_panel.page_h=h; g_panel.page_rows=h1-h;
+        }
+    }
+    // An unscrolled page can be built directly on the destination. Collect
+    // both types of background and an opposed pair of inner shadow strips.
+    // Images, text and interactive items inside the frame stay at guest scale.
+    int window=g_bezel.mask.corners==15 && g_bezel.target==t->serial &&
+        g_bezel.live &&
+        (g_bezel.caps || (!nvn_panel_side(g_bezel.left) && !nvn_panel_side(g_bezel.right)));
+    if (!g_panel.source && !g_panel.composed && (!g_bezel.target || window) &&
+        ntex>0 && g_wd_inst==1 && x==0 && panel_pass(t)) {
+        float xy[12];
+        nvn_panel_box b;
+        if (!window && center && ntex==1 && g_panel.cover!=3 &&
+            wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b)) {
+            unsigned cover=nvn_panel_background(b);
+            if (cover) {
+                if (g_panel.backdrop!=t->serial) {
+                    g_panel.backdrop=t->serial;
+                    g_panel.matte=(nvn_panel_matte){0};
+                    g_panel.extendable=0;
+                    g_panel.cover=g_panel.shade_top=g_panel.shade_bottom=0;
+                }
+                g_panel.cover|=cover;
+                if (cover==1 && g_wd_push[3] && tx[0].w>0 && tx[0].h>0 &&
+                    (uint64_t)tx[0].w*h==(uint64_t)tx[0].h*t->d.width)
+                    g_panel.extendable=1;
+                if (g_panel.cover==1 && g_panel.scene!=t->serial &&
+                    nvn_panel_matte_add(&g_panel.matte,tx[0].id,g_wd_push[3]!=0,
+                        tx[0].w>0 && tx[0].h>0 && (uint64_t)tx[0].w*h==(uint64_t)tx[0].h*t->d.width)) {
+                    g_panel.page_w=t->d.width; g_panel.page_h=h; g_panel.page_rows=h1-h;
+                }
+            }
+        }
+        if ((window || ((g_panel.cover==3 || g_panel.extendable) && g_panel.backdrop==t->serial)) &&
+            fabsf(y)>.66f && fabsf(y)<1 && wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b)) {
+            unsigned margin=nvn_panel_inner_strip(b,y,h);
+            if (margin && (!window || margin==g_bezel.mask.margin)) {
+                if (y>0) g_panel.shade_top=margin; else g_panel.shade_bottom=margin;
+                int reuse=panel_current() && g_panel_plan.composite==t->serial &&
+                    g_panel_plan.w==t->d.width && g_panel_plan.h==h &&
+                    g_panel_plan.rows==h1-h && g_panel_plan.margin==margin;
+                if (g_panel.shade_top && g_panel.shade_top==g_panel.shade_bottom) {
+                    g_panel.composed=1; g_panel.target=t->serial; g_panel.tw=t->d.width;
+                    g_panel.h=h; g_panel.top=g_panel.bottom=margin;
+                    g_panel.sw=reuse ? g_panel_plan.source_w : 0;
+                    g_panel.expanded=reuse;
+                    g_panel.still=1; g_panel.live=window;
+                    if (window && g_bezel.caps && !reuse) {
+                        g_panel.first_rows=h1-h;
+                        g_panel.expanded=1;
+                    }
+                }
+                if (reuse || (window && g_bezel.caps)) {
+                    memset(g_wd_push,0,sizeof g_wd_push);
+                    g_panel_shift=(y>0?-.5f:.5f)*(h1-h);
                 }
                 return;
             }
@@ -594,6 +1010,7 @@ static void panel_draw(const tex_t *t, NvProg *pr, int ntex, const s2a_widen_tex
 }
 
 // Width expansion keeps rigid border pieces intact. Only the strips which
+// bridge both sides span the new canvas. Coordinates are logical clip space.
 static void panel_wide_span(nvn_panel_box b, uint32_t w, uint32_t w1, int side) {
     float half=.5f*(float)(w1-w);
     memset(g_wd_push,0,sizeof g_wd_push);
@@ -613,8 +1030,26 @@ static void panel_wide_draw(const tex_t *t, NvProg *pr, int count,
                             const s2a_widen_tex *tx,const tex_t *tex) {
     if (nvn_panel_source_size(t->d.width,t->d.height) && panel_source(t,pr,1)) return;
     panel_track_filter(t,count,tx,tex);
+    if (panel_clipped(t,pr,count,tx,tex)) return;
+    if (g_bezel.target && count==1 && t->d.width==g_bezel.w && tx[0].id==(uint32_t)g_bezel.target &&
+        nvn_panel_mask_closed(g_bezel.mask,g_bezel.h,t->d.height) && panel_pass(t) &&
+        wd_tex_r(t)==g_bezel.full_width && g_bezel.full_width>t->d.width) {
+        g_bezel.wide_copy=(nvn_panel_image){t->serial,(uintptr_t)t->pool,t->off,t->d.width,t->d.height};
+        g_wd_mode=S2A_WIDEN_SCALEK;
+        wd_uvx_set(g_wd_mode);
+        memset(g_wd_push,0,sizeof g_wd_push);
+        return;
+    }
+    if (g_wd_mode==S2A_WIDEN_SCALEK && count==1 &&
+        g_wd_inst==1 && (g_wd_vc==3 || g_wd_vc==6) && t->serial && tex[0].serial &&
+        tex[0].serial!=t->serial && tx[0].h>=180 && t->d.height>=360 &&
+        (uint64_t)t->d.width*9==(uint64_t)t->d.height*16 && panel_pass(t)) {
+        g_panel.scene=t->serial;
+        g_panel.scene_full=panel_wide_color(tex,t->d.width,t->d.height,wd_tex_r(t));
+        g_panel.lateral=nvn_panel_visible_fraction(g_panel.guards,tx[0].w,tx[0].h);
+    }
     if (!count || count>4 || g_wd_inst!=1 || g_wd_vc!=6 ||
-        g_wd_mode!=S2A_WIDEN_HOR ||
+        (g_wd_mode!=S2A_WIDEN_HOR && !panel_scaled_backing(t,count,tx)) ||
         !pr->sh[0] || !pr->sh[1] || pr->sh[0]->layer_out || !pr->sh[0]->push ||
         !t->serial || !tx[0].id || !tex[0].serial || tex[0].serial==t->serial ||
         !t->d.width || t->d.height<360 || (uint64_t)t->d.width*9!=(uint64_t)t->d.height*16 ||
@@ -630,8 +1065,44 @@ static void panel_wide_draw(const tex_t *t, NvProg *pr, int count,
         if (nvn_panel_anchor(p,g_wd_b[0][r].len,&x,&y)) {planar=1;break;}
     }
     if (!planar) return;
+    if (g_wd_mode!=S2A_WIDEN_HOR) {
+        panel_border_piece(t,count,tx,x,y);
+        return;
+    }
     nvn_panel_box b;
     float xy[12];
+    if (!g_bezel.mask.corners && g_panel.scene==t->serial && g_panel.scene_full &&
+        fabsf(fabsf(x)-1)<.001f && fabsf(y)<1 && tx[0].w>0 && tx[0].h>0 &&
+        wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b)) {
+        int side=nvn_panel_side(b);
+        if (side && !y && count==1 && nvn_panel_subview(b,w,h,tx[0].w,tx[0].h)) {
+            if (side>0) g_bezel.right=b; else g_bezel.left=b;
+            g_bezel.target=t->serial;
+            g_bezel.w=w;g_bezel.h=h;
+            panel_wide_span(b,w,w1,side);
+            float offset=roundf(g_panel_dx*g_panel.lateral);
+            float extra=fabsf(g_panel_dx-offset);
+            if (extra>0) {
+                // Keep the curved inside of the mask at the same scale as
+                // the scene. Only the exterior may sample beyond its edge.
+                g_panel_dx=offset;
+                float k=(float)w/w1;
+                g_wd_push[0]=2*extra/w1;
+                g_wd_push[1]=.994009f*k*k;
+                g_panel_extend_side=side;
+                g_args_dirty[1]=1;
+                wd_uvext_set(1+2*extra/((b.right-b.left)*w));
+            }
+            return;
+        }
+        unsigned opening=(unsigned)lroundf(g_bezel.left.top*h);
+        if (g_bezel.target==t->serial && nvn_panel_enclosure(g_bezel.left,g_bezel.right,h,opening) &&
+            b.left*b.right>0 && b.right-b.left<1 && (fabsf(b.left+1)<.001f || fabsf(b.right-1)<.001f)) {
+            panel_wide_span(b,w,w1,x>0?1:-1);
+            g_panel_dx=roundf(g_panel_dx*g_panel.lateral);
+            return;
+        }
+    }
     if (count==1 && !x && !y && g_bezel.mask.corners!=15 && tx[0].h>0 &&
         wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b)) {
         nvn_panel_mask m={0};
@@ -650,6 +1121,24 @@ static void panel_wide_draw(const tex_t *t, NvProg *pr, int count,
         }
     }
     int rim=g_bezel.target==t->serial && g_bezel.mask.corners==15;
+    if (!g_wd_uvext && tx[0].w>0 && tx[0].h>=180 &&
+        llabs((int64_t)tx[0].w*9-(int64_t)tx[0].h*16)<=16 &&
+        wd_geom_data(xy)>0 && nvn_panel_quad(xy,6,&b) &&
+        nvn_panel_subview(b,w,h,tx[0].w,tx[0].h)) {
+        int same=1;
+        for (int j=1;j<count;++j)
+            if (tx[j].w!=tx[0].w || tx[j].h!=tx[0].h || !tex[j].serial ||
+                tex[j].serial==t->serial) { same=0; break; }
+        if (same) {
+            id<MTLTexture> src=tex_mtl(tex);
+            if (src && rs_ch(src)==(NSUInteger)tx[0].h && rs_cw(src)>(NSUInteger)tx[0].w &&
+                fabs((double)rs_cw(src)*w-(double)w1*tx[0].w)<=w) {
+                wd_uvx_set(S2A_WIDEN_KEEP);
+                memset(g_wd_push,0,sizeof g_wd_push);
+                return;
+            }
+        }
+    }
     if (rim && !x && !y && tx[0].w>(int)w && tx[0].h==(int)h &&
         nvn_panel_source_size(tx[0].w,h) && wd_geom_data(xy)>0 &&
         nvn_panel_quad(xy,6,&b) && nvn_panel_matches_view(b,tx[0].w,w)) {
@@ -694,6 +1183,7 @@ static void panel_wide_draw(const tex_t *t, NvProg *pr, int count,
         else panel_wide_span(b,w,w1,0);
         return;
     }
+    if (!rim && panel_border_piece(t,count,tx,x,y)) return;
     if (!rim) return;
     if (g_bezel.wide_copy.name && !x && !y) {
         for (int j=0;j<count;++j) {

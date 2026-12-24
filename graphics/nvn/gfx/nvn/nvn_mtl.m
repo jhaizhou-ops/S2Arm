@@ -23454,6 +23454,12 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
                     nvn_wide_mip_center(lv,t->d.height,(unsigned)g_pass.ch,v.originY,v.height,
                         rect[1],rect[3],&rect[1],R.has_sc?&rs.y:NULL,R.sc.y,R.sc.h);
             }
+            if (g_panel_clip && !g_rp_aw && R.has_sc && g_wd_mode==S2A_WIDEN_HOR &&
+                rs.y==R.sc.y+g_panel_clip/2 && rs.h==R.sc.h &&
+                (NSUInteger)R.sc.h+2u*R.sc.y+g_panel_clip==g_pass.ch) {
+                rs.y=R.sc.y;
+                rs.h+=g_panel_clip;
+            }
         }
         // Keep a screen-space depth lookup and its reconstruction on the
         // same physical row as the resolution changes. A fractional viewport
@@ -23765,7 +23771,7 @@ tess_pass:
     static int once; if (!once++) MLOG("tessellation draw: first patch draw (vertex %s hull %s domain %s, P %u N %u, %llu patches, domain code %u, factor stride %u)", vs->key, hs->key, ds->key, P, N, (unsigned long long)Pt, dom, fstride);
 }
 
-static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx);
+static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx);
 // S2Arm (10-30, Bare Knuckle IV, census c1029c: "NVN unimplemented function called: nvnCommandBufferDrawTexture"): DrawTexture draws a textured rectangle into the bound targets.
 //   As Ryujinx (Vulkan PipelineBase.DrawTexture / HelperShader.DrawTexture): the current blend state, channel masks and multisample state stay, culling and the depth / stencil
 //   tests are off, the viewport is the destination rectangle (in the game's viewport coordinates, so the widen mapping and the lower-left flip apply as to any viewport,
@@ -23855,6 +23861,7 @@ static void draw_tex(const p_draw_tex *t) {
 // 本笔的宽屏状态：每条要上屏的编码路径（常规 draw、几何 geo_draw、曲面细分 tess_draw）在编码参数前为自己的程序算一次，不沿用上一笔的（g_wd_gpu 改写副本、g_wd_push 外推量、
 //   g_wd_inst）。只产出数据、不上屏的路径（sx_draw、tf_draw）用 wd_drop。11-01：几何 / 曲面细分原先分叉在 wd_draw 之前，顶点捕获、几何计算、曲面各阶段都绑着上一笔的副本
 static void draw_widen(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
+    g_panel_caps_pending=g_panel_fringe=0;
     memset(g_wd_push, 0, sizeof g_wd_push);   // S2Arm widen edge push: unpushed unless wd_draw sets it
     g_wdg_dw = dw; g_wdg_di = di; g_wdg_pr = pr;   // for wd_geom_cb (the widen core asks back on shrink candidates)
     if (wd_on() > 0) { g_wd_inst = dw && !dw->ind ? dw->instances : di && !di->ind ? di->instances : 0; g_wd_vc = dw && !dw->ind ? dw->count : di && !di->ind ? di->count : 0; wd_draw(pr); }   // this draw's mode and rewritten uniforms; g_wd_inst: its instance count when known on the CPU (indirect: 0 = unknown)
@@ -24331,10 +24338,154 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (wide_draw(en, pr, prim, dw, di)) return;
         static int once; if (!once++) MLOG("wide line: no compatible vertex entry for this draw, keeping native one-pixel lines");
     }
-    draw_emit(en, mp, prim, dw, di, mdx);
+    draw_emit(en, pr, mp, prim, dw, di, mdx);
 }
 // The draw itself, once the pass, pipeline and bindings are in place: picks the Metal draw call for the NVN draw (indirect, quads / fans, 8-bit indices, plain)
-static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx) {
+// Repeat only the outside of a proven border piece. Its original inner
+// edge stays on the native pixel grid and the original scissor is restored.
+static void panel_draw_fringe(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp,
+                              const p_draw *dw,const p_draw_idx *di,uint64_t ib,NSUInteger il) {
+    int d=g_panel_fringe;
+    if (!d || !pr || !R.has_rt || R.rt.n!=1 || R.rt.depth || !R.rt.color[0] ||
+        R.rt.color[0]->serial!=g_panel.border.target || g_handle_read_failed ||
+        g_wd_inst!=1 || g_wd_vc!=6 || mp!=MTLPrimitiveTypeTriangle ||
+        (g_ed.ok&(ED_SC|ED_VP))!=(ED_SC|ED_VP) || g_ed.sc.x || g_ed.sc.y ||
+        g_ed.sc.width!=g_pass.tw || g_ed.sc.height!=g_pass.th || S.tf_on || g_mtk.on ||
+        (dw ? (dw->ind || dw->base_instance || dw->count!=6) :
+         (!di || di->ind || di->base_instance || di->count!=6 || di->itype<1 || di->itype>2))) return;
+    // Do not replay storage/image side effects.
+    for(int k=0;k<2;++k) {
+        __unsafe_unretained NvShader *sh=pr->sh[k];
+        if (!sh) return;
+        for (int i=0;i<sh->rf.nb;++i) {
+            switch(sh->rf.b[i].kind) {
+                case NVN_RB_CBUF: case NVN_RB_TEX: case NVN_RB_UVX: case NVN_RB_SAMP:
+                case NVN_RB_SAMPT: case NVN_RB_LB: case NVN_RB_UBOLEN: break;
+                default: return;
+            }
+        }
+    }
+    MTLViewport v=g_ed.vp;
+    MTLScissorRect sc=g_ed.sc;
+    NSUInteger span=abs(d);
+    if (g_wd_wider) {
+        if (span>=sc.width) return;
+        v.originX+=d;
+        if (d>0) sc.x=sc.width-span;
+        sc.width=span;
+    } else {
+        if (span>=sc.height) return;
+        v.originY+=d;
+        if (d>0) sc.y=sc.height-span;
+        sc.height=span;
+    }
+    if (g_enc_vis) {enc_r_visibility(en,MTLVisibilityResultModeDisabled,0);g_enc_vis=0;}
+    enc_r_viewport(en,v);
+    enc_r_scissor(en,sc);
+    if (dw) enc_r_draw(en,mp,dw->first,dw->count);
+    else enc_r_draw_indexed(en,mp,di->count,di->itype==1?MTLIndexTypeUInt16:MTLIndexTypeUInt32,
+                            ib,il,1,di->base_vertex,di->base_instance);
+    enc_r_viewport(en,g_ed.vp);
+    enc_r_scissor(en,g_ed.sc);
+}
+
+// Two short extensions in the existing render pass. Draw only the verified
+// mask and reuse its current textures, vertex stream and index range. The
+// cached argument blocks and the application's constants remain untouched.
+static void panel_draw_caps(id en, __unsafe_unretained NvProg *pr,
+                            MTLPrimitiveType mp, const p_draw *dw, const p_draw_idx *di,
+                            uint64_t ib, NSUInteger il) {
+    uint32_t w=g_bezel.w,h1=g_bezel.h+g_bezel.rows;
+    if (!pr || !R.has_rt || R.rt.n!=1 || !R.rt.color[0] || R.rt.color[0]->serial!=g_bezel.target ||
+        g_handle_read_failed || g_wd_vc!=6 || g_wd_inst!=1 || mp!=MTLPrimitiveTypeTriangle ||
+        g_pass.tw!=w || g_pass.th!=h1 || g_ed.sc.x || g_ed.sc.y || g_ed.sc.width!=w ||
+        g_ed.sc.height!=h1 || (g_ed.ok & ED_SC)==0 || S.tf_on || g_mtk.on ||
+        (dw ? (dw->ind || dw->base_instance || dw->count!=6) :
+         (!di || di->ind || di->base_instance || di->count!=6 || di->itype<1 || di->itype>2))) return;
+
+    __unsafe_unretained NvShader *vs=pr->sh[0], *fs=pr->sh[1];
+    int reg=-1, matrix=-1, uvSlot=-1, texSlot=-1;
+    for (int stage=0; stage<2; ++stage) {
+        __unsafe_unretained NvShader *sh=pr->sh[stage];
+        if (!sh || !sh->ab_buf || !sh->ab_buf.contents || !sh->arg_len || (sh->arg_len%sizeof(uint64_t)) ||
+            sh->ab_pass!=g_pass.serial ||
+            sh->arg_len>NVN_REFL_MAXARG*sizeof(uint64_t) || sh->ab_off>sh->ab_buf.length ||
+            sh->arg_len>sh->ab_buf.length-sh->ab_off) return;
+        for (int i=0; i<sh->rf.nb; ++i) {
+            const nvn_rbind *b=&sh->rf.b[i];
+            if (b->aid>=sh->arg_len/sizeof(uint64_t)) return;
+            switch (b->kind) {
+            case NVN_RB_CBUF:
+                if (!stage && b->reg<16 && g_wd_gpu[0][b->reg]) {
+                    if (reg>=0) return;
+                    reg=b->reg; matrix=b->aid;
+                }
+                break;
+            case NVN_RB_TEX:
+                if (!stage || texSlot>=0) return;
+                texSlot=b->aid;
+                break;
+            case NVN_RB_UVX:
+                if (!stage || uvSlot>=0) return;
+                uvSlot=b->aid;
+                break;
+            case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_LB: case NVN_RB_UBOLEN:
+                break;
+            default: return; // no image writes, storage buffers, feedback or indirect resources
+            }
+        }
+    }
+    if (reg<0 || uvSlot<0 || texSlot<0 || texSlot==uvSlot || g_wd_uvext || g_wd_uvx) return;
+    const typeof(g_wd_last[0][0]) *v=&g_wd_last[0][reg];
+    const float *input=(const float *)v->data;
+    const uint64_t *va=(const uint64_t *)((const uint8_t *)vs->ab_buf.contents+vs->ab_off);
+    if (!v->gpu || v->gpu!=g_wd_gpu[0][reg] || va[matrix]!=v->gpu || v->len>sizeof g_wd_scr ||
+        !nvn_panel_aperture_basis(input,v->len,w,h1)) return;
+
+    // One aligned allocation for the two bases and the small private tables.
+    size_t block=arena_aligned(v->len),vaSize=arena_aligned(vs->arg_len);
+    size_t faSize=arena_aligned(fs->arg_len),uvLen=fs->arg_len/sizeof(uint64_t)*4*sizeof(float);
+    size_t step=block+vaSize,bytes=step*2+faSize+uvLen;
+    __unsafe_unretained id<MTLBuffer> ab;
+    size_t at=arena_alloc_u(bytes,&ab);
+    uint8_t *cpu=g_cur_arena->cpu+at;
+    uint64_t gpu=g_cur_arena->gpu+at;
+    nvn_panel_aperture cap=g_bezel.aperture;
+    for (int i=0;i<2;++i) {
+        float *copy=(float *)(cpu+i*step);
+        memcpy(copy,input,v->len);
+        if (!nvn_panel_aperture_turn(input,copy,i?1:-1,cap)) return;
+        uint64_t *args=(uint64_t *)(cpu+i*step+block);
+        memcpy(args,va,vs->arg_len);
+        args[matrix]=gpu+i*step;
+    }
+    uint64_t *frag=(uint64_t *)(cpu+2*step);
+    memcpy(frag,(const uint8_t *)fs->ab_buf.contents+fs->ab_off,fs->arg_len);
+    float *uv=(float *)(cpu+2*step+faSize);
+    memset(uv,0,uvLen);
+    uv[4*texSlot+2]=cap.uv-1;
+    uv[4*texSlot+3]=-.5f*(cap.uv-1);
+    frag[uvSlot]=gpu+2*step+faSize;
+
+    // As with helper clears, exclude auxiliary pixels from visibility counts.
+    // The next guest draw restores its slot if counting is active.
+    if (g_enc_vis) { enc_r_visibility(en,MTLVisibilityResultModeDisabled,0); g_enc_vis=0; }
+    enc_r_args(en,MTLRenderStageFragment,gpu+2*step,fs->rf.abi);
+    enc_r_scissor(en,(MTLScissorRect){0,cap.margin,w,h1-2*cap.margin});
+    for (int i=0;i<2;++i) {
+        enc_r_args(en,MTLRenderStageVertex,gpu+i*step+block,vs->rf.abi);
+        if (dw) enc_r_draw(en,mp,dw->first,dw->count);
+        else enc_r_draw_indexed(en,mp,di->count,di->itype==1?MTLIndexTypeUInt16:MTLIndexTypeUInt32,
+                                ib,il,1,di->base_vertex,di->base_instance);
+    }
+    enc_r_scissor(en,g_ed.sc);
+    enc_r_args(en,MTLRenderStageVertex,vs->ab_gpu,vs->rf.abi);
+    enc_r_args(en,MTLRenderStageFragment,fs->ab_gpu,fs->rf.abi);
+    g_bezel.caps=1;
+}
+
+
+static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx) {
     if ((dw && dw->ind) || (di && di->ind)) {   // DrawArraysIndirect / DrawElementsIndirect: NVN's argument records {count, instances, first, base instance} and {count, instances, first index,
         // base vertex, base instance} have the layouts of MTLDrawPrimitivesIndirectArguments and MTLDrawIndexedPrimitivesIndirectArguments; quads, fans and 8-bit indices use the converted ones (ixc_run)
         const ixc_ent *e = ixc_wanted(dw, di) ? ixc_find(dw, di) : NULL; void *mb, *ab; uint64_t mo, ao, ig;
@@ -24363,7 +24514,11 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
         }
     } else if (dw) {
         if (dw->count && (dw->instances > 1 || dw->base_instance)) enc_r_draw_instanced(en, mp, dw->first, dw->count, dw->instances > 0 ? dw->instances : 1, dw->base_instance);
-        else if (dw->count) enc_r_draw(en, mp, dw->first, dw->count);
+        else if (dw->count) {
+            enc_r_draw(en, mp, dw->first, dw->count);
+            if (g_panel_caps_pending) panel_draw_caps(en,pr,mp,dw,NULL,0,0);
+            if (g_panel_fringe) panel_draw_fringe(en,pr,mp,dw,NULL,0,0);
+        }
     } else {
         if (prim == 6 || prim == 7) {
                                         // indexed triangle fans / quads (13 Sentinels): at replay the indices are read from guest memory and expanded into a 32-bit triangle list in this frame's arena (as for 8-bit indices)
@@ -24418,6 +24573,8 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
         if (!gpu_addr_want(di->ibuf, 1, (uint64_t)di->count << (di->itype == 1 ? 1 : di->itype == 2 ? 2 : 0), &mb, &mo, &gpu, &(uint64_t){0})) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
         if (di->count) enc_r_draw_indexed(en, mp, di->count, di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32, gpu, ((__bridge id<MTLBuffer>)mb).length - mo,
                 di->instances ? di->instances : 1, di->base_vertex, di->base_instance);
+        if (g_panel_caps_pending) panel_draw_caps(en,pr,mp,NULL,di,gpu,((__bridge id<MTLBuffer>)mb).length-mo);
+        if (g_panel_fringe) panel_draw_fringe(en,pr,mp,NULL,di,gpu,((__bridge id<MTLBuffer>)mb).length-mo);
     }
     if (g_rt_range_pending) { PD("j rt_level_range pass=%llu vc=%u", g_stat_pass, (unsigned)(dw ? dw->count : di->count)); g_rt_range_pending=0; }
 }
@@ -25955,11 +26112,17 @@ static void clear_color_tri(const p_clear_color *c) {
 }
 // S2Arm widen: a 16:9 page starts at this draw (s2a_widen_page_sides): colour target 0's two side strips, full height, cleared to 0 before the draw, as the generic mode's ClearCols
 static void wd_page_clear(id<MTL4RenderCommandEncoder> en) {
+    int dim=g_panel_dim;g_panel_dim=0;
     int rows = g_wd_row_on; g_wd_side_on = g_wd_row_on = 0;   // 10-28 B06：窄屏加高的目标另清上下两条（行，整宽）
     if (!en || !g_pass.cfmt[0]) { RED_ONCE(110, "widen page side strips not cleared: colour target 0 is not in this pass"); return; }
     clr_key k; memset(&k, 0, sizeof k); k.slot = 0; k.kind = pf_int_kind((MTLPixelFormat)g_pass.cfmt[0]); k.mask = 0xf; memcpy(k.cfmt, g_pass.cfmt, sizeof k.cfmt); k.dfmt = g_pass.dfmt; k.sfmt = g_pass.sfmt; k.samples = g_pass.samples;
+    if (dim) {
+        if (k.kind) return;
+        k.dim=1; k.mask=7;
+    }
     id<MTLRenderPipelineState> ps = clr_pso(&k); id<MTLDepthStencilState> ds = clr_dss(0, 0); if (!ps || !ds) return;
-    const uint32_t v[4] = {0};
+    uint32_t v[4] = {0};
+    if (k.dim) { float alpha=.45f; memcpy(&v[3],&alpha,sizeof alpha); }
     for (int i = 0; i < 4; i += 2) {
         long x0 = g_wd_sides[i] < 0 ? 0 : g_wd_sides[i], x1 = g_wd_sides[i + 1];
         if (!rs_xy_one(g_pass.rs)) { long y_ = 0, w_ = x1 - x0, h_ = 1; rs_rect(g_pass.rs, &x0, &y_, &w_, &h_); x1 = x0 + w_; }   // S2Arm internal resolution: the core's canvas columns → storage
