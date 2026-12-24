@@ -14,6 +14,9 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <sys/sysctl.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <objc/runtime.h>   // objc_*AssociatedObject: the integer storage an RGBA8 atomic image is a view of (tex_upgrade, defer_drain)
 #include <mach/mach_time.h>
 #include <mach/mach.h>
@@ -6741,10 +6744,25 @@ static inline int gob_zero_page(gob_win *w, const uint8_t *h, uint64_t g, uint64
     }
     return !(w->v[(p - w->a) / pg] & (MINCORE_INCORE | MINCORE_PAGED_OUT));
 }
+// Only for an already readable 512-byte block. Inspect both ends first so
+// ordinary data exits early. Reuse the zero result only after testing every byte.
+static inline uint64_t gob_readable_hash(const uint8_t *p) {
+#if defined(__aarch64__)
+    uint8x16_t a = vld1q_u8(p), b = vld1q_u8(p + 496);
+    if (!vmaxvq_u8(vorrq_u8(a, b))) {
+        for (unsigned j = 16; j < 496; j += 32) {
+            a = vorrq_u8(a, vld1q_u8(p + j));
+            b = vorrq_u8(b, vld1q_u8(p + j + 16));
+        }
+        if (!vmaxvq_u8(vorrq_u8(a, b))) return gob_zero_hash();
+    }
+#endif
+    return gob_bytes_hash(p);
+}
 static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_hash(g)；ge：调用方这一趟走到哪个 GOB 为止（决定往前查多少页）
     const uint8_t *h = gob_host((const uint8_t *)(uintptr_t)(g << 9));
     if (gob_zero_page(w, h, g, ge)) { g_gob_untouched++; return gob_zero_hash(); }
-    return gob_bytes_hash(h);
+    return gob_readable_hash(h);
 }
 static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u = the texture's storage base: [lo, hi) are offsets from it
     uint64_t base = (uint64_t)(uintptr_t)u, u0 = g_gob_untouched, st = 0; gob_win w = gob_win_new();
@@ -6770,7 +6788,7 @@ static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u 
                 g_gob_untouched += count;
                 for (unsigned j = 0; j < count; j++) b->h[i + j] = z;
             } else {
-                for (unsigned j = 0; j < count; j++) b->h[i + j] = gob_bytes_hash(h + j * 512);
+                for (unsigned j = 0; j < count; j++) b->h[i + j] = gob_readable_hash(h + j * 512);
             }
             for (unsigned j = 0; j < count; j++) b->st[i + j] = st;
             g += count;
