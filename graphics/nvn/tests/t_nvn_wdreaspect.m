@@ -121,6 +121,15 @@ int main(void) {
           uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull));
           REQUIRE(tex_mtl(&ci).width == 1280 && tex_mtl(&ci).height == 1210); }
 
+        // The top 245 rows are outside the 720-row native picture.
+        // A top-left copy would leave a green stripe after the revert.
+        m = tex_mtl(&a);
+        REQUIRE(m.width == 1280 && m.height == 1210);
+        fill(m, m.width, 245, GREEN);
+        REQUIRE(px_at(m, 0, 244) == GREEN && px_at(m, 0, 245) == RED);
+        // Reverting can enqueue a copy of the centre region. As in
+        // wd_widen_rts, keep a live command buffer during the transition.
+        nvn_be_sub_begin();
         // The last draw may leave a sampler extension.
         g_wd_taller = g_wd_row_on = g_wd_side_on = g_wd_uvx = 1;
         g_wd_uvext = 1.25f; g_wd_fsc = 1.25f; g_wd_fsyc = 1.16f;
@@ -135,6 +144,16 @@ int main(void) {
               !g_wd_vsame[0] && !g_wd_ug[0][1] && !g_wd_us[0][1],
               "加高时的常量副本及更新代号不再可用");
         VERIFY(g_wd == 0 && g_wd_restore, "切回 16:9 仍需恢复之前放宽的纹理尺寸");
+        id<MTLTexture> restored = tex_mtl(&a);
+        unsigned restored_clears = 0;
+        for (int i = 0; i < g_nup_blits; ++i)
+            if (g_up_blits[i].dst == restored) ++restored_clears;
+        uint64_t transition = nvn_be_sub_commit();
+        REQUIRE(nvn_be_wait(transition, 10000000000ull) && !mtl_last_commit_error());
+        VERIFY(restored.width == 1280 && restored.height == 720 && !restored_clears &&
+               px_at(restored, 0, 0) == RED && px_at(restored, 1279, 719) == RED,
+               "重新绑定前已完成中央区域复制，未给恢复的纹理追加清零上传");
+
         m = open_pass(&a);
         VERIFY(last_clears == 0 && px_at(m, 1279, 719) == RED,
                "两轴不增大时，重叠拷贝覆盖全部目标，不再发起清零上传");
