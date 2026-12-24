@@ -165,6 +165,8 @@ s2a_gate_step bash "$android_dir/tests/caps_shape/run.sh"
 s2a_gate_step bash "$android_dir/tests/devprofiles/lint_test.sh"
 # 调试开关读数的线程内缓存（宿主，确定性）：命中 / 过期 / 缺省 / 名字比较 / 名字上限，7 个负对照。
 s2a_gate_step bash "$android_dir/tests/nvk_flag_cache_test.sh"
+# 稀疏显存账（宿主，假 Vulkan 句柄）：名义大小、物理页去重、释放和分配失败。
+s2a_gate_step bash "$android_dir/tests/nvk_memacct_test.sh"
 # 自定义边框色就近取内置三档（宿主，确定性）：没有 VK_EXT_custom_border_color 时浮点 / 整数各取最近一档。
 s2a_gate_step bash "$android_dir/tests/nvk_border_nearest_test.sh"
 s2a_gate_step bash "$android_dir/tests/nvk_pass_dep_test.sh"

@@ -592,7 +592,10 @@ void dm_guest_write_prepare(void *addr, size_t len) {
     g_dm_prep_calls++;
 }
 static uint8_t g_tb_xor;
-void nvn_gpu_tex_info_get(nvn_gpu_tex t, nvn_gpu_tex_info *out) { memset(out, 0, sizeof *out); (void)t; }   // 调试读回用；用例不开那个开关
+void nvn_gpu_tex_info_get(nvn_gpu_tex t, nvn_gpu_tex_info *out) {
+    memset(out, 0, sizeof *out);
+    if (t) { out->w = t->d.d.width; out->h = t->d.d.height; }   // 张量替代派发先查输出尺寸，非零才解析输入
+}
 static struct { nvn_gpu_tex s, d; uint32_t sl, sy, dl, dy; NVNcopyRegion sr, dr; } g_ct[8]; static int g_nct;
 void nvn_gpu_copy_tex(nvn_gpu_cmd c, nvn_gpu_tex src, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr, nvn_gpu_tex dst, uint32_t dlevel, uint32_t dlayer, const NVNcopyRegion *dr) {
     (void)c; if (src && dst && slevel < 4 && slayer < 4 && dlevel < 4 && dlayer < 4) dst->px[dlevel][dlayer] = src->px[slevel][slayer];   // 像素替身跟着拷（替身内容用例核）
@@ -4568,12 +4571,15 @@ nvn_gpu_rc nvn_gpu_pool_update(nvn_gpu_pool_table old, const nvn_gpu_pool_patch 
     memcpy(next, old, bytes);
     int changed = 0;
     for (uint32_t i = 0; i < n; i++) {
-        if (p[i].index >= old->count || p[i].item.state != NVN_GPU_POOL_READY) {
+        const uint32_t state = p[i].item.state;
+        if (p[i].index >= old->count || (state != NVN_GPU_POOL_EMPTY && (state != NVN_GPU_POOL_READY || !p[i].item.resource.view))) {
             free(next);
             return (nvn_gpu_rc){NVN_GPU_E_UNSUPPORTED};
         }
-        if (next->views[p[i].index] == p[i].item.resource.view) continue;
-        next->views[p[i].index] = p[i].item.resource.view;
+        // 同建表：空槽由表的 dummy 代替，替身只记录真实视图。UNAVAILABLE 仍拒绝整表。
+        nvn_gpu_view view = state == NVN_GPU_POOL_EMPTY ? NULL : p[i].item.resource.view;
+        if (next->views[p[i].index] == view) continue;
+        next->views[p[i].index] = view;
         g_pool_written++;
         changed = 1;
     }
