@@ -15938,7 +15938,7 @@ static VkImageAspectFlags copy_face_aspect(const struct nvn_gpu_tex_s *t) {
 //   COPY_FACE_DEPTH_F32 = #398 D24 换 D32 存储的贴图，缓冲里已是换算好的 D32 深度面（每纹素 4 字节 float），只拷深度面；
 //   COPY_FACE_STENCIL = 只拷模板面，缓冲每纹素 1 字节。
 enum { COPY_FACE_DEFAULT = 0, COPY_FACE_DEPTH_F32 = 1, COPY_FACE_STENCIL = 2 };
-enum { COPY_SRC_GPU = 0, COPY_SRC_DESWIZZLE = 1, COPY_SRC_HOST_UPLOAD = 2 };
+enum { COPY_SRC_GPU = 0, COPY_SRC_DESWIZZLE = 1, COPY_SRC_HOST_UPLOAD = 2, COPY_SRC_DESWIZZLE_BATCH = 3 };
 #include "backend_vulkan_tex_pool.inc"
 
 // Step 2D10-B1：标准 256 KiB 暂存池余量预热（补齐至 192 块 = 48 MiB，逐页预触 4 KiB，不污染运行期 stg_pool_* / stg_new_* 读数）。
@@ -16039,8 +16039,12 @@ static void copy_buf_tex_impl(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, uint
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
     if (c->wb_active) xfer_batch_flush(c);
-    if (source_ready != COPY_SRC_DESWIZZLE && c->desw_n) desw_batch_flush(c);
-    if (source_ready != COPY_SRC_HOST_UPLOAD && !(source_ready == COPY_SRC_DESWIZZLE && g_deswizzle.batch_on) && c->tb_active) tex_batch_flush(c);
+    // 批解排入队时已为本段持有 t，调用方可在刷新前 release。输出缓冲到刷新时才确定，仍须取引用。
+    const int tex_kept = source_ready == COPY_SRC_DESWIZZLE_BATCH;
+    const int desw = source_ready == COPY_SRC_DESWIZZLE || tex_kept;
+    const int batchable = source_ready == COPY_SRC_HOST_UPLOAD || tex_kept;
+    if (!desw && c->desw_n) desw_batch_flush(c);
+    if (!batchable && c->tb_active) tex_batch_flush(c);
     struct nvn_gpu_tex_s *t = th;
     struct nvn_gpu_buf_s *b = bh;
     if (t && t->bc_decoded) {   // 压缩字节进现解贴图：在段里解码（#697），不直拷
@@ -16094,14 +16098,15 @@ static void copy_buf_tex_impl(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, uint
                                                      t->target == NVN_TEXTURE_TARGET_3D ? 0 : layer, 1};
     bc.imageOffset = o;
     bc.imageExtent = e;
-    if ((source_ready == COPY_SRC_HOST_UPLOAD || (source_ready == COPY_SRC_DESWIZZLE && g_deswizzle.batch_on)) && g.tex_upload_pool) {
-        tex_batch_record(c, b, t, &bc);
+    if (batchable && g.tex_upload_pool) {
+        if (tex_kept) tex_batch_record_kept_tex(c, b, t, &bc);
+        else tex_batch_record(c, b, t, &bc);
         pd_stamp(c, t);
         return;
     }
     // 关上传池时保留宿主上传的逐笔全屏障对照（TP_FULL_BAR）；普通缓冲拷贝只需传输阶段。
     if (source_ready == COPY_SRC_HOST_UPLOAD) full_barrier(c);
-    else if (source_ready != COPY_SRC_DESWIZZLE) transfer_begin(c);
+    else if (!desw) transfer_begin(c);
     image_barrier(c, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(c->cb, b->buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
     pd_stamp(c, t);
@@ -16113,12 +16118,12 @@ static void copy_buf_tex_impl(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, uint
         __atomic_fetch_add(&g_tp_stat[TP_COPY_CMD], 1, __ATOMIC_RELAXED);
     }
     cmd_ref(c, b, REF_BUF);
-    cmd_ref(c, t, REF_TEX);
+    if (!tex_kept) cmd_ref(c, t, REF_TEX);
 }
 
 void nvn_gpu_copy_buf_tex(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, uint64_t row_bytes, uint64_t image_bytes,
                           nvn_gpu_tex th, uint32_t level, uint32_t layer, const NVNcopyRegion *r) {
-    copy_buf_tex_impl(ch, bh, off, row_bytes, image_bytes, th, level, layer, r, COPY_FACE_DEFAULT, 0);
+    copy_buf_tex_impl(ch, bh, off, row_bytes, image_bytes, th, level, layer, r, COPY_FACE_DEFAULT, COPY_SRC_GPU);
 }
 
 #include "backend_vulkan_d24_readback.inc"
