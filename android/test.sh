@@ -430,6 +430,12 @@ s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror \
     -I "$android_dir/tests/vkhost" -I "$repo_dir/graphics/nvn/third_party/vulkan-headers/include" \
     "$android_dir/tests/nvn_vk_format_test.c" "$android_dir/native/nvn/nvn_vk_format.c" -o "$out/nvn-vk-format-test"
 s2a_gate_step "$out/nvn-vk-format-test"
+# 原生压缩贴图直拷 / 单端贴边中转，按整块核对行距、深度和越界拒绝。
+s2a_gate_step "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    -I "$android_dir/native/nvn" -I "$repo_dir/graphics/nvn/gfx/nvn" \
+    -I "$android_dir/tests/vkhost" -I "$repo_dir/graphics/nvn/third_party/vulkan-headers/include" \
+    "$android_dir/tests/nvn_vk_copy_blocks_test.c" -o "$out/nvn-vk-copy-blocks-test"
+s2a_gate_step "$out/nvn-vk-copy-blocks-test"
 # GPL 4 段局部缓存统计与回收：lookup / hit / miss / build_ns / evict / temp_fallback 与收工摘要/归零。
 s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror \
     -I "$android_dir/native/nvn" -I "$repo_dir/graphics/nvn/gfx/nvn" -I "$repo_dir/graphics/nvn/gfx/nvn/include" \

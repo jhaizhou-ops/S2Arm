@@ -64,6 +64,7 @@
 #include "nvn_plat.h"   // 调试开关与一行日志（上屏段的调试色、GPU 时间读数）
 #include "nvn_diag.h"
 #include "nvn_vk_format.h"
+#include "nvn_vk_copy_blocks.h"
 // 提交顺序以 g_submit_mu 内的入队点为准，异步录制线程执行提交时不再计一次。
 static _Atomic uint64_t g_non_replay_submit_seq;
 static _Atomic int g_pd_inherit_valid;
@@ -16188,15 +16189,60 @@ void nvn_gpu_copy_tex_buf(nvn_gpu_cmd ch, nvn_gpu_tex th, uint32_t level, uint32
     cold_note_write(c, b, off, image_bytes, 0, 0);
 }
 
-// 压缩图的偏移按块对齐；尺寸若不足一块，只允许落在对应 mip 的边缘。
-static int copy_block_region_ok(const struct nvn_gpu_tex_s *t, uint32_t level, const VkOffset3D *o,
-                                const VkExtent3D *e, const nvn_fmt_info *fi) {
-    uint32_t w = t->w >> level, h = t->h >> level;
-    if (!w) w = 1;
-    if (!h) h = 1;
-    return (uint32_t)o->x % fi->bw == 0 && (uint32_t)o->y % fi->bh == 0 &&
-           (e->width % fi->bw == 0 || (uint64_t)(uint32_t)o->x + e->width == w) &&
-           (e->height % fi->bh == 0 || (uint64_t)(uint32_t)o->y + e->height == h);
+static VkExtent2D copy_mip_size(const struct nvn_gpu_tex_s *t, uint32_t level) {
+    const uint32_t w = t->w >> level, h = t->h >> level;
+    return (VkExtent2D){w ? w : 1, h ? h : 1};
+}
+
+// copy_region 还接受小 mip 按整块给出的尺寸并裁边。单端补齐只接收未经裁剪的区域。
+static int copy_edge_region_matches(const NVNcopyRegion *r, VkOffset3D o, VkExtent3D e) {
+    if (!r) return 1;
+    if (r->xoffset != o.x || r->yoffset != o.y || r->zoffset != o.z ||
+        (r->depth && (uint32_t)r->depth != e.depth)) return 0;
+    // 宽高都省略时取整级宽高，3D 仍可只给 z 和片数。
+    return (!r->width && !r->height) || ((uint32_t)r->width == e.width && (uint32_t)r->height == e.height);
+}
+
+// vkCmdCopyImage 只有一个 extent。经段内 arena 原样中转整块，两端各用合法的 extent。
+// 暂存由 c->staging 保活并随段归还，和上传共用记账；不回读 CPU、不另交段。
+static void copy_tex_blocks(nvn_gpu_cmd c, nvn_gpu_tex s, nvn_gpu_tex d, const VkImageCopy *ic,
+                            const nvn_vk_block_copy *plan, uint32_t block_bytes) {
+    nvn_gpu_slice sl;
+    nvn_gpu_err err;
+    if (!nvn_gpu_ok(nvn_gpu_arena_alloc(c, plan->bytes, block_bytes, &sl, &err))) {
+        set_sticky(c, err.rc.code, "copy_tex 压缩块暂存：%s", err.why);
+        return;
+    }
+    if (!buf_range(sl.buf, sl.off, plan->bytes) || sl.off % block_bytes) {
+        set_sticky(c, NVN_GPU_E_ARG, "copy_tex 压缩块暂存越界或未对齐");
+        return;
+    }
+    VkBufferImageCopy region = {
+        .bufferOffset = sl.off, .bufferRowLength = plan->padded.width, .bufferImageHeight = plan->padded.height,
+        .imageSubresource = ic->srcSubresource, .imageOffset = ic->srcOffset,
+        .imageExtent = plan->round_src ? plan->padded : ic->extent,
+    };
+    const VkImageLayout src_layout = xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const VkImageLayout dst_layout = xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    transfer_begin(c);
+    image_barrier(c, s, src_layout);
+    if (!rc_is(c->sticky, NVN_GPU_OK)) return;
+    vkCmdCopyImageToBuffer(c->cb, s->image, src_layout, sl.buf->buffer, 1, &region);
+    const VkBufferMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .buffer = sl.buf->buffer, .offset = sl.off, .size = plan->bytes,
+    };
+    vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, NULL, 1, &barrier, 0, NULL);
+    // 布局按整张图跟踪，同图跨 mip 时必须等源读完再转目标布局。
+    image_barrier(c, d, dst_layout);
+    if (!rc_is(c->sticky, NVN_GPU_OK)) return;
+    region.imageSubresource = ic->dstSubresource;
+    region.imageOffset = ic->dstOffset;
+    region.imageExtent = plan->round_src ? ic->extent : plan->padded;
+    vkCmdCopyBufferToImage(c->cb, sl.buf->buffer, d->image, dst_layout, 1, &region);
 }
 
 static void copy_tex_region(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr,
@@ -16210,18 +16256,20 @@ static void copy_tex_region(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uin
     nvn_fmt_info si = {0}, di = {0};
     const int compressed = s && d && s->format == d->format && !s->bc_decoded && !d->bc_decoded &&
         nvn_vk_format_is_compressed(s->format) && nvn_fmt_info_of(s->nvn_format, &si) &&
-        nvn_fmt_info_of(d->nvn_format, &di) && si.bw > 1 && si.bh > 1 &&
-        si.bw == di.bw && si.bh == di.bh && si.bytes == di.bytes;
+        nvn_fmt_info_of(d->nvn_format, &di);
     const int fmt_ok = s && d && s->format == d->format &&
         (fmt_bpp(s->format) || nvn_vk_format_is_depth(s->format) || compressed || replacement);
     VkOffset3D so, dof;
     VkExtent3D se, de;
+    nvn_vk_block_copy plan = {0};
     if (!fmt_ok || slayer >= s->layers || dlayer >= d->layers ||
         slevel >= s->levels || dlevel >= d->levels || slevel >= 32 || dlevel >= 32 ||
         copy_region(s, slevel, sr, &so, &se) || copy_region(d, dlevel, dr, &dof, &de) ||
         se.width != de.width || se.height != de.height || se.depth != de.depth ||
-        (compressed && (!copy_block_region_ok(s, slevel, &so, &se, &si) ||
-                        !copy_block_region_ok(d, dlevel, &dof, &de, &di)))) {
+        (compressed && !nvn_vk_plan_block_copy(&si, &di, copy_mip_size(s, slevel), so,
+                                               copy_mip_size(d, dlevel), dof, se, &plan)) ||
+        (plan.bytes && (s->samples != 1 || d->samples != 1 ||
+                        !copy_edge_region_matches(sr, so, se) || !copy_edge_region_matches(dr, dof, de)))) {
         // 把是哪一项不合法说清楚（#690：真机上只看到这一句，定不了位）：两边的格式、级 / 层与各自的层数、图的尺寸与级数、两个区域
         const NVNcopyRegion z = {0, 0, 0, 0, 0, 0}; const NVNcopyRegion *a = sr ? sr : &z, *b = dr ? dr : &z;
         set_sticky(c, NVN_GPU_E_ARG, "copy_tex 参数非法：源 格式 %d %ux%ux%u 级 %u/%u 层 %u/%u 区域 %d,%d,%d %dx%dx%d%s；目标 格式 %d %ux%ux%u 级 %u/%u 层 %u/%u 区域 %d,%d,%d %dx%dx%d%s",
@@ -16229,7 +16277,6 @@ static void copy_tex_region(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uin
                    d ? (int)d->format : -1, d ? d->w : 0, d ? d->h : 0, d ? d->depth : 0, dlevel, d ? d->levels : 0, dlayer, d ? d->layers : 0, b->xoffset, b->yoffset, b->zoffset, b->width, b->height, b->depth, dr ? "" : "（整级）");
         return;
     }
-    xfer_images_begin(c, s, d, 1);
     VkImageCopy ic;
     memset(&ic, 0, sizeof ic);
     ic.srcSubresource = (VkImageSubresourceLayers){s->aspect, slevel, slayer, 1};
@@ -16237,7 +16284,13 @@ static void copy_tex_region(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uin
     ic.dstSubresource = (VkImageSubresourceLayers){d->aspect, dlevel, dlayer, 1};
     ic.dstOffset = dof;
     ic.extent = se;
-    vkCmdCopyImage(c->cb, s->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), d->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, &ic);
+    if (plan.bytes) {
+        copy_tex_blocks(c, s, d, &ic, &plan, si.bytes);
+        if (!rc_is(c->sticky, NVN_GPU_OK)) return;
+    } else {
+        xfer_images_begin(c, s, d, 1);
+        vkCmdCopyImage(c->cb, s->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), d->image, xfer_layout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, &ic);
+    }
     pd_stamp(c, d);
     xfer_images_end(c, s, d);
     cmd_ref(c, s, REF_TEX);

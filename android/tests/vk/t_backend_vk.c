@@ -8818,11 +8818,61 @@ static void c690_edge_copy(void) {
     if (rb) nvn_gpu_buf_release(rb, NULL, NULL);
 }
 
+// 单端贴边：14×10 的 4×3 个原块写到 16×16 的 mip 3，再反向拷到另一张小图。
+// 回读整个目标，末行 4 块必须保留原值；反向也逐字节核对，不靠两次拷贝相互抵消。
+static void c690_staged_edge_copy(uint32_t fmt, uint32_t block_bytes, uint64_t signal) {
+    if ((g_dev.bc_decode_mask & (1u << (fmt - 0x41))) || !(nvn_gpu_format_caps(fmt) & NVN_GPU_FMT_SAMPLE)) {
+        printf("C690：格式 %#x 非原生存储，跳过单端贴边拷贝\n", fmt);
+        return;
+    }
+    const uint32_t row = 4 * block_bytes, small = 3 * row, large = 4 * row;
+    const uint32_t usage = NVN_GPU_TEX_SAMPLED | NVN_GPU_TEX_CPU_UPLOAD;
+    nvn_gpu_tex src = make_tex(14, 10, fmt, usage), back = make_tex(14, 10, fmt, usage), dst = NULL;
+    nvn_gpu_tex_desc td = {0};
+    td.d.target = NVN_TEXTURE_TARGET_2D_ARRAY; td.d.format = (int)fmt;
+    td.d.width = td.d.height = 128; td.d.depth = 2; td.d.levels = 4; td.usage = usage;
+    nvn_gpu_err e = {0};
+    nvn_gpu_rc r = nvn_gpu_tex_create(&td, &dst, &e);
+    CHECK(OK(r) && dst, "C690 单端贴边目标图：%d %s", r.code, e.why);
+    nvn_gpu_buf rb = make_buf(large + small, NVN_GPU_MEM_SHARED, NULL);
+    if (src && dst && back && rb) {
+        uint8_t a[12 * 16], b[16 * 16];
+        for (unsigned i = 0; i < small; i++) a[i] = (uint8_t)(17 * (i / block_bytes) + i % block_bytes);
+        for (unsigned i = 0; i < large; i++) b[i] = (uint8_t)(255 - i);
+        const NVNcopyRegion region = {0, 0, 0, 14, 10, 1};
+        nvn_gpu_cmd c = begin_cmd();
+        if (c) {
+            nvn_gpu_tex_upload(c, dst, 3, 1, NULL, b, row, large);
+            nvn_gpu_tex_upload(c, src, 0, 0, NULL, a, row, small);
+            nvn_gpu_copy_tex(c, src, 0, 0, NULL, dst, 3, 1, &region);
+            nvn_gpu_copy_tex(c, dst, 3, 1, &region, back, 0, 0, NULL);
+            nvn_gpu_copy_tex_buf(c, dst, 3, 1, NULL, rb, 0, row, large);
+            nvn_gpu_copy_tex_buf(c, back, 0, 0, NULL, rb, large, row, small);
+            r = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &e);
+            CHECK(OK(r), "C690 单端贴边提交：%d %s", r.code, e.why);
+            if (OK(r)) {
+                r = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e);
+                CHECK(OK(r), "C690 单端贴边等待：%d %s", r.code, e.why);
+                if (OK(r)) {
+                    const uint8_t *got = buf_cpu(rb);
+                    CHECK(!memcmp(got, a, small), "C690 格式 %#x 正向 12 块不符", fmt);
+                    CHECK(!memcmp(got + small, b + small, row), "C690 格式 %#x 越写末行", fmt);
+                    CHECK(!memcmp(got + large, a, small), "C690 格式 %#x 反向 12 块不符", fmt);
+                }
+            }
+        }
+    }
+    if (src) nvn_gpu_tex_release(src);
+    if (dst) nvn_gpu_tex_release(dst);
+    if (back) nvn_gpu_tex_release(back);
+    if (rb) nvn_gpu_buf_release(rb, NULL, NULL);
+}
+
 // 每个非法命令都使时间线进入失败终态，调用方为每例另开会话。
 static void c690_bad_region(int k) {
     const uint32_t fmt = NVN_FORMAT_RGB_DXT1_SRGB;
     if ((g_dev.bc_decode_mask & (1u << (fmt - 0x41))) || !(nvn_gpu_format_caps(fmt) & NVN_GPU_FMT_SAMPLE)) return;
-    uint32_t sw = k == 6 ? 6 : 8, dw = k == 7 ? 6 : 8;
+    uint32_t sw = k == 6 ? 6 : k == 7 ? 7 : 8, dw = k == 7 ? 6 : k == 6 ? 7 : 8;
     nvn_gpu_tex src = make_tex(sw, 8, fmt, NVN_GPU_TEX_SAMPLED);
     nvn_gpu_tex dst = make_tex(dw, 8, fmt, NVN_GPU_TEX_SAMPLED);
     if (src && dst) {
@@ -8834,7 +8884,7 @@ static void c690_bad_region(int k) {
         case 3: dr.yoffset = 1; break;
         case 4: sr.width = dr.width = 2; break;
         case 5: sr.height = dr.height = 2; break;
-        case 6: case 7: sr.width = dr.width = 6; break; // 只到其中一张图的边缘
+        case 6: case 7: sr.width = dr.width = 6; break; // 6 贴边，另一端宽 7，放不下补齐后的 8
         }
         nvn_gpu_cmd c = begin_cmd(); nvn_gpu_err e = {0};
         if (c) {
@@ -13495,6 +13545,8 @@ int main(int argc, char **argv) {
     c690_native_bc_image_copy(NVN_FORMAT_RGB_DXT1_SRGB, 8, 1);
     c690_native_bc_image_copy(NVN_FORMAT_RGBA_DXT5, 16, 2);
     c690_edge_copy();
+    c690_staged_edge_copy(NVN_FORMAT_RGB_DXT1_SRGB, 8, 4);
+    c690_staged_edge_copy(NVN_FORMAT_BPTC_UNORM, 16, 5);
     { nvn_gpu_err e690; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e690)), "C690 close：%d %s", e690.rc.code, e690.why); }
     for (int k = 0; k < 8; k++) {
         if (!open_backend()) return 1;
