@@ -614,13 +614,29 @@ int rp_pool_ranges(struct rp_pool_range *out, int cap, uint64_t *epoch) {
     if (!out || cap < 1 || !epoch) return -1;
     uint64_t seen = atomic_load_explicit(&g_address_epoch, memory_order_acquire);
     uint64_t before = __atomic_load_n(&g_pool_epoch, __ATOMIC_ACQUIRE);
-    uint64_t *windows = calloc((size_t)cap + 1, 3 * sizeof *windows);
-    if (!windows) return -1;
+    // 线程内复用两块临时表（窗口表最大约 192 KiB、池标记表几 KiB）：这个函数每帧新槽调两次，
+    // 原先每次 calloc/free 大块（scudo mmap 路径）真机池表同步里占 0.87 毫秒/帧。
+    static _Thread_local uint64_t *tl_windows; static _Thread_local size_t tl_windows_cap;
+    static _Thread_local unsigned char *tl_mapped; static _Thread_local size_t tl_mapped_cap;
+    const size_t wneed = ((size_t)cap + 1) * 3;
+    if (wneed > tl_windows_cap) {
+        uint64_t *n = realloc(tl_windows, wneed * sizeof *n);
+        if (!n) return -1;
+        tl_windows = n; tl_windows_cap = wneed;
+    }
+    uint64_t *windows = tl_windows;
     int nw = nvn_gva_snapshot ? nvn_gva_snapshot(windows, cap + 1) : 0;
     pthread_mutex_lock(&g_mu);
     int count = 0;
-    unsigned char *mapped = calloc((size_t)g_npool + 1, 1);
-    if (!mapped || nw < 0 || nw > cap || before != __atomic_load_n(&g_pool_epoch, __ATOMIC_ACQUIRE) ||
+    const size_t mneed = (size_t)g_npool + 1;
+    if (mneed > tl_mapped_cap) {
+        unsigned char *n = realloc(tl_mapped, mneed);
+        if (!n) { pthread_mutex_unlock(&g_mu); return -1; }
+        tl_mapped = n; tl_mapped_cap = mneed;
+    }
+    unsigned char *mapped = tl_mapped;
+    memset(mapped, 0, mneed);
+    if (nw < 0 || nw > cap || before != __atomic_load_n(&g_pool_epoch, __ATOMIC_ACQUIRE) ||
         seen != atomic_load_explicit(&g_address_epoch, memory_order_acquire)) goto bad;
     for (int s = 0; s < nw; s++) {
         uint64_t g = windows[s*3], a = windows[s*3+1], n = windows[s*3+2];
@@ -653,6 +669,5 @@ bad:
     count = -1;
 done:
     pthread_mutex_unlock(&g_mu);
-    free(mapped); free(windows);
     return count;
 }

@@ -374,6 +374,7 @@ struct nvn_gpu_view_s {
     uint32_t base_level, levels, base_layer, layers;
     int released, refs;
     uint8_t dbg_tag;          // 建它的核心调用点（nvn_be_view_tag：登记表 / 按目标取视图 / 附件 / 溢出 / 呈现 / 零贴图；0 = 后端或别处）：悬着持有者普查按它分
+    uint64_t pool_seen_uid;   // 建池按图索引去重：本视图最后收进哪张池表（g_mu 下写读，其余路径不碰）
     uint16_t ma_pool, ma_seg; // 普查临时计数：被几张池表 / 几个排队段引用着（只在 g_mu 下、普查期间用）
     int swizzled;   // 通道映射非恒等：只能采样，不能当附件
     int p16_remap;  // #975：16 位打包格式在本设备走退回格式，通道映射里合进了格式自带的分量换位：不能当附件 / 存储图像
@@ -2034,7 +2035,9 @@ static void seg_give_memo(struct desc_memo *m) {
 // 非标准大小的块不进表、照旧销毁；诊断开关 nvk_stg_std=0 退回旧行为（开会话时读一次，同一局里对照要重开会话），缺省开。
 // 池镜像同步的暂存（nvn_gpu_buf_write）另有一条账，见 stg_chunk 一节：一笔写按标准块大小切开，切出来的标准块都走这张表回收，
 // 表容量放大到 SEGPOOL_STG_BIG_N 个位置（原先 32 个）。
-enum { SEGPOOL_STG_BIG_N = 256, SEG_PREWARM_STG_HEADROOM_N = 192, SEGPOOL_Q_N = 24, REPORT_TS_PREWARM_N = 2 };
+// 查询池回收表：真机一局稳态同时存活约 43 个查询池（in-flight 段各带遮挡池 / 逐帧 GPU 时间 2 槽池），旧容量 24 装不下，
+//   memacct qpool 累计每 5 秒仍新建约 400–900 个（vkCreateQueryPool 全程有成本，且完成线程还持有 g_seg_mu）。放到 128 个槽位。
+enum { SEGPOOL_STG_BIG_N = 256, SEG_PREWARM_STG_HEADROOM_N = 192, SEGPOOL_Q_N = 128, REPORT_TS_PREWARM_N = 2 };
 static struct nvn_gpu_buf_s *g_seg_stg[SEGPOOL_STG_BIG_N]; static uint32_t g_seg_nstg;
 static uint32_t g_seg_stg_prewarm_n;   // 本会话标准暂存余量预触后的池内块数（补齐至 192 块 = 48 MiB）
 static _Atomic uint64_t g_stg_fr_miss_n, g_stg_fr_new_bytes;   // nvk_hitch_log=1 帧级暂存冷建计数（长帧伴随行取走清零）

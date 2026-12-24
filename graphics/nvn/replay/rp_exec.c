@@ -470,6 +470,92 @@ static void sub_release(struct sub *s);
 static long g_tr_inflight;   // 时间线打点：已交、还没做完的主段数（DEBUG_S2A_HITRACE）
 static void lrw_land(uint64_t fence);   // 回写读时等（nvk_lwb_readwait）：这次提交的回写落地后解除它的陷阱，定义在 nvn_be_wait 上面
 static int lag6_late_note(uint64_t fence, int ngw, int nrep, int nocc);   // 定义在 nvn_be_wait 上面；返回这次提交是不是晚落地
+// 段完成回调里的 GPU 写落地（把镜像拷回游戏内存，OOT 稳态 25MB/帧）都在回调线程顺序做；落地做完才发布围栏，
+//   串行拷贝直接计进 GPU 空闲/等栅栏。按池分桶交给小线程池并行（同池固定同桶、桶内仍按原顺序，不同池地址不重叠）。
+enum { LAND_POOL_MAX = 4 };
+static pthread_once_t g_lp_once = PTHREAD_ONCE_INIT;
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv[LAND_POOL_MAX], done;
+    unsigned gen;
+    int pending;
+    const struct sub *s;
+    const nvn_gpu_done *d;
+    int executed, late;
+} g_lp = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = {PTHREAD_COND_INITIALIZER}, .done = PTHREAD_COND_INITIALIZER };
+static int g_lp_nb = 1;   // 实际可用桶数（含调用线程自己的桶 0）；初始化后只读
+static inline int land_bucket(uint64_t pool_key) {
+    uint64_t h = (pool_key ^ (pool_key >> 17)) * UINT64_C(0x9E3779B97F4A7C15);
+    return (int)((h ^ (h >> 32)) % (uint64_t)g_lp_nb);
+}
+static void land_one(const struct sub *s, const nvn_gpu_done *d, int executed, int late, int i) {
+    const struct gw_ev *w = &s->gw[i];
+    const uint8_t *staged = executed && w->readback_plus_one ? d->readback + (w->readback_plus_one - 1) : NULL;
+    if (executed && d->readback_masks && (uint32_t)i < d->nreadback_masks &&
+        d->readback_masks[i].bits && rp_buf_gpu_write_land_masked)
+        rp_buf_gpu_write_land_masked(w->pool_key, w->id, 1, staged, &d->readback_masks[i]);
+    else rp_buf_gpu_write_land_ex2(w->pool_key, w->id, executed, staged, late);
+}
+static void *land_pool_worker(void *arg) {
+    const int me = (int)(intptr_t)arg;
+    unsigned seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_lp.mu);
+        while (g_lp.gen == seen) pthread_cond_wait(&g_lp.cv[me], &g_lp.mu);
+        seen = g_lp.gen;
+        const struct sub *s = g_lp.s; const nvn_gpu_done *d = g_lp.d;
+        const int executed = g_lp.executed, late = g_lp.late;
+        pthread_mutex_unlock(&g_lp.mu);
+        rp_rw_scope(1);
+        for (int i = 0; i < s->ngw; i++) if (land_bucket(s->gw[i].pool_key) == me) land_one(s, d, executed, late, i);
+        rp_rw_scope(-1);
+        pthread_mutex_lock(&g_lp.mu);
+        if (--g_lp.pending == 0) pthread_cond_signal(&g_lp.done);
+        pthread_mutex_unlock(&g_lp.mu);
+    }
+    return NULL;
+}
+static void land_pool_init(void) {
+    int nb = 1;
+    for (int w = 1; w < LAND_POOL_MAX; w++) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, land_pool_worker, (void *)(intptr_t)w) != 0) break;
+        pthread_detach(t);
+        nb = w + 1;
+    }
+    g_lp_nb = nb;
+}
+static void land_all(const struct sub *s, const nvn_gpu_done *d, int executed, int late) {
+    if (s->ngw <= 0) return;
+#if defined(S2A_GPU_LAND_TEST) || defined(S2A_RP_EXEC_TEST_CLOCK) || defined(S2A_TEST_ANDROID_SPLIT) || defined(S2A_TEST_REPLAY_PERF)
+    const int pool_on = 0;   // 宿主用例的落地钩子 / 计数不是线程安全的，单测保持串行
+#else
+    const int pool_on = 1;
+#endif
+    if (pool_on && s->ngw >= 2) {
+        pthread_once(&g_lp_once, land_pool_init);
+        const int nb = g_lp_nb;
+        if (nb > 1) {
+            int cnt[LAND_POOL_MAX] = {0}, active = 0;
+            for (int i = 0; i < s->ngw; i++) cnt[land_bucket(s->gw[i].pool_key)]++;
+            for (int b = 0; b < nb; b++) if (cnt[b]) active++;
+            if (active >= 2) {
+                int pend = 0;
+                for (int w = 1; w < nb; w++) if (cnt[w]) pend++;
+                pthread_mutex_lock(&g_lp.mu);
+                g_lp.s = s; g_lp.d = d; g_lp.executed = executed; g_lp.late = late; g_lp.pending = pend; g_lp.gen++;
+                for (int w = 1; w < nb; w++) if (cnt[w]) pthread_cond_signal(&g_lp.cv[w]);
+                pthread_mutex_unlock(&g_lp.mu);
+                for (int i = 0; i < s->ngw; i++) if (land_bucket(s->gw[i].pool_key) == 0) land_one(s, d, executed, late, i);
+                pthread_mutex_lock(&g_lp.mu);
+                while (g_lp.pending) pthread_cond_wait(&g_lp.done, &g_lp.mu);
+                pthread_mutex_unlock(&g_lp.mu);
+                return;
+            }
+        }
+    }
+    for (int i = 0; i < s->ngw; i++) land_one(s, d, executed, late, i);
+}
 static void sub_done(void *user, const nvn_gpu_done *d) {
     seg_done_note(d);
     RP_TC("s2a.inflight", __atomic_sub_fetch(&g_tr_inflight, 1, __ATOMIC_RELAXED));
@@ -495,14 +581,7 @@ static void sub_done(void *user, const nvn_gpu_done *d) {
     const int late = lag6_late_note(s->fence, s->ngw, s->n, s->noe);
     // 先落 GPU 写，再发布事件和完成序号：等待事件的 CPU 不能先看见旧内存。
     const int executed = d->status != NVN_GPU_DONE_FAILED;
-    for (int i = 0; i < s->ngw; i++) {
-        const struct gw_ev *w = &s->gw[i];
-        const uint8_t *staged = executed && w->readback_plus_one ? d->readback + (w->readback_plus_one - 1) : NULL;
-        if (executed && d->readback_masks && (uint32_t)i < d->nreadback_masks &&
-            d->readback_masks[i].bits && rp_buf_gpu_write_land_masked)
-            rp_buf_gpu_write_land_masked(w->pool_key, w->id, 1, staged, &d->readback_masks[i]);
-        else rp_buf_gpu_write_land_ex2(w->pool_key, w->id, executed, staged, late);
-    }
+    land_all(s, d, executed, late);
     const uint64_t gap_ns = d->time_kind == NVN_GPU_TIME_DEVICE ? rp_gt_gap_idle(s->frame) : 0;   // 这一帧到此为止各段之间显卡空等了多久
     // 报告时刻真先后：这次提交最后一条时间戳报告的设备钟，前面各条按到它为止的真活往前推（最后一条的时刻不变）。没有 = 整次提交照旧
     uint64_t ts_last = 0; int ts_last_i = -1;

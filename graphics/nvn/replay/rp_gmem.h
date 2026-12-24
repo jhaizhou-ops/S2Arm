@@ -29,6 +29,7 @@ struct gm_slot {
     struct gm_piece *pieces;
     uint16_t *hot;   // 热片号（pieces 下标，升序；offset != 0 的片）：gm_sync 每笔都要扫，别遍历全部 14548 片
     int nhot;
+    const struct gm_piece *plan_prev; int plan_prev_n;   // gm_plan 可沿用的上一份片表（复用槽自己的旧片表优先）
 };
 static struct gm_slot gm_slots[GM_SLOTS_MAX], *gm_current;
 static int gm_nslots = GM_SLOTS;   // 在用的槽数：起步 4 个，全被本次提交占着时 gm_grow 加到至多 GM_SLOTS_MAX
@@ -96,8 +97,8 @@ static int gm_plan(struct gm_slot *s, struct rp_pool_range *p, int n, uint64_t l
     }
     if (sorted && n == sorted_n) p = sorted; else qsort(p, (size_t)n, sizeof *p, gm_order);
     for (uint64_t step = 64u << 10; step <= GM_PIECE_MAX; step *= 2) {
-        int j = 0, k = 0;
-        uint64_t end = 0, used = GM_HEADER;
+        int j = 0, k = 0, pk = 1;
+        uint64_t end = 0;
         for (int i = 0; i < n && j < GM_ENTRIES; i++) {
             uint64_t a = p[i].guest, hi = a + p[i].bytes;
             if (!a || hi < a || (a | p[i].cpu | hi) & 15u) return 0;
@@ -114,15 +115,54 @@ static int gm_plan(struct gm_slot *s, struct rp_pool_range *p, int n, uint64_t l
                 while (k < gm_count && gm_history[k+1].r.guest < a) k++;
                 if (k < gm_count && gm_same(&gm_history[k+1].r, &v->r)) v->seen = gm_history[k+1].seen;
                 // 只带着色器实际访问过的块，避免预读无关池或空洞。超过预算不能交一张假装完整的表。
-                if (v->seen && gm_serial-v->seen <= 12) {
-                    v->offset = (uint32_t)used;
-                    used += size;
+                if (v->seen && gm_serial-v->seen <= 12 && s->plan_prev) {
+                    while (pk <= s->plan_prev_n && s->plan_prev[pk].r.guest < a) pk++;
+                    if (pk <= s->plan_prev_n && gm_same(&s->plan_prev[pk].r, &v->r) && s->plan_prev[pk].offset &&
+                        s->plan_prev[pk].offset >= GM_HEADER && s->plan_prev[pk].offset + size <= limit)
+                        v->offset = s->plan_prev[pk].offset;
                 }
                 a = pe;
             }
             end = a;
         }
         if (j < GM_ENTRIES) {
+            // 热片沿用上一份片表的偏移（复用槽自己旧内容时 gm_inherit_self 才能命中，免掉整片 GPU 拷贝）；
+            // 新热片填旧布局的空洞，填不下再顺序紧排。偏移稳定后同一槽反复复用不再搬数据。
+            struct gm_iv { uint64_t off, end; } iv[GM_ENTRIES]; int nr = 0;
+            uint64_t used = GM_HEADER;
+            for (int q = 1; q <= j; q++) {
+                struct gm_piece *v = &s->pieces[q];
+                if (!(v->seen && gm_serial-v->seen <= 12) || !v->offset) continue;
+                struct gm_iv x = {v->offset, v->offset + v->r.bytes};
+                int at = nr++;
+                while (at > 0 && iv[at-1].off > x.off) { iv[at] = iv[at-1]; at--; }
+                iv[at] = x;
+            }
+            for (int q = 1; q <= j; q++) {
+                struct gm_piece *v = &s->pieces[q];
+                if (!(v->seen && gm_serial-v->seen <= 12) || v->offset) continue;
+                uint64_t cur = GM_HEADER, size = v->r.bytes;
+                for (int z = 0; z < nr; z++) {
+                    if (cur + size <= iv[z].off) break;
+                    if (iv[z].end > cur) cur = iv[z].end;
+                }
+                if (cur + size > limit) { nr = -1; break; }
+                v->offset = (uint32_t)cur;
+                struct gm_iv x = {cur, cur + size};
+                int at = nr++;
+                while (at > 0 && iv[at-1].off > x.off) { iv[at] = iv[at-1]; at--; }
+                iv[at] = x;
+            }
+            if (nr < 0) {   // 旧布局碎片化到放不下：退回顺序紧排（行为同旧版，只是这一轮多一次 GPU 继承拷贝）
+                used = GM_HEADER;
+                for (int q = 1; q <= j; q++) {
+                    struct gm_piece *v = &s->pieces[q];
+                    if (!(v->seen && gm_serial-v->seen <= 12)) { v->offset = 0; continue; }
+                    v->offset = (uint32_t)used; used += v->r.bytes;
+                }
+            } else {
+                for (int z = 0; z < nr; z++) if (iv[z].end > used) used = iv[z].end;
+            }
             if (used > limit) return 0;
             s->count = j; s->used = used;
             return 1;
@@ -260,20 +300,25 @@ static int gm_dirty_runs(uint64_t a, uint64_t size, uint64_t ps, gm_dirty_fn dir
     }
     return nr;
 }
-struct gm_dirty_ctx { uint64_t stamp, wmark; };
+struct gm_dirty_ctx { uint64_t stamp; };
 static int gm_page_dirty(uint64_t lo, uint64_t n, const void *ctx) {
     const struct gm_dirty_ctx *x = ctx;
-    return nvn_dirty_since((const void *)(uintptr_t)lo, (size_t)n, x->stamp) || rp_write_touched(x->wmark, lo, n);
+    return nvn_dirty_since((const void *)(uintptr_t)lo, (size_t)n, x->stamp);
 }
 
 // 把游戏内存 [lo, hi)（在片 v 内）安全取快照，录成对本片表内偏移的有序更新。
+// nvn_gpu_buf_write 当场把源拷进暂存，不再先拷一份到 gm_scratch 再拷进暂存（原先 log_span 非空时同一段拷两遍）；
+// 只有没有写跟踪范围、需要 process_vm_readv 安全读时才经 gm_scratch。
 static const char *gm_copy_run(nvn_gpu_cmd c, struct gm_slot *s, const struct gm_piece *v, uint64_t lo, uint64_t hi, int *flushed) {
     const uint64_t n = hi - lo;
-    void *tmp = gm_scratch((size_t)n);
-    // 本片已有写跟踪范围（log_span 非空）：该映射由跟踪登记且页可读，直接 memcpy；否则退回安全的进程读。
-    if (!tmp || !(v && v->log_span ? (memcpy(tmp, (const void *)(uintptr_t)lo, (size_t)n), 1) : rp_cpu_peek((const void *)(uintptr_t)lo, tmp, (size_t)n))) return "pool_map_cpu_unreadable";
+    const void *src = (const void *)(uintptr_t)lo;
+    if (!v || !v->log_span) {
+        void *tmp = gm_scratch((size_t)n);
+        if (!tmp || !rp_cpu_peek(src, tmp, (size_t)n)) return "pool_map_cpu_unreadable";
+        src = tmp;
+    }
     if (!*flushed) { rp_pass_flush(c); *flushed = 1; }
-    nvn_gpu_buf_write(c, s->buf, v->offset + (lo - v->r.cpu), tmp, n);
+    nvn_gpu_buf_write(c, s->buf, v->offset + (lo - v->r.cpu), src, n);
     return NULL;
 }
 
@@ -366,13 +411,14 @@ static const char *gm_sync(nvn_gpu_cmd c, struct gm_slot *s, int first) {
                     }
                     if (tm) rp_perf_add(RP_PERF_GMS_LOGREAD_NS, dt_now() - lg0);
                 }
-                if (!full && log_done && rp_write_touched(v->wmark, a, size)) { log_done = 0; nr = 0; }   // 回放自己在 CPU 上写过本片：逐页兜底
+                // 回放自己在 CPU 上写的页（rp_write_note）已经由 nvn_dirty_note_write 记进同一份脏页日志 / 页代号，
+                // 不再靠 WL_N 写区间环兜底（环满会把整片都判成写过，真机每帧白拷 34MB / 2.76ms）。
                 if (!full && !log_done) {
                     gms[GMS_PAGE]++;
                     const uint64_t ps = nvn_dirty_page_size();
                     if (ps) rp_perf_add(RP_PERF_GMS_PAGES, (uint64_t)1 + ((a & (ps - 1)) + size - 1) / ps);
                     const uint64_t sc0 = tm ? dt_now() : 0;
-                    const struct gm_dirty_ctx x = {v->dirty, v->wmark};
+                    const struct gm_dirty_ctx x = {v->dirty};
                     nr = gm_dirty_runs(a, size, ps, gm_page_dirty, &x, rlo, rhi, GM_RUNS);
                     if (tm) rp_perf_add(RP_PERF_GMS_SCAN_NS, dt_now() - sc0);
                     if (nr > 0) rp_perf_add(RP_PERF_GMS_RUNS, (uint64_t)nr);
@@ -612,6 +658,8 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
     int n = rp_pool_ranges(ranges, GM_ENTRIES-1, &s->epoch);
     if (tm) rp_perf_add(RP_PERF_GM_RANGES_NS, dt_now() - rg0);
     const uint64_t pl0 = tm ? dt_now() : 0;
+    s->plan_prev = self_n > 0 ? gm_self : (gm_history && gm_count > 0 ? gm_history : NULL);
+    s->plan_prev_n = self_n > 0 ? self_n : gm_count;
     int ok = n >= 0 && gm_plan(s, ranges, n, gm_budget(caps));
     if (tm) rp_perf_add(RP_PERF_GM_PLAN_NS, dt_now() - pl0);
     if (!ok) return n < 0 ? "pool_map_snapshot" : "pool_map_size_or_alignment";

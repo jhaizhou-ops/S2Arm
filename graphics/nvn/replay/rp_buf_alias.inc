@@ -234,6 +234,7 @@ static void alias_stale(struct shadow *s, struct mirror *m, uint64_t at, uint64_
     if (q >= s->npages) q = s->npages - 1;
     if (m->path == MP_LOG) stale_set(m, p, q);
     memset(m->synced + p, 0, (q - p + 1) * sizeof *m->synced);
+    rp_perf_add(RP_PERF_ALIAS_STALE_PG, q - p + 1);
 }
 static void alias_dirty(const struct buf_alias *a, uint64_t lo, uint64_t hi) {
     struct shadow *s = nvn_hm_get(&g_shadow, &a->pool);

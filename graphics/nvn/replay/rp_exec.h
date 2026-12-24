@@ -213,6 +213,11 @@ enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_P
        RP_PERF_BUF_FAST_N, RP_PERF_BUF_SLOW_N, RP_PERF_BUF_NOSPAN_N, RP_PERF_BUF_PAGES_N,   // 缓冲解析：快路命中 / 走逐页慢路 / 不受写跟踪 / 慢路里一共查了多少页
        RP_PERF_BUF_NOSPAN_FRESH_N,   // 其中不受写跟踪的池里、这一段本次提交里都同步过而免传的次数（page_fresh）
        RP_PERF_BUF_LOG_EV, RP_PERF_BUF_LOG_WORDS, RP_PERF_BUF_LOG_REBUILD,   // 脏页追加日志（nvk_buf_dirtylog）：灌进镜像的事件数 / 求交时看的位图字数 / 日志不可用、按逐页代号重建的次数
+       RP_PERF_BUF_LOG_SKIP_PG, RP_PERF_BUF_LOG_MARK_PG,   // 事件里页的镜像同步戳已盖过该页写代号而跳过 / 仍需标旧的页数
+       RP_PERF_BUF_LOG_SYNC_PG, RP_PERF_BUF_PART_SYNC_PG, RP_PERF_ALIAS_STALE_PG,   // 日志路 / 逐页路实际同步页数；虚拟别名每提交标旧页数
+       RP_PERF_LAND_NEW_N, RP_PERF_LAND_FB_N, RP_PERF_LAND_STAMP_PG, RP_PERF_LAND_TAIL_PG,   // 落地走新盖戳路 / 退路次数、新路盖上的整页数、新路后仍留旧的页数
+       RP_PERF_LAND_MO_PG, RP_PERF_MIRROR_SWITCH_N, RP_PERF_BUF_LOG_SYNC_M1_PG,   // 新路把另一份镜像标旧的页数；mirror_pick 换镜像次数；日志路同步里 m1 的页数
+       RP_PERF_LAND_FB_PG, RP_PERF_LAND_FB_ZERO_N,   // 退路精确标旧页数；掩码空（无回写字节）的落地次数
        RP_PERF_RES_FIND_NS, RP_PERF_RES_FAST_NS, RP_PERF_RES_SLOW_NS, RP_PERF_RES_N,   // 缓冲解析三段耗时：找池与取镜像 / 快路逐页核对 / 慢路同步（开关 nvk_res_tm）
        RP_PERF_RES_LW_NS, RP_PERF_RES_LA_NS,   // 批量解析里：抢锁等待 / 持锁解析（开关 nvk_res_tm）
        RP_PERF_LAND_KB, RP_PERF_LAND_N, RP_PERF_MIRROR_N,   // 落地（GPU 写回游戏内存）的千字节 / 次数；新建镜像次数

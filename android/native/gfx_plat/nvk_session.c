@@ -130,12 +130,16 @@ static int session_open(struct s2a_vk_device *dev, const char *cache_dir, int gl
     //   64 页       54 次、2 毫秒、34 毫秒，11.1 帧
     // 块越大一次缺页后要重传的字节越多，但一次缺页加两次改保护的代价抵得上拷两百多 KB。debug.s2a.nvk_chunk_pages 可改（0 = 逐页）。
     // 弱符号：诊断 Gradle 缺省配置不链入服务层 backing.c，游戏与全链配置提供强符号。
-    if (nvk_sync_lag() == 6 && nvn_plat_flag("nvk_lwb_readwait", NVK_LWB_READWAIT_DEFAULT) > 0) {
+    // 回写别名：默认档也给 rp_rw_copy 按需建（nvk_dirty_walias=0 关）；读时等（lag6）另需挂上读缺页钩子。
+    if (nvn_plat_flag("nvk_dirty_walias", 1)) {
         extern void *plat_backing_dirty_alias(void *addr, size_t size) __attribute__((weak));
         extern void plat_backing_dirty_unmap(void *alias, size_t size, uintptr_t base) __attribute__((weak));
         if (plat_backing_dirty_alias && plat_backing_dirty_unmap) {
+            extern void nvn_dirty_rw_scope_enable(int);
             nvn_dirty_rw_configure(plat_backing_dirty_alias, plat_backing_dirty_unmap);
-            s2a_guest_read_prep_register(nvn_dirty_rw_prep);
+            const int rw_scope = nvk_sync_lag() == 6 && nvn_plat_flag("nvk_lwb_readwait", NVK_LWB_READWAIT_DEFAULT) > 0;
+            nvn_dirty_rw_scope_enable(rw_scope);   // 默认档只给回写用别名；buf_lock 不再每笔做全局原子记账
+            if (rw_scope) s2a_guest_read_prep_register(nvn_dirty_rw_prep);
         }
     }
     {

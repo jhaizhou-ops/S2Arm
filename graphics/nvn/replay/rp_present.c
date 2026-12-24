@@ -864,7 +864,8 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
                                (double)pf[RP_PERF_BUF_DX_GAP] / f, (double)pf[RP_PERF_BUF_DX_LOST] / f, (double)pf[RP_PERF_BUF_DX_CUR] / f, (double)pf[RP_PERF_BUF_DX_FLIGHT] / f);
                   nvn_plat_log(NVN_PLAT_LOG_INFO, "present", c); }
                 if (pf[RP_PERF_BUF_LOG_EV] || pf[RP_PERF_BUF_LOG_WORDS] || pf[RP_PERF_BUF_LOG_REBUILD])   // 脏页追加日志（nvk_buf_dirtylog）开着才有
-                    snprintf(b + strlen(b), sizeof b - strlen(b), "；脏页日志：事件 %.0f 条、求交看位图 %.0f 字、重建 %.2f 次", (double)pf[RP_PERF_BUF_LOG_EV] / f, (double)pf[RP_PERF_BUF_LOG_WORDS] / f, (double)pf[RP_PERF_BUF_LOG_REBUILD] / f);
+                    snprintf(b + strlen(b), sizeof b - strlen(b), "；脏页日志：事件 %.0f 条、求交看位图 %.0f 字、重建 %.2f 次；事件页标旧 %.0f、跳过带戳 %.0f", (double)pf[RP_PERF_BUF_LOG_EV] / f, (double)pf[RP_PERF_BUF_LOG_WORDS] / f, (double)pf[RP_PERF_BUF_LOG_REBUILD] / f,
+                             (double)pf[RP_PERF_BUF_LOG_MARK_PG] / f, (double)pf[RP_PERF_BUF_LOG_SKIP_PG] / f);
                 if (pf[RP_PERF_TEX_UP_PART])   // 线性 CPU 贴图只传脏行（upload_linear_dirty）
                     snprintf(b + strlen(b), sizeof b - strlen(b), "；线性贴图按脏行传 %.1f 次共 %.0f 行", (double)pf[RP_PERF_TEX_UP_PART] / f, (double)pf[RP_PERF_TEX_UP_ROWS] / f);
                 if (pf[RP_PERF_TEX_BL_PART] || pf[RP_PERF_TEX_BL_SAME])   // 块线性 CPU 贴图：只传字节真变了的页装的矩形 / 被写的页全没变不传（upload_bl_dirty）
@@ -879,6 +880,15 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
                     snprintf(b + strlen(b), sizeof b - strlen(b), "；显卡写登记 %.0f 条共 %.0f KB、同段合并 %.0f 条省 %.0f KB",
                              (double)pf[RP_PERF_GW_REG_N] / f, (double)pf[RP_PERF_GW_REG_KB] / f, (double)pf[RP_PERF_GW_MERGED_N] / f, (double)pf[RP_PERF_GW_MERGED_KB] / f);
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
+                if (pf[RP_PERF_BUF_LOG_EV]) {
+                    char c[512];
+                    snprintf(c, sizeof c, "分时（脏页日志拆账，每帧）：事件页标旧 %.0f、跳过带戳 %.0f；同步页 日志路 %.0f（m1 %.0f） / 逐页路 %.0f；别名标旧 %.0f 页、换镜像 %.1f 次；落地新路 %.1f 次盖 %.0f 页、退路 %.1f 次标 %.0f 页（空掩码 %.1f 次）、新路余旧 %.0f 页、另一镜像标旧 %.0f 页",
+                             (double)pf[RP_PERF_BUF_LOG_MARK_PG] / f, (double)pf[RP_PERF_BUF_LOG_SKIP_PG] / f, (double)pf[RP_PERF_BUF_LOG_SYNC_PG] / f, (double)pf[RP_PERF_BUF_LOG_SYNC_M1_PG] / f, (double)pf[RP_PERF_BUF_PART_SYNC_PG] / f,
+                             (double)pf[RP_PERF_ALIAS_STALE_PG] / f, (double)pf[RP_PERF_MIRROR_SWITCH_N] / f, (double)pf[RP_PERF_LAND_NEW_N] / f, (double)pf[RP_PERF_LAND_STAMP_PG] / f,
+                             (double)pf[RP_PERF_LAND_FB_N] / f, (double)pf[RP_PERF_LAND_FB_PG] / f, (double)pf[RP_PERF_LAND_FB_ZERO_N] / f,
+                             (double)pf[RP_PERF_LAND_TAIL_PG] / f, (double)pf[RP_PERF_LAND_MO_PG] / f);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", c);
+                }
                 uint64_t afbc[4];
                 if (rp_tex_afbc_take && rp_tex_afbc_take(afbc)) {
                     snprintf(b, sizeof b, "afbc_rt created_no_storage=%llu upgraded_storage=%llu upgraded_view_fmt=%llu premarked_storage=%llu",

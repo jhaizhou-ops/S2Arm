@@ -5941,7 +5941,8 @@ static void t_buf_dirtylog(void) {
     rp_buf_progress(&pb0, &pr0, NULL, NULL);
     nvn_be_sub_begin(); g_block_pages_examined = 0; sb0 = sync_bytes_now();
     CHECK(rp_buf_resolve(&g_fake_cmd, base, all, &b, NULL) == 1);
-    CHECK(g_block_pages_examined == 0 && sync_bytes_now() - sb0 == PG);
+    // 一条事件只核对事件覆盖的这 1 页当前写代号（判镜像同步戳是否已盖过该页写）；不能按整段逐页查。
+    CHECK(g_block_pages_examined <= 1 && sync_bytes_now() - sb0 == PG);
     // 不取锁的进度读数（rp_buf_progress）：这一次只同步了第 70 页这一段，累计 +1 页 / +1 段，最近一段 = 第 70 页起、一页长
     rp_buf_progress(&pb1, &pr1, &pa, &pn);
     printf("dirtylog progress: +%llu B +%llu 段 最近 %+lld 页 %llu B（期望 +%u B +1 段 第 70 页 %u B）\n", (unsigned long long)(pb1 - pb0), (unsigned long long)(pr1 - pr0),
@@ -11092,7 +11093,13 @@ static void t_land_noresync(void) {
         nvn_be_sub_begin();
         const uint64_t after = sync_bytes_now();
         CHECK(rp_buf_resolve(&g_fake_cmd, base + offset, 2 * PG, &actual, NULL));
-        if (scene == 1 || scene == 2 || (log && scene == 3)) CHECK(sync_bytes_now() - after == 2 * PG);
+        // 整段落地成功后源镜像已是落回内容：日志路不再把整段置脏重传；只有半页边界仍要补同步（CPU 写过的页外半页）。
+        if (scene == 1) CHECK(sync_bytes_now() - after == (log ? 0 : 2 * PG));
+        else if (scene == 2) CHECK(sync_bytes_now() - after == (log ? PG : 2 * PG));
+        else if (log && scene == 3) {
+            CHECK(sync_bytes_now() - after == PG);
+            CHECK(actual->cpu[offset] == 0x77 && actual->cpu[gpu_offset] == 0xd4);
+        }
         fake_log_write(64, 0x6e);
         nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         nvn_be_sub_begin();

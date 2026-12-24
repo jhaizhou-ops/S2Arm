@@ -64,7 +64,7 @@ static struct {
     _Atomic int batch;
     _Atomic int g_dq_poll_us;
     _Atomic uint64_t g_dq_wake_bytes;
-} g_dq_config = {.g_dq_opt = 1, .g_dq_spin = 200};
+} g_dq_config = {.g_dq_opt = 1, .g_dq_spin = 0};
 static struct {
     _Alignas(64) _Atomic uint32_t g_dq_pl;   // 慢路从 dq_rec_begin 到 dq_rec_end 持有，快路由 owner + busy 保护
     _Atomic unsigned owner;
@@ -268,9 +268,9 @@ static inline int dq_hitch_on(void) { return (dq_observers() & DQ_OBS_HITCH) != 
 static pthread_t g_dq_rec_th;                          // 录制线程（读它的 CPU 时间用，见 nvn_vk_dbg_dq_thread_cpu_ns）
 
 // 录制线程怎么等活（调试开关，开会话时读、之后每 64 次提交再读；通过同一套开关调节）：
-//   nvk_dq_spin     没活时先 sched_yield 自旋几次再睡。缺省 200；0 = 直接睡。
+//   nvk_dq_spin     没活时先 sched_yield 自旋几次再睡。缺省 0（安卓真机 30fps 局：200 让录制线程约 0.36 核空转、还抢调度；0 + 按批叫醒实测更快且 CPU 更低）。
 //   nvk_dq_poll_us  睡法：0 = 睡到被叫醒；>0 = 定时醒（起始间隔这么多微秒，醒来没活就翻倍退避，封顶 DQ_POLL_MAX_US），靠定时醒把积压的活取走。
-//   nvk_dq_wake_kb  生产者何时叫醒睡着的录制线程：0 = 每发布一条记录都叫；>0 = 积压不到这么多 KB 不叫（清空、环满、定时醒不受此限，积压最多等到下一次定时醒 / 过线 / 清空）。
+//   nvk_dq_wake_kb  生产者何时叫醒睡着的录制线程：0 = 每发布一条记录都叫；>0 = 积压不到这么多 KB 不叫（清空、环满、定时醒不受此限，积压最多等到下一次定时醒 / 过线 / 清空）。缺省 64：录制线程睡了以后，0 会让生产者在每条记录上拿 g_dq_mu + cond_signal，实测回放 CPU 从 19ms 涨到 23ms。
 // 低功耗优化开关 debug.s2a.nvk_dq_opt（缺省开；0 = 生产者用 sched_yield、默认逐条唤醒、逐条发布读指针 便于真机 A/B）
 static int dq_read_opt_flag(void) { return nvn_plat_flag("nvk_dq_opt", 1) != 0; }   // 调试门同 nvn_plat_flag：玩家包只用缺省值
 static inline void dq_cpu_pause(void) {
@@ -434,6 +434,9 @@ static DQ_U void dq_lat_line(char *b, size_t n) {
 }
 
 static void dq_wake(void) { if (atomic_load(&g_dq_sleeping)) { DQ_ST(DQS_WAKE, 1); pthread_mutex_lock(&g_dq_mu); pthread_cond_signal(&g_dq_cv); pthread_mutex_unlock(&g_dq_mu); } }
+// 生产者清空等待时先让出多少次再进条件变量（debug.s2a.nvk_dq_drain_spin，缺省 0）：和录制线程的 nvk_dq_spin 一起调，
+//   两边都睡时录制线程不再空转，等活的代价落在生产者这里；只降录制线程自旋会让生产者在这段自旋里白等。
+static _Atomic int g_dq_drain_spin = 0;
 static void vk_dq_drain(void) {
     atomic_fetch_add_explicit(&g_dq_drain_calls, 1, memory_order_relaxed);
     if (!g_dq_ring) return;
@@ -452,7 +455,8 @@ static void vk_dq_drain(void) {
         for (int i = 0; i < 64 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; i++) dq_cpu_pause();
     }
     // Let the recorder run before paying the condition-wait cost for a short backlog.
-    for (int i = 0; i < 2000 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; ++i)
+    const int drain_spin = atomic_load_explicit(&g_dq_drain_spin, memory_order_relaxed);
+    for (int i = 0; i < drain_spin && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; ++i)
         sched_yield();
     if (atomic_load_explicit(&g_dq_rd, memory_order_acquire) >= w) goto done;
     pthread_mutex_lock(&g_dq_mu); atomic_fetch_add(&g_dq_draining, 1);
@@ -1286,10 +1290,11 @@ static void dq_tune(void) {
     atomic_store_explicit(&g_barrier_dedup, nvn_plat_flag("nvk_barrier_dedup", dedup_default) != 0, memory_order_relaxed);
     const int opt = dq_read_opt_flag();
     const int prev_opt = atomic_exchange_explicit(&g_dq_opt, opt, memory_order_relaxed);
-    atomic_store_explicit(&g_dq_spin, nvn_plat_flag("nvk_dq_spin", 200), memory_order_relaxed);
+    atomic_store_explicit(&g_dq_spin, nvn_plat_flag("nvk_dq_spin", 0), memory_order_relaxed);
+    atomic_store_explicit(&g_dq_drain_spin, nvn_plat_flag("nvk_dq_drain_spin", 0), memory_order_relaxed);
     const int poll_us = nvn_plat_flag("nvk_dq_poll_us", 0);
     if (atomic_exchange_explicit(&g_dq_poll_us, poll_us, memory_order_relaxed) != poll_us) dq_wake();   // 睡法变了：叫醒睡着的录制线程，它每圈重读睡法，醒来就按新的睡
-    const int kb = nvn_plat_flag("nvk_dq_wake_kb", 0);
+    const int kb = nvn_plat_flag("nvk_dq_wake_kb", 64);
     atomic_store_explicit(&g_dq_wake_bytes, kb > 0 ? (uint64_t)kb << 10 : 0, memory_order_relaxed);
     const int ddiag = nvn_plat_flag("nvk_dq_drain_diag", 0) != 0;
     const int prev_ddiag = atomic_load_explicit(&g_dq_drain_diag, memory_order_relaxed);
