@@ -6498,9 +6498,9 @@ static id<MTLBuffer> sparse_zero_buf(size_t need) {
 }
 static id<MTLBuffer> zero_buf(size_t need) { return fill_buf(need, 0); }
 static uint64_t g_tex_zeroed;
-static void tex_fill(id<MTLTexture> mt, int poison);
+static void tex_fill(id<MTLTexture> mt, int poison, id<MTLTexture> overlap);
 static int wd_poison(void), wd_on(void);
-static void tex_zero_fill(id<MTLTexture> mt) { tex_fill(mt, wd_poison() == 2); }   // S2A_WIDEN_POISON=2: every new texture, not only widened storages
+static void tex_zero_fill(id<MTLTexture> mt) { tex_fill(mt, wd_poison() == 2, nil); }   // S2A_WIDEN_POISON=2: every new texture, not only widened storages
 // Fresh depth / stencil textures over new memory (tex_fill skips their formats; ds_storage_new). On the guest GPU new memory reads 0, so such a depth texture reads depth 0 before anything writes it;
 // a new Metal texture is undefined instead. The texture's first pass that attaches it clears both planes to 0 (rp_begin_ex_): same result as the Switch, and no separate pass.
 static nvn_hmap g_ds_fresh = {.klen = 8};   // serials of depth / stencil textures whose Metal contents are still undefined (submit thread only)
@@ -6536,7 +6536,7 @@ static int ds_fresh_take(const tex_t *t) {
 // S2Arm widen diagnostic S2A_WIDEN_POISON=1: a widened storage starts as bytes of 0x3c instead of 0 (f16 ≈ 1.06, RGBA8 60): in a one-frame replay, columns of the widened strip that are
 //   read but never written this frame show up, which on a device hold another frame's or another texture's content (11-02 Mario Party: coloured blocks top right on the device only)
 static int wd_poison(void) { static int on = -1; if (on < 0) { const char *e = getenv("S2A_WIDEN_POISON"); on = e && (!strcmp(e, "1") || !strcmp(e, "2")) ? atoi(e) : 0; } return on; }
-static void tex_fill(id<MTLTexture> mt, int poison) {
+static void tex_fill(id<MTLTexture> mt, int poison, id<MTLTexture> overlap) {
     static int warned;
     if (!atomic_load(&g_sub_thread_set) || !on_sub_thread()) return;   // the upload batch belongs to the submit thread only
     MTLTextureType tt = mt.textureType;
@@ -6546,11 +6546,24 @@ static void tex_fill(id<MTLTexture> mt, int poison) {
     NSUInteger slices = mt.arrayLength * (tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray ? 6 : 1);
     size_t need = (size_t)mt.width * bpp * mt.height * mt.depth;   // level 0, one slice is the largest
     if (need > (64u << 20)) { static int big; if (!big++) MLOG("new-texture zeroing: %lux%lux%lu exceeds 64 MB, not cleared", (unsigned long)mt.width, (unsigned long)mt.height, (unsigned long)mt.depth); return; }
+    // tex_resize copies the common rectangle at (0,0). If one axis already
+    // fits, only one strip is exposed. Keep the full fill for two strips,
+    // multiple levels and other texture types.
+    NSUInteger x0 = 0, y0 = 0;
+    if (overlap && tt == MTLTextureType2D && mt.mipmapLevelCount == 1) {
+        if (overlap.width >= mt.width) {
+            if (overlap.height >= mt.height) return;
+            y0 = overlap.height;
+        } else if (overlap.height >= mt.height) x0 = overlap.width;
+        need = (mt.width - x0) * (mt.height - y0) * bpp;
+    }
     id<MTLBuffer> zb = fill_buf(need, poison); if (!zb) return;
     up_begin();
     for (NSUInteger l = 0; l < mt.mipmapLevelCount; l++) {
         NSUInteger w = MAX(mt.width >> l, 1u), h = MAX(mt.height >> l, 1u), z = tt == MTLTextureType3D ? MAX(mt.depth >> l, 1u) : 1;
-        for (NSUInteger y = 0; y < slices; y++) up_blit_add(zb, 0, w * bpp, w * bpp * h, MTLSizeMake(w, h, z), mt, y, l);
+        w -= x0; h -= y0;
+        for (NSUInteger y = 0; y < slices; y++)
+            up_blit_add_at(zb, 0, w * bpp, w * bpp * h, MTLSizeMake(w, h, z), mt, y, l, x0, y0);
     }
     [g_up_texs addObject:mt];
     if (!g_cb) up_flush();
@@ -9828,14 +9841,17 @@ static int tex_swap_storage(id<MTLTexture> base, id<MTLTexture> w) {
     defer_obj_release(base);   // out of the residency set once the submissions that used it complete
     return n;
 }
+static int tex_canvas_fits(const tex_t *t, id<MTLTexture> storage, NSUInteger r, NSUInteger rh, int exact) {
+    tex_extent cur = tex_extent_at(t, storage, 0, 0);
+    return exact ? cur.canvas.width == r && cur.canvas.height == rh : cur.canvas.width >= r && cur.canvas.height >= rh;
+}
 // exact (D-Z5RG #3241 / #2953 ②: a runtime screen change, widen_glue.inc wd_reaspect_to): the storage becomes exactly r × rh, smaller included. Kept capacity
 //   past the new request (portrait 1280×1210 → landscape asks 1564×720 → 1564×1210) holds the old aspect's picture: the core draws only the request, while copies and
 //   samplers span the whole storage, so landscape read stale portrait rows (white, torn) and back in portrait the extra 284 columns (mosaic, never recovering)
 static int tex_resize(const tex_t *t, NSUInteger r, NSUInteger rh, int exact) {
     id<MTLTexture> base = tex_mtl(t);
     if (!base) return 0;
-    tex_extent cur = tex_extent_at(t, base, 0, 0);
-    if (exact ? cur.canvas.width == r && cur.canvas.height == rh : cur.canvas.width >= r && cur.canvas.height >= rh) return 1;
+    if (tex_canvas_fits(t, base, r, rh, exact)) return 1;
     tex_extent extent = exact ? tex_extent_fit(t, base, r, rh) : tex_extent_grow(t, base, r, rh);
     // internal resolution: the widened canvas × s would pass the device's texture limit (Metal asserts on such a descriptor) → the storage goes back to 1 first and is widened unscaled
     //   (a storage scaled to fit the limit at creation cannot go back: rs_rescale_to refuses, and it is not widened)
@@ -9860,7 +9876,7 @@ static int tex_resize(const tex_t *t, NSUInteger r, NSUInteger rh, int exact) {
     if (pk) d.usage |= MTLTextureUsageRenderTarget;   // 放宽的存储就是附件（打包贴图建时已带，旧存储若是压缩格式以外缺它的也补上）
     id<MTLTexture> w = [g_dev newTextureWithDescriptor:d];
     if (!w) { RED_ONCE(112, "widen: render target ser=%llu %lu → %lu wide could not be created", (unsigned long long)t->serial, (unsigned long)base.width, (unsigned long)r); return 0; }
-    res_add(w); tex_fill(w, wd_poison() != 0);
+    res_add(w); tex_fill(w, wd_poison() != 0, base);
     if (scaled) rs_set_info(w, RS_SCALED, cw, ch, ws); else if (rs_state(base) == RS_BLACK) rs_set_info(w, RS_BLACK, 0, 0, 1.0);   // the new storage keeps the internal resolution's record
     id<MTL4ComputeCommandEncoder> b = blit();
     NSUInteger slices = base.arrayLength * (base.textureType == MTLTextureTypeCube || base.textureType == MTLTextureTypeCubeArray ? 6 : 1);
@@ -23054,9 +23070,39 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
         enc_r_stencil_ref(en, S.st_ref[0], S.st_ref[1]); g_ed.sref[0] = S.st_ref[0]; g_ed.sref[1] = S.st_ref[1]; g_ed.ok |= ED_SREF; }
     // Viewport / scissor (clamped within the target size)
     NSUInteger tw = g_pass.tw, th = g_pass.th;
+    p_scissor rs = R.sc;
     { MTLViewport v = S.has_vp ? (MTLViewport){S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3], S.dr[0], S.dr[1]} : (MTLViewport){0, 0, tw / g_pass.rs.x, th / g_pass.rs.y, 0, 1};   // no viewport: the whole target, in canvas units (internal resolution)
-      if (g_wd > 0) { float x = (float)v.originX, w = (float)v.width, r0 = x + w; s2a_widen_map_viewport(g_wd_mode, &x, &w); v.originX = x; v.width = w;
-        { float y = (float)v.originY, h = (float)v.height; s2a_widen_map_viewport_y(g_wd_mode, &y, &h); v.originY = y; v.height = h; }   // narrower screen: more picture above and below (s2a_widen_ky > 1)
+      if (g_wd > 0) {
+        float rect[4] = {(float)v.originX, (float)v.originY, (float)v.width, (float)v.height};
+        float r0 = rect[0] + rect[2];
+        if (g_wd_mode != S2A_WIDEN_KEEP) {
+            int32_t sc[4] = {rs.x, rs.y, rs.w, rs.h};
+            s2a_widen_map_rects(g_wd_mode, rect, R.has_sc ? sc : NULL);
+            if (R.has_sc) { rs.x=sc[0]; rs.y=sc[1]; rs.w=sc[2]; rs.h=sc[3]; }
+            if (g_wd_mode==S2A_WIDEN_CENTER && R.has_rt && R.rt.n>0 &&
+                R.rt.has_cview[0] && R.rt.cview[0].set_levels && R.rt.cview[0].base_level &&
+                R.rt.color[0] && rs_xy_one(g_pass.rs)) {
+                const tex_t *t=R.rt.color[0];
+                unsigned lv=R.rt.cview[0].base_level;
+                if (g_wd_wider && (!R.has_sc || rs.w==R.sc.w))
+                    nvn_wide_mip_center(lv,t->d.width,(unsigned)g_pass.cw,v.originX,v.width,
+                        rect[0],rect[2],&rect[0],R.has_sc?&rs.x:NULL,R.sc.x,R.sc.w);
+                if (g_wd_taller && (!R.has_sc || rs.h==R.sc.h))
+                    nvn_wide_mip_center(lv,t->d.height,(unsigned)g_pass.ch,v.originY,v.height,
+                        rect[1],rect[3],&rect[1],R.has_sc?&rs.y:NULL,R.sc.y,R.sc.h);
+            }
+        }
+        // Keep a screen-space depth lookup and its reconstruction on the
+        // same physical row as the resolution changes. A fractional viewport
+        // here makes a stationary surface spuriously shadow itself.
+        if ((g_wd_vc==3 || g_wd_vc==6) && g_wd_inst==1 && g_wd_taller &&
+            g_wd_mode==S2A_WIDEN_HOR && g_wd_had[1] && !S.ds.dw && R.has_rt && R.rt.depth &&
+            nvn_wide_depth_extent(v.originX,v.originY,v.width,v.height,
+                R.rt.depth->d.width,R.rt.depth->d.height,g_pass.cw,g_pass.ch,rect)) {
+            rect[1]=0; rect[3]=g_pass.ch;
+        }
+        float x=rect[0], w=rect[2];
+        v.originX=x; v.width=w; v.originY=rect[1]; v.height=rect[3];
         if (x + w > (float)(tw / g_pass.rs.x) + 1.0f && x + w > r0 + 0.5f) RED_ONCE(113, "widen: viewport %.0f+%.0f past the target's storage width %lu (ser=%llu, storage not widened): the right part is clipped (first case)", x, w, (unsigned long)tw,
                                               (unsigned long long)(R.has_rt && R.rt.n > 0 && R.rt.color[0] ? R.rt.color[0]->serial : 0)); }   // S2Arm widen: the storage is narrower than the widened viewport (tex_widen could not widen it); up to a texel over is level rounding: 391 wide, level 2 is 97, 80 x k = 97.75; only past what the game's own viewport reached (Monster Hunter Rise draws a 156-wide viewport on a 78-wide target, widen off as well)
       if (!rs_xy_one(g_pass.rs)) { v.originX *= g_pass.rs.x; v.originY *= g_pass.rs.y; v.width *= g_pass.rs.x; v.height *= g_pass.rs.y; }   // S2Arm internal resolution: canvas → storage (nvn_rscale.inc)
@@ -23069,7 +23115,6 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
       if (!(g_ed.ok & ED_VP) || memcmp(&g_ed.vp, &v, sizeof v)) { enc_r_viewport(en, v); g_ed.vp = v; g_ed.ok |= ED_VP; } }
     MTLScissorRect sc = {0, 0, tw, th};
     if (R.has_sc) {
-        p_scissor rs = R.sc; if (g_wd > 0) { s2a_widen_map_scissor(g_wd_mode, &rs.x, &rs.w); s2a_widen_map_scissor_y(g_wd_mode, &rs.y, &rs.h); }   // S2Arm widen
         if (g_wd > 0 && wd_tr_on()) MLOG("S2Arm widen trace: frame %llu scissor %d,%d %dx%d -> %d,%d %dx%d mode %d", (unsigned long long)g_wd_frame, R.sc.x, R.sc.y, R.sc.w, R.sc.h, rs.x, rs.y, rs.w, rs.h, g_wd_mode);   // 11-02 怪猎对话框正文被切：剪刀原值 / 换算后对照（追踪行只打视口）
         long sx = rs.x, sy = rs.y, sw = rs.w, sh = rs.h; rs_rect(g_pass.rs, &sx, &sy, &sw, &sh);   // S2Arm internal resolution: canvas → storage
         long x0 = sx < 0 ? 0 : sx, y0 = sy <= 0 ? 0 : sy, x1 = sx + sw, y1 = sy + sh;
