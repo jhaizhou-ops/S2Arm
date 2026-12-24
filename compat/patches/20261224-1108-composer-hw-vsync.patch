@@ -1,0 +1,42 @@
+diff --git a/src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs b/src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs
+index dcef2c43af005e3aff807fdd9fdc11fbdae29a19..cb1b0ad59162577882fb142af3e3ae6b2f615091 100644
+--- a/src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs
++++ b/src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs
+@@ -22,6 +22,9 @@ namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger
+ 
+         /// <summary>生效的交换间隔变了时调（参数 = 每帧秒数，0 = 不限），宿主据此设出图最短显示间隔，让上屏节拍与合成节拍一致</summary>
+         public static Action<float> FrameIntervalChanged;
++
++        /// <summary>S2A：可选的宿主 60 Hz 硬件显示拍等拍钩子（参数 timeoutMs；返回 true 表示已按真实显示拍唤醒，false 回退内置计时器）</summary>
++        public static Func<int, bool> WaitVsync;
+     }
+ 
+     class SurfaceFlinger : IConsumerListener, IDisposable
+@@ -347,6 +350,27 @@ namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger
+                 }
+                 else
+                 {
++                    if (_device.TargetVSyncInterval == 60 && _device.TickScalar == 100 && S2AFramePacing.WaitVsync is { } waitVsync && waitVsync(34))
++                    {
++                        long s2aA = Ryujinx.Common.S2AThreadAlloc.On ? GC.GetAllocatedBytesForCurrentThread() : 0;
++
++                        if (_swapIntervalDelay-- == 0)
++                        {
++                            Compose();
++                            _swapIntervalDelay = Math.Max(0, _swapInterval - 1);
++                        }
++
++                        if (Ryujinx.Common.S2AThreadAlloc.On) { long a = GC.GetAllocatedBytesForCurrentThread(); Ryujinx.Common.S2AThreadAlloc.Part("合成·取帧上屏", a - s2aA); s2aA = a; }
++
++                        _device.System?.SignalVsync();
++
++                        if (Ryujinx.Common.S2AThreadAlloc.On) Ryujinx.Common.S2AThreadAlloc.Part("合成·垂直同步", GC.GetAllocatedBytesForCurrentThread() - s2aA);
++
++                        _ticks = 0;
++                        lastTicks = PerformanceCounter.ElapsedTicks;
++                        continue;
++                    }
++
+                     _ticks += ticks - lastTicks;
+                     lastTicks = ticks;
+ 

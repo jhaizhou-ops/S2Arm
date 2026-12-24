@@ -65,6 +65,9 @@ void s2a_mem_lockorder_vp_enter(void);
 //   max(原周期, 33.3 ms)；登记最终周期给 Surface.setFrameRate 刷新率投票。
 uint64_t s2a_android_limit_frame_period(uint64_t period_ns);
 void s2a_android_present_note(uint64_t period_ns);
+#if defined(__ANDROID__)
+uint64_t s2a_android_composer_vsync_period_ns(void) __attribute__((weak));
+#endif
 #endif
 
 // ---------- Slot table, thunks, unimplemented stubs ----------
@@ -5083,7 +5086,15 @@ static uint64_t present_period(const win_t *o) {
     }
     int itv = present_itv(o), hz = g_hz;
     // 上限作用于最终周期，不能把基准 60 Hz 降到 30 后再乘 interval（interval 2 会误成 15 帧）。
-    uint64_t period = nvn_fps_period_ns(hz > 0 ? (uint64_t)itv * 1000000000ull / (uint64_t)hz : 0);
+    uint64_t base_period = hz > 0 ? (uint64_t)itv * 1000000000ull / (uint64_t)hz : 0;
+#if defined(__ANDROID__)
+    // 合成器锁到真实 60Hz 档硬件显示拍时，NVN 单拍周期同步跟它对齐，避免两者微差拍频。
+    if (hz == 60 && itv == 1 && !dm_detclock_enabled() && s2a_android_composer_vsync_period_ns) {
+        const uint64_t live = s2a_android_composer_vsync_period_ns();
+        if (live >= 16400000ull && live <= 16900000ull) base_period = live;
+    }
+#endif
+    uint64_t period = nvn_fps_period_ns(base_period);
 #if defined(__ANDROID__) || defined(__OHOS__)
     // #48 A4：系统省电档对最终周期取 max(原周期, 33.3 ms)；A3：登记最终周期给刷新率投票。
     period = s2a_android_limit_frame_period(period);

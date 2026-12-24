@@ -32,6 +32,7 @@
 #include <time.h>
 #ifndef S2A_VSYNC_TEST
 #include <sys/system_properties.h>
+#include "../debug_gate.h"
 #endif
 
 static uint64_t vs_now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
@@ -142,6 +143,9 @@ static pthread_mutex_t g_lk_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_lk_cv;
 static int64_t g_slot;                                           // 60Hz 绝对槽位（经首拍居中相位修正，60Hz 居中 0.5 槽、120Hz 远离边界 0.25 槽）
 static int64_t g_wait_slot;                                      // 上一次 wait_tick 放行时的槽位
+static uint64_t g_composer_tick;                                 // 合成器上一次消费的硬件拍（受 g_lk_mu 保护）
+static _Atomic int g_composer_ineligible;                        // 真高刷屏（<14ms），回退内置计时器
+static _Atomic int g_composer_locked_logged;                     // 当前锁定周期是否已打过“已锁定”日志
 static int64_t g_slot_phase_ns;
 static int g_slot_phase_set;
 
@@ -278,6 +282,9 @@ static void beat_stop_locked(void) {                             // g_life_mu �
     if (!g_beat_up) return;
     atomic_store_explicit(&g_running, 0, memory_order_release);
     atomic_store_explicit(&g_stop, 1, memory_order_release);
+    pthread_mutex_lock(&g_lk_mu);
+    pthread_cond_broadcast(&g_lk_cv);
+    pthread_mutex_unlock(&g_lk_mu);
     if (g_beat_looper && g_ops.ALooper_wake) g_ops.ALooper_wake(g_beat_looper);
     pthread_join(g_beat, NULL);                                  // 节拍线程退出路径不碰 g_life_mu
     g_beat_up = 0; g_beat_looper = NULL; g_choreo = NULL; g_fn = NULL; g_user = NULL;
@@ -300,7 +307,9 @@ int nvn_vsync_start(uint32_t hz, nvn_vsync_fn fn, void *user, char *why, size_t 
     g_fn = fn; g_user = user; g_beat_looper = NULL; g_choreo = NULL;
     atomic_store_explicit(&g_tick, 0, memory_order_relaxed); g_last_vsync_ns = 0; g_period_ns = 16666666;
     g_cand_period_ns = 0; g_cand_hits = 0; atomic_store_explicit(&g_live_period_ns, 0, memory_order_release);
-    pthread_mutex_lock(&g_lk_mu); g_slot = 0; g_wait_slot = 0; g_slot_phase_ns = 0; g_slot_phase_set = 0; g_slot_locked_period_ns = 0; pthread_mutex_unlock(&g_lk_mu);   // 槽位记账重启归零：wait_tick 的「等 N 槽」从新局调用点起算（旧局槽位冻结在停局时刻，沿用会提前放行）
+    atomic_store_explicit(&g_composer_ineligible, 0, memory_order_release);
+    atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+    pthread_mutex_lock(&g_lk_mu); g_slot = 0; g_wait_slot = 0; g_composer_tick = 0; g_slot_phase_ns = 0; g_slot_phase_set = 0; g_slot_locked_period_ns = 0; pthread_mutex_unlock(&g_lk_mu);   // 槽位记账重启归零：wait_tick 的「等 N 槽」从新局调用点起算（旧局槽位冻结在停局时刻，沿用会提前放行）
     atomic_store_explicit(&g_stop, 0, memory_order_release); atomic_store_explicit(&g_beat_state, 0, memory_order_release);
     int rc = -1;
     if (pthread_create(&g_beat, NULL, beat_main, NULL)) { vs_why(why, why_size, "节拍线程创建失败"); goto out; }
@@ -357,19 +366,121 @@ static int link_enabled(void) {
 #endif
 }
 
+static int composer_vsync_enabled(void) {
+#ifdef S2A_VSYNC_TEST
+    return s2a_vsync_test_composer_enabled();
+#else
+    static _Atomic int v = -1; static _Atomic uint64_t at;
+    uint64_t now = vs_now_ns();
+    int prev = atomic_load_explicit(&v, memory_order_relaxed);
+    if (prev >= 0 && now - atomic_load_explicit(&at, memory_order_relaxed) < 1000000000ull) return prev;
+    int r = 1;
+    if (s2a_debug_entries_open()) {
+        char b[PROP_VALUE_MAX] = {0};
+        __system_property_get("debug.s2a.composer_vsync", b);
+        if (b[0] == '0' && b[1] == '\0') r = 0;
+    }
+    atomic_store_explicit(&at, now, memory_order_relaxed);
+    if (atomic_exchange_explicit(&v, r, memory_order_relaxed) != r)
+        fprintf(stderr, "[s2a] 合成器硬件节拍=%d\n", r);
+    return r;
+#endif
+}
+
 // 懒启动时的用户回调：计拍/槽位记账已在节拍派发层统一做，这里不重复记账。
 static void link_tick(void *user, double target_at, uint64_t tick_n, void *frame) {
     (void)user; (void)target_at; (void)tick_n; (void)frame;
 }
 
+static int composer_period_in_60hz(uint64_t live) {
+    return live >= 16400000ull && live <= 16900000ull;
+}
+
 int s2a_android_link_active(void) {
     if (!link_enabled()) {
-        // 门关掉时收节拍省电——只收 link 助手自己开起来的源；别的契约消费者（nvn_vsync_start
-        // 直达）开的源不受 link 门管辖，不动它。
-        if (atomic_load(&g_running) && g_fn == link_tick) nvn_vsync_stop();
+        // 门关掉时收节拍省电——只在合成器也没在用 link_tick 节拍源时停掉，避免互杀。
+        if (!composer_vsync_enabled() && atomic_load(&g_running) && g_fn == link_tick) nvn_vsync_stop();
         return 0;
     }
     return !atomic_load(&g_link_broken);
+}
+
+int s2a_android_composer_wait_vsync(uint64_t timeout_ns) {
+    pthread_once(&g_conds_once, conds_init);
+    if (!composer_vsync_enabled()) {
+        atomic_store_explicit(&g_composer_ineligible, 0, memory_order_release);
+        atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+        pthread_mutex_lock(&g_lk_mu);
+        g_composer_tick = 0;
+        pthread_mutex_unlock(&g_lk_mu);
+        if (!link_enabled() && atomic_load(&g_running) && g_fn == link_tick) nvn_vsync_stop();
+        return 0;
+    }
+    if (atomic_load(&g_link_broken) || atomic_load(&g_composer_ineligible)) return 0;
+    if (!atomic_load(&g_running)) {
+        char why[96] = "";
+        if (nvn_vsync_start(0, link_tick, NULL, why, sizeof why)) {
+            atomic_store(&g_link_broken, 1);
+            fprintf(stderr, "s2a: vsync 节拍源不可用（%s），合成器回退内置 60Hz 计时\n", why);
+            return 0;
+        }
+    }
+    uint64_t live = atomic_load_explicit(&g_live_period_ns, memory_order_acquire);
+    if (live == 0) return 0;  // 前几拍收敛期间回退内置计时器，后台 ALooper 不阻塞收拍
+    if (live < 14000000ull) {
+        atomic_store_explicit(&g_composer_ineligible, 1, memory_order_release);
+        atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+        fprintf(stderr, "[s2a] 合成器硬件节拍跳过高刷屏：period=%llu ns\n", (unsigned long long)live);
+        if (!link_enabled() && g_fn == link_tick) nvn_vsync_stop();
+        return 0;
+    }
+    if (!composer_period_in_60hz(live)) {
+        // 加载卡顿/降频导致周期临时偏慢（如 33ms）时不置 ineligible、不杀节拍线程，恢复 60Hz 后自动重锁
+        atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+        pthread_mutex_lock(&g_lk_mu);
+        g_composer_tick = 0;
+        pthread_mutex_unlock(&g_lk_mu);
+        return 0;
+    }
+    struct timespec ts;
+    vs_deadline_ts(timeout_ns, &ts);
+    int ok = 0;
+    pthread_mutex_lock(&g_lk_mu);
+    if (g_composer_tick == 0) g_composer_tick = atomic_load(&g_tick);
+    while (!atomic_load_explicit(&g_stop, memory_order_acquire) &&
+           atomic_load(&g_tick) <= g_composer_tick) {
+        if (pthread_cond_timedwait(&g_lk_cv, &g_lk_mu, &ts) == ETIMEDOUT) break;
+    }
+    if (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
+        uint64_t cur = atomic_load(&g_tick);
+        if (cur > g_composer_tick) {
+            g_composer_tick = cur;  // 迟到时跳过积压拍，不突发连发
+            uint64_t now_live = atomic_load_explicit(&g_live_period_ns, memory_order_acquire);
+            if (composer_period_in_60hz(now_live)) {
+                ok = 1;
+                if (!atomic_exchange_explicit(&g_composer_locked_logged, 1, memory_order_relaxed))
+                    fprintf(stderr, "[s2a] 合成器硬件节拍已锁定：period=%llu ns\n", (unsigned long long)now_live);
+            } else if (now_live > 0 && now_live < 14000000ull) {
+                atomic_store_explicit(&g_composer_ineligible, 1, memory_order_release);
+                atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+                fprintf(stderr, "[s2a] 合成器硬件节拍跳过高刷屏：period=%llu ns\n", (unsigned long long)now_live);
+            } else {
+                atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+                g_composer_tick = 0;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lk_mu);
+    if (atomic_load(&g_composer_ineligible) && !link_enabled() && g_fn == link_tick) nvn_vsync_stop();
+    return ok;
+}
+
+uint64_t s2a_android_composer_vsync_period_ns(void) {
+    if (!composer_vsync_enabled() || atomic_load(&g_link_broken) ||
+        atomic_load(&g_composer_ineligible) || !atomic_load(&g_running))
+        return 0;
+    uint64_t live = atomic_load_explicit(&g_live_period_ns, memory_order_acquire);
+    return composer_period_in_60hz(live) ? live : 0;
 }
 
 int s2a_android_link_wait_tick(int vsyncs, uint64_t timeout_ns) {
@@ -404,4 +515,10 @@ int s2a_android_link_wait_tick(int vsyncs, uint64_t timeout_ns) {
 void s2a_android_link_stop(void) {
     nvn_vsync_stop();
     atomic_store_explicit(&g_live_period_ns, 0, memory_order_release);
+    atomic_store_explicit(&g_composer_ineligible, 0, memory_order_release);
+    atomic_store_explicit(&g_composer_locked_logged, 0, memory_order_relaxed);
+    pthread_once(&g_conds_once, conds_init);
+    pthread_mutex_lock(&g_lk_mu);
+    g_composer_tick = 0;
+    pthread_mutex_unlock(&g_lk_mu);
 }
