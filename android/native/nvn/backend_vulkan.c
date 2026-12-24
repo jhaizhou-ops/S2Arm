@@ -7787,6 +7787,7 @@ static int spv_req_have(int req) {
     case SPV_REQ_DESCRIPTOR_INDEXING: return g.dev->descriptor_indexing_enabled;
     case SPV_REQ_TBUF_INDEXING: return g.dev->tbuf_array_indexing_enabled;
     case SPV_REQ_TRANSFORM_FEEDBACK: return g.dev->transform_feedback_enabled;
+    case SPV_REQ_VIEWPORT_INDEX_LAYER: return g.dev->shader_viewport_index_layer_enabled;
     case SPV_REQ_FLOAT16: case SPV_REQ_INT64: case SPV_REQ_FLOAT64: case SPV_REQ_INT8:
     case SPV_REQ_FLOAT_CONTROLS: case SPV_REQ_16BIT_STORAGE: case SPV_REQ_8BIT_STORAGE:
     case SPV_REQ_SBC_CLASS: case SPV_REQ_POST_DEPTH: case SPV_REQ_MULTIVIEW:

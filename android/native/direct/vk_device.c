@@ -863,6 +863,11 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
     // VK_EXT_memory_budget：只读 heap usage/budget 监控（暂存预触只读余量，不参与淘汰）。
     out->memory_budget_enabled = has_device_extension(out->physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (out->memory_budget_enabled) device_ext[device_ext_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    // VK_EXT_shader_viewport_index_layer：让预编库里声明 ShaderViewportIndexLayerEXT (5254) 的着色器通过合规检查，不再退回现编。
+    out->shader_viewport_index_layer_enabled =
+        has_device_extension(out->physical, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME);
+    if (out->shader_viewport_index_layer_enabled)
+        device_ext[device_ext_count++] = VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME;
     // VK_KHR_pipeline_executable_properties：诊断用，扩展列出且特性 pipelineExecutableInfo 为真才开（开了本身不改建管线；
     //   带不带 CAPTURE_STATISTICS 由后端 nvk_pipe_stats 定）。真机 12-17：缺口约 2.8 GB 读码只剩每条管线的私有内存，要驱动自报来对账
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pexec = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};

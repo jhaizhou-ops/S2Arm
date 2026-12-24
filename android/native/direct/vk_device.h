@@ -133,6 +133,7 @@ struct s2a_vk_device {
     uint32_t device_extension_count;
     int pipe_exec_props_enabled;   // VK_KHR_pipeline_executable_properties 已启用（pipelineExecutableInfo）：建管线可带 CAPTURE_STATISTICS 读驱动自报的寄存器 / 私有内存（诊断）
     int memory_budget_enabled;   // VK_EXT_memory_budget 已启用（只读 heap usage/budget 监控；不参与淘汰）
+    int shader_viewport_index_layer_enabled;   // VK_EXT_shader_viewport_index_layer 已启用（SPIR-V 能力 5254）
     // descriptor indexing 仅建可选设备能力；编译器的 non-uniform profile 仍独立关闭。
     // ext_state: -1 枚举失败（未知），0 未列出，1 列出。后续位为物理设备支持，不等于启用。
     int descriptor_indexing_ext_state, descriptor_indexing_enabled;
