@@ -1622,6 +1622,20 @@ static struct {
 static unsigned g_sup_c_hits;
 unsigned rp_test_sup_hits(void) { return g_sup_c_hits; }
 #endif
+#ifndef S2A_REPLAY_LINKED
+#pragma weak rp_sparse_epoch
+#endif
+static inline uint64_t sparse_epoch(void) {
+#ifndef S2A_REPLAY_LINKED
+    if (!rp_sparse_epoch) return 0;   // 独立绘制夹具没有 rp_res.c
+#endif
+    return rp_sparse_epoch();
+}
+// 空槽、数组占位、出库声明回退都不能替代一张已明确拒绝的贴图。按一次实际操作计跳过。
+static void sparse_skip(int compute) {
+    nvn_unimpl_count_only("sparse", compute ? "dispatch" : "draw");
+    g_skips++;
+}
 static int skip(const char *why, const void *rec) {
     nvn_unimpl("draw", why, rec); g_skips++;
     if (g_log_left) { g_log_left--; char b[96]; snprintf(b, sizeof b, "跳过一笔：%s", why); nvn_plat_log(NVN_PLAT_LOG_INFO, "draw", b); }
@@ -3708,6 +3722,7 @@ afbc_draw_rebind:;
     } else rp_view_pin_begin();
     // 中断、切换现编程序或关闭诊断开关的这一笔不会发布取了一半的槽。
     g_prebind.cmd = NULL;
+    const uint64_t sparse0 = sparse_epoch();
     const int stx = same_tex(g_prog, g_log_left != 0, lib_retry);
     static nvn_gpu_view tv_was[RP_PROG_STAGES][RP_PROG_ENT_MAX]; static nvn_gpu_samp ts_was[RP_PROG_STAGES][RP_PROG_ENT_MAX];
     if (stx == 1 && g_sm_mode == 2) { memcpy(tv_was, tv, sizeof tv_was); memcpy(ts_was, ts, sizeof ts_was); }
@@ -3787,6 +3802,7 @@ afbc_draw_rebind:;
         }
         if (e->src_kind == NVN_RB_TEXP || e->src_kind == NVN_RB_SAMPP) {   // 整池数组：池快照（取法见 pool_table_resolve，计算派发共用）
             const char *why = pool_table_resolve(c, g_prog, st, i, pool_row(st));
+            if (why && sparse0 != sparse_epoch()) { sparse_skip(0); goto draw_done; }
             if (why) { skip(why, rec); goto draw_done; }
             continue;
         }
@@ -3797,6 +3813,7 @@ afbc_draw_rebind:;
         }
         if (e->src_kind == NVN_RB_IMG) {   // 图形阶段存储图像：与计算派发同一解析（image_resolve），句柄取这一阶段 BindImage 的槽
             const char *why = image_resolve(c, g_prog, st, i, st, &tv[st][i], &g_gimg_snap[st][i]);
+            if (why && sparse0 != sparse_epoch()) { sparse_skip(0); goto draw_done; }
             if (why) {
                 const struct rp_prog *np = lib_fallback_graphics(g_prog, &lib_retry, prim, rt, prebind);   // 出库版声明与实绑不符：身份标坏换现编版，同一笔重绑
                 if (np) { g_prog = np; rp_pso_dirty = 1; goto draw_replace; }
@@ -3892,6 +3909,7 @@ afbc_draw_rebind:;
         }
     }
     { struct rp_view_track t; const int tr = rp_view_track_end_ctx(res_ctx, &t);
+      if (sparse0 != sparse_epoch()) { sparse_skip(0); goto draw_done; }
       if (stx == 1 && g_sm_mode == 2 && rp_res_thread_uploads() != up0) {
           uint64_t rp_res_thread_upload_last(int *how); uint64_t rp_res_thread_upload_prevser(void); void rp_res_thread_upload_late(int *all_proven, uint64_t *min_prev_clean, uint64_t *min_ev);
           int how = 0, all_proven = 0; const uint64_t ser = rp_res_thread_upload_last(&how);
@@ -4111,7 +4129,10 @@ compared_textures:
                                                           color_write_mask, pass_slot_mask(1), 1, g_layer_cur, 1, rec);
         cold_active = cold_prepare(c, &recipe, &direct);
     }
-    if (!rp_pass_begin(c)) { skip("pass_begin_failed", rec); goto draw_done; }
+    if (!rp_pass_begin(c)) {
+        if (sparse0 != sparse_epoch()) sparse_skip(0); else skip("pass_begin_failed", rec);
+        goto draw_done;
+    }
     pass_store_note();
     if (afbc_before != afbc_generation()) goto afbc_draw_retry;
     DT(RP_PERF_D_PASS);   // 开通道单独记；打印时与取管线合成原来那一项，另出一行细分
@@ -4727,6 +4748,7 @@ static const char k_cs_skipped[] = "", k_cs_rebind[] = "";
 static const char *compute_views(nvn_gpu_cmd c, const struct rp_prog **pgp, int st, int *lib_retry, nvn_gpu_view *tv, nvn_gpu_samp *ts,
                                  tex_t *img_snap, const tex_t **images, const void *rec) {
     const struct rp_prog *pg = *pgp;
+    const uint64_t sparse0 = sparse_epoch();
     uint32_t arr_n = 0;   // 计算阶段数组的平铺起点（pi=0；g_aoff[0] 与 bind_stage_at 的 pi=0 对齐）
     for (uint32_t i = 0; i < pg->nent[0]; i++) { const nvn_gpu_layout_ent *e = &pg->ent[0][i];
         if (e->src_kind == NVN_RB_TBUF || e->src_kind == NVN_RB_TBUFU) {
@@ -4748,6 +4770,7 @@ static const char *compute_views(nvn_gpu_cmd c, const struct rp_prog **pgp, int 
         }
         if (e->src_kind == NVN_RB_IMG) {
             const char *why = image_resolve(c, pg, 0, i, st, &tv[i], &img_snap[i]);
+            if (why && sparse0 != sparse_epoch()) { sparse_skip(st == 5); return k_cs_skipped; }
             if (why) {
                 const struct rp_prog *np = lib_fallback_compute(pg, lib_retry);   // 出库版声明与实绑不符：身份标坏换现编版，同一笔重绑
                 if (np) { *pgp = np; return k_cs_rebind; }
@@ -4758,6 +4781,7 @@ static const char *compute_views(nvn_gpu_cmd c, const struct rp_prog **pgp, int 
         }
         if (e->src_kind == NVN_RB_TEXP || e->src_kind == NVN_RB_SAMPP) {   // 整池数组（#1594 片 8）：与绘制同一个取池快照函数，表挂在 g_ptd 的计算阶段那一行
             const char *why = pool_table_resolve(c, pg, 0, i, pool_row(st));
+            if (why && sparse0 != sparse_epoch()) { sparse_skip(st == 5); return k_cs_skipped; }
             if (why) return why;
             continue;
         }
@@ -4850,6 +4874,7 @@ static const char *compute_views(nvn_gpu_cmd c, const struct rp_prog **pgp, int 
             if (tv[i] && !ts[i] && pg->sampler_unused[0][i]) ts[i] = rp_sampler_for_query();
         }
     }
+    if (sparse0 != sparse_epoch()) { sparse_skip(st == 5); return k_cs_skipped; }
     return NULL;
 }
 
@@ -5072,6 +5097,7 @@ static const char *image_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi
     uint64_t h = rp_S.img[stage][e->src_reg];
     tex_t snap; view_t view; int has_view;
     if (!rp_tex_snap_by_id((int)(h & 0xFFFFF), &snap, &view, &has_view)) return IMGW(1);
+    if (rp_sparse_blocked(&snap)) return IMGW(1);
     uint32_t format = has_view && view.set_format ? (uint32_t)view.format : (uint32_t)snap.d.format, vfmt;
     { const char *why = image_view_format(format, rp_prog_dtt(pg, pi)[i], rp_prog_dcls(pg, pi)[i], rp_prog_difmt(pg, pi)[i], &vfmt); if (why) return gfx ? image_why_graphics(why) : why; }
     { uint32_t a = rp_storage_srgb_alias(vfmt); if (a) vfmt = a; }   // sRGB 贴图按同位宽 UNORM 视图写（后端能力位见 rp_storage_srgb_alias）
