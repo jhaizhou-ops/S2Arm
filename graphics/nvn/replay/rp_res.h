@@ -217,6 +217,7 @@ nvn_gpu_pool_table rp_pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t n, 
 struct rp_image_pool_decl {
     uint8_t access, difmt;
     uint32_t dummy_format;
+    const char *(*format)(uint32_t have, uint8_t dtt, uint8_t dcls, uint8_t difmt, uint32_t *want);
     nvn_gpu_pool_item (*resolve)(nvn_gpu_cmd c, int id, uint8_t dtt, uint8_t dcls, uint8_t difmt);
 };
 nvn_gpu_pool_table rp_image_pool_table(nvn_gpu_cmd c, int base, uint32_t n, uint8_t dtt, uint8_t dcls,
@@ -224,6 +225,7 @@ nvn_gpu_pool_table rp_image_pool_table(nvn_gpu_cmd c, int base, uint32_t n, uint
 // 返回具名错误则本笔不能建表。永久缺存储能力记账后留空槽（*out == NULL）。
 const char *rp_image_pool_view(const tex_t *t, const view_t *v, nvn_gpu_cmd c, nvn_gpu_view *out);
 void rp_image_pool_mark_writes(nvn_gpu_pool_table table);
+int rp_image_pool_register_tbuf_writes(nvn_gpu_pool_table table);
 // 这张贴图的内容从此以 GPU 为准（当了渲染目标 / 被拷贝写 / 被着色器写）：不再从游戏内存重传。
 void rp_tex_mark_gpu_written(const tex_t *t);
 // 提交末尾（这次提交里的 GPU 写都录完之后，rp_exec.c 交主段前）：GPU 写进「CPU 可见」贴图的内容要落回游戏内存的，各级拷进暂存缓冲（rp_res.c gland_*）。线程：[提交]

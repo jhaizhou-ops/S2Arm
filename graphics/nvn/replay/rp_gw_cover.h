@@ -7,7 +7,7 @@
 
 // off/len 是镜像持有的完整区间；copy_len 是从 off 起需要回写到客体的字节数。只在同次提交、同一镜像内合并。
 // st/lg：nvk_land_check 开时登记那刻的脏页代号与池落地代号（合并登记取最早的）；sources：登记来源（安卓诊断，见 rp_buf_gpu_write_note_source）
-struct gpu_write { uint64_t off, len, id; uint8_t mi, landing, sources, compute_only; uint64_t sub, copy_len; uint64_t st; uint32_t lg; };
+struct gpu_write { uint64_t off, len, id; uint8_t mi, landing, sources, compute_only; uint64_t sub, fence, copy_len; uint64_t st; uint32_t lg; struct tbuf_baseline *baseline; };   // 整池存储纹素写独有：派发前的镜像字节
 
 // 有效前提：仅在持 g_bmu 的同一次解析内、针对同一份镜像、期间登记表不变、且按页地址递增查询。
 // end 之前已走过的覆盖段可以跳过；若 next > end，则 [end,next) 没有登记。
@@ -25,7 +25,7 @@ static inline int gw_covers(struct gw_cursor *cursor, const struct gpu_write *wr
         uint64_t end = lo, next = UINT64_MAX;
         for (int i = 0; i < count; i++) {
             const struct gpu_write *w = &writes[i];
-            if (w->mi != mi) continue;
+            if (w->mi != mi || w->baseline) continue;   // 整池纹素只登记了可能写的范围，不能证明整页归 GPU
             if (w->off <= lo) {
                 if (w->off + w->len > end) end = w->off + w->len;
             } else if (w->off < next) {

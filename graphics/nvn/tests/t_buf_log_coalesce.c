@@ -155,6 +155,7 @@ void rp_perf_add(int index, uint64_t value) { (void)index; (void)value; }
 uint64_t rp_sub_serial(void) { return g_sub_ser; }
 uint64_t rp_sub_fence(void) { return g_sub_f; }
 int rp_fence_done(uint64_t f) { (void)f; return 1; }
+nvn_gpu_rc nvn_gpu_fence_wait(uint64_t v, uint64_t timeout_ns, nvn_gpu_err *err) { (void)v; (void)timeout_ns; (void)err; return (nvn_gpu_rc){NVN_GPU_OK}; }
 int rp_pass_is_open(void) { return 0; }
 uint64_t rp_pool_mirror_epoch(const uint8_t *mem, uint64_t size) { (void)mem; (void)size; return 1; }
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last) { (void)last; return (nvn_gpu_cmd)(uintptr_t)0x1; }

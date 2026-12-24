@@ -39,7 +39,7 @@
 extern "C" {
 #endif
 
-#define NVN_GPU_CONTRACT_VERSION 35   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
+#define NVN_GPU_CONTRACT_VERSION 36   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
 /* 定稿 #1（调用形式）：链接期直接调用 nvn_gpu_*。每个平台构建只链一个后端，Metal 3 / 4 的选择留在 Metal 后端内部。
    理由：零间接、可内联；同进程 A/B 对照没有真实消费者，不为它新增注册实体（vickwv 同意）。 */
 
@@ -157,6 +157,7 @@ enum {
                                       //   （只拷得出深度面）、D24（深度面高 8 位未定义）。后端 copy_tex_buf 拒收的格式一定没有这一位（两处用同一个判断）
     NVN_GPU_FMT_CLEAR_FOLD = 1u << 11, // 同格式清图与附件载入清除保留相同的分量和值。
     NVN_GPU_FMT_BLIT = 1u << 12,      // v31 规范值第 12 位（第 11 位是 CLEAR_FOLD）；S2Harmony 现用第 11 位，反向对齐时改到 12：同格式两端的缩放拷贝（nvn_gpu_blit）画得了：颜色要 blit 源 / 目标与线性过滤
+    NVN_GPU_FMT_STORAGE_TBUF = 1u << 13, NVN_GPU_FMT_STORAGE_TBUF_ATOMIC = 1u << 14,   // 缓冲视图能力，独立于图像
 };
 typedef struct {
     void *host_device;       // 平台层已建好的设备（定稿 A2：后端不另建设备）。Apple：平台给的 MTLDevice 指针；安卓：Prepare 按 profile 建好的设备上下文（含 enabled 记录）
@@ -270,7 +271,7 @@ nvn_gpu_rc nvn_gpu_view_create(nvn_gpu_tex t, const view_t *v, nvn_gpu_view *out
 nvn_gpu_rc nvn_gpu_view_create_color_attachment(nvn_gpu_tex t, const view_t *v, nvn_gpu_view *out, nvn_gpu_err *err);
 // 缓冲视图（TBUF / IMAGE_TBUF 的唯一绑定形态，#784 定稿 11-06）：格式来自着色器句柄解析到的 NVN 贴图对象（target = BUFFER，游戏 nvnTextureBuilderSetFormat /
 //   SetSize1D 定的 d.format / d.width），由核心经 texture pool 解析后传进来、按「存储 + 格式」缓存复用；SPIR-V 的 ImageFormat=Unknown 不承载格式，后端不从着色器猜。
-//   约束：nvn_format 用作 TBUF 须有 NVN_GPU_FMT_SAMPLE、用作 IMAGE_TBUF 须有 NVN_GPU_FMT_STORAGE（Vulkan：UNIFORM / STORAGE_TEXEL_BUFFER 格式特性）；
+//   约束：nvn_format 用作 TBUF 须有 NVN_GPU_FMT_SAMPLE、用作整池 IMAGE_TBUF 须有 NVN_GPU_FMT_STORAGE_TBUF（Vulkan：UNIFORM / STORAGE_TEXEL_BUFFER 格式特性）；
 //   off 满足设备的纹素缓冲偏移对齐（Vulkan minTexelBufferOffsetAlignment），bytes / 元素字节 ≤ 纹素缓冲元素上限（maxTexelBufferElements）。
 //   出错：缺能力 → NVN_GPU_E_UNSUPPORTED；越界 / 不对齐 → NVN_GPU_E_ARG；不许悄悄换格式或截断。线程：[任意]
 nvn_gpu_rc nvn_gpu_view_create_buf(nvn_gpu_buf b, uint64_t off, uint64_t bytes, uint32_t nvn_format, nvn_gpu_view *out, nvn_gpu_err *err);
@@ -297,7 +298,7 @@ nvn_gpu_rc nvn_gpu_tex_upload_blocklinear(nvn_gpu_cmd c, nvn_gpu_tex t, uint32_t
 
 // ---------- 着色器布局（定稿 A1：完整反射过下沿） ----------
 typedef enum { NVN_GPU_SH_VS = 0, NVN_GPU_SH_FS = 1, NVN_GPU_SH_GS = 2, NVN_GPU_SH_TCS = 3, NVN_GPU_SH_TES = 4, NVN_GPU_SH_CS = 5 } nvn_gpu_stage;   // = NVN 阶段号
-enum { NVN_GPU_ACC_R = 1, NVN_GPU_ACC_W = 2, NVN_GPU_ACC_RW = 3 };
+enum { NVN_GPU_ACC_R = 1, NVN_GPU_ACC_W = 2, NVN_GPU_ACC_RW = 3, NVN_GPU_ACC_ATOMIC = 4 };   // ATOMIC：存储纹素缓冲另需原子格式能力
 // 一个绑定项。set / binding 是编译器写进 blob 的原值（安卓现行 direct ABI 是四个 set；Metal 不用 set，用 aid = 参数缓冲序号）。
 // 消费方（后端）不许改写已编 blob 的 set / binding（例：私自改成每阶段一个 set）；对不上就报 NVN_GPU_E_LAYOUT。
 typedef struct {
@@ -486,10 +487,11 @@ typedef struct {
 // 图像类型由 dummy_view 的目标和数值类别确定。所有非空句柄创建时均须存活；创建成功后由快照保活。
 // 描述符表尾额外有一个 dummy（下标 count），着色器须将越界 ID 限到 count；容量检查须包含这个表尾。
 // 快照不可原地更新，换表先创建新快照；bind 后 release 不影响该命令段，资源至少活到段完成或 abort。
+// STORAGE_TBUF 只供计算阶段，表尾用专属可写缓冲视图；与采样零缓冲隔离。
 // STORAGE_IMAGE 只供计算阶段。必须提供独立的可写单级占位图像，绝不能借用采样零贴图。设备能力或上限不足明确返回 UNSUPPORTED。
 // create / release 线程：[任意]；bind 线程：[提交]，失败记该 cmd 的粘滞错误。布局来源须为 NVN_RB_TEXP / NVN_RB_SAMPP / NVN_RB_IMGP，
 // 布局 count 等于池 count + 1；当前布局 count 为 16 位，超过其可表达上限要具名拒绝。
-enum { NVN_GPU_POOL_IMAGE = 1, NVN_GPU_POOL_SAMPLER = 2, NVN_GPU_POOL_IMAGE_TBUF = 3, NVN_GPU_POOL_STORAGE_IMAGE = 4 };
+enum { NVN_GPU_POOL_IMAGE = 1, NVN_GPU_POOL_SAMPLER = 2, NVN_GPU_POOL_IMAGE_TBUF = 3, NVN_GPU_POOL_STORAGE_IMAGE = 4, NVN_GPU_POOL_STORAGE_TBUF = 5 };
 enum { NVN_GPU_POOL_EMPTY = 0, NVN_GPU_POOL_READY = 1, NVN_GPU_POOL_UNAVAILABLE = 2 };
 typedef struct {
     uint32_t state;
@@ -576,6 +578,7 @@ static inline int nvn_gpu_readback_next(const nvn_gpu_readback_mask *mask, uint6
 enum {
     NVN_GPU_LAND_CS_SSBO = 1u << 0, NVN_GPU_LAND_CS_PREFIX = 1u << 1,
     NVN_GPU_LAND_COPY = 1u << 2, NVN_GPU_LAND_IMAGE = 1u << 3, NVN_GPU_LAND_OTHER = 1u << 4,
+    NVN_GPU_LAND_POOL_TBUF = 1u << 5,   // 动态索引，必须保护登记后的 CPU 写（含部分页）
 };
 // Optional replay probes, installed for the lifetime of a backend session.
 struct nvn_gpu_diag_hooks {

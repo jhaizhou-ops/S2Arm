@@ -364,7 +364,7 @@ static int parse_binding_list(struct s2a_jv bindings, int v2, struct fd_stage *s
               struct s2a_jv cnt = { NULL, 0 }, tmp; uint32_t cnt_v = 0;
               const int stage_idx = nvn_vk_program_graphics_stage_index(dst->stage);
               if (s2a_jv_str(pool, pool_text, sizeof pool_text)) return fail(why, why_size, "invalid pool array binding");
-              if (!strcmp(pool_text, "image"))
+              if (!strcmp(pool_text, "image") || !strcmp(pool_text, "buffer-image"))
                   return fail(why, why_size, "graphics storage image pool is not implemented");
               const int is_buf = !strcmp(pool_text, "buffer-texture");
               if ((!is_buf && strcmp(pool_text, "texture") && strcmp(pool_text, "sampler")) ||
@@ -884,7 +884,7 @@ static int compute_const_sampler(struct s2a_jv b, struct s2a_jv csamp, int v2, i
     if (compute_u32(us, ubo_slot) || *ubo_slot >= 16u || compute_u32(uo, ubo_off) || *ubo_off > 0xffffu || (*ubo_off & 3u)) return -1;
     return 1;
 }
-/* 整池数组绑定（pool = "texture" / "sampler" / "image"）：整个 NVN 贴图池 / 采样器池当一个描述符数组（编译器 ResolvePoolSlots，
+/* 整池数组绑定（pool = "texture" / "sampler" / "image" / "buffer-image"）：整个 NVN 贴图池 / 采样器池当一个描述符数组（编译器 ResolvePoolSlots，
  * 着色器按运行时下标取句柄、追不到槽时的回退）。合同与图形阶段同一份（nvn_vk_program_parse 的 pool 分支）：只认 v2 的贴图或存储图像绑定、
  * 不带任何槽位来源，count 是池长 2..0xfffe（布局项 count 是 16 位，还要一项表尾 dummy）；计算侧另要求 stage 是 cs，
  * 且不带存储来源字段 / 每组字节数。形状不对整份拒，不退化成「从槽 0 起的数组」。返回 NULL = 已填好 dst，否则是拒绝原因。 */
@@ -895,9 +895,10 @@ static const char *compute_pool_binding(struct s2a_jv b, struct s2a_jv pool, int
         "bytesPerGroup" };                                                            /* spill */
     char text[16];
     struct s2a_jv extra;
-    if (s2a_jv_str(pool, text, sizeof text) || (strcmp(text, "texture") && strcmp(text, "sampler") && strcmp(text, "image")))
+    if (s2a_jv_str(pool, text, sizeof text) || (strcmp(text, "texture") && strcmp(text, "sampler") && strcmp(text, "image") && strcmp(text, "buffer-image")))
         return "compute pool array: unknown pool kind";
-    const int image = !strcmp(text, "image");
+    const int buffer = !strcmp(text, "buffer-image");
+    const int image = buffer || !strcmp(text, "image");
     if (!v2) return "compute pool array needs a v2 result";
     if (dst->kind != (image ? 3 : 2) || dst->is_support) return "compute pool array kind mismatch";
     if (!compute_string_is(b, "stage", "cs")) return "compute pool array binding stage is not cs";
@@ -907,18 +908,19 @@ static const char *compute_pool_binding(struct s2a_jv b, struct s2a_jv pool, int
     const int has_rw = !s2a_jv_obj_find(b, "rw", &extra);
     if (image) {
         const struct image_slot *slot = stage_image_slot(stage, (uint32_t)dst->set, (uint32_t)dst->binding);
-        if (compute_string_is(b, "source", "buffer-image") || (slot && slot->storage_buffer == 1))
-            return "buffer storage image pool is not implemented";
         struct s2a_jv source;
-        if (!s2a_jv_obj_find(b, "source", &source) && !compute_string_is(b, "source", "image"))
+        if (!s2a_jv_obj_find(b, "source", &source) && !compute_string_is(b, "source", buffer ? "buffer-image" : "image"))
             return "compute storage image pool source invalid";
-        if (!slot || slot->storage_buffer != 0 || !slot->decl.known || slot->decl.cls > 2 || slot->decl.format >= 40)
+        if (!slot || slot->storage_buffer != buffer || !slot->decl.known || slot->decl.cls > 2 || slot->decl.format >= 40)
             return "compute storage image pool declaration invalid";
         // 越界索引夹到表尾。SPIR-V 必须也声明占位项，否则写会落在最后一张真实贴图。
         if (slot->storage_count != count + 1)
             return "compute storage image pool array length mismatch";
         int rw = 1;   // 缺少读写事实时按可写处理，不漏记首写
         if (has_rw && s2a_jv_bool(extra, &rw)) return "compute storage image pool rw is not a boolean";
+        if (buffer && slot->storage_atomic && !rw) return "compute atomic storage image pool requires write access";
+        dst->texel_buffer = (uint8_t)buffer;
+        dst->storage_atomic = buffer && slot->storage_atomic;
         dst->storage_writable = (uint8_t)rw;
     } else if (has_rw) return "compute pool array binding carries a slot or storage source field";
     dst->pool = (uint8_t)(image ? 3 : strcmp(text, "texture") ? 2 : 1);

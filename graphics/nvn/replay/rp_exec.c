@@ -57,8 +57,10 @@ struct occ_ev { uint32_t pos; uint32_t report; uint64_t addr; };   // 遮挡计�
 struct gw_ev { uint64_t pool_key, id, readback_plus_one; };   // 本段里 GPU 写进池的一段（rp_buf_gpu_write_note 的登记）
 struct sub { struct ts_segment *ts_head, *ts_current; uint32_t refs; /* 录制者/末段回调持一引用，每个 mid 回调另持一引用。 */
              struct post *p; int n, cap, nfx; /* nfx：p 里时间戳报告以外的条数 */ uint64_t t_commit, frame; struct occ_ev *oe; int noe, oecap; uint64_t fence; struct gw_ev *gw; int ngw, gwcap; uint64_t readback_bytes;
+    int gw_batch, gw_tentative;   // gw_batch：0 无窗口，1 登记中，-1 失败。末尾 gw_tentative 项可以撤销
+    int gw_incomplete, gw_pool_tbuf;
     unsigned idle_cuts;   // 本次客体提交已用的空闲早交次数，随 sub 分配清零
-    uint64_t *oc; uint32_t noc, occ_base; int gw_incomplete;   // oc：中途交过段的提交，各段的遮挡槽结果按整次提交的槽号攒在这里（没拆过为 NULL）；occ_base：最后一段的第一个槽号
+    uint64_t *oc; uint32_t noc, occ_base;   // oc：中途交过段的提交，各段的遮挡槽结果按整次提交的槽号攒在这里（没拆过为 NULL）；occ_base：最后一段的第一个槽号
     struct sub_cb { void (*fn)(void *arg, int ok); void *arg; } *cb; int ncb, cbcap; int cb_ok, executed; };   // cb：整次提交做完后要跑的回调（rp_sub_defer）；cb_ok：提交成功（sub_done 记）
 // 分时读数（上屏那边每 5 秒取走一次清零）：一次队列提交里回放花的、交给后端花的、游戏等围栏花的、段从提交到完成隔了多久
 // 回放层只从这里取时刻。宿主单测（android/tests/replay_exec_time_test.c）把本文件整个编进测试 TU 时先定义
@@ -414,6 +416,8 @@ uint64_t nvn_gpu_cmd_dispatch_count(nvn_gpu_cmd c) __attribute__((weak));
 #pragma weak nvn_gpu_readback_dirty_put
 #pragma weak rp_buf_gpu_write_land_masked
 #pragma weak rp_buf_gpu_write_note_ssbo
+#pragma weak rp_buf_tbuf_seal
+#pragma weak nvn_gpu_barrier
 unsigned nvn_gpu_cmd_pass_cut_why(nvn_gpu_cmd c) __attribute__((weak));
 
 static int compare_write_ref(const void *a, const void *b) {
@@ -422,7 +426,10 @@ static int compare_write_ref(const void *a, const void *b) {
     return (x->id > y->id) - (x->id < y->id);
 }
 static void sub_record_readback(struct sub *s, nvn_gpu_cmd c) {
-    if (!s || !s->ngw || !nvn_gpu_readback_record) return;
+    if (!s || !s->ngw) return;
+    // 先录强制读回，与可选读回开关、缓存类型、暂存槽余量无关。后续提交的写必须等传输读完。
+    if (s->gw_pool_tbuf && rp_buf_tbuf_seal(c, rp_sub_serial())) nvn_gpu_barrier(c, 0);
+    if (!nvn_gpu_readback_record) return;
     if (nvn_gpu_readback_cmd_enabled ? !nvn_gpu_readback_cmd_enabled(c) :
         (!nvn_gpu_readback_enabled || !nvn_gpu_readback_enabled())) return;
     const uint32_t count = (uint32_t)s->ngw;
@@ -1466,10 +1473,34 @@ static void post_event(volatile uint32_t *val, uint32_t mode, uint32_t v) {
 int s2a_test_fail_gw_alloc;
 #endif
 void rp_rec_gw(uint64_t addr, uint64_t bytes, uint64_t row, uint32_t rows, uint32_t images) __attribute__((weak));   // 逐帧记录（rp_draw.c）：只编回放核一部分的单测不链它
-static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_bytes, uint64_t row, uint64_t image,
-                               uint32_t rows, uint32_t images, unsigned source, nvn_gpu_buf mirror, uint64_t mirror_off) {
+int rp_dispatch_writes_begin(void) {
     struct rp_rec *const R = rp_rec_cur;
-    __atomic_store_n(&g_wrote_since_wait, 1, __ATOMIC_RELEASE);
+    if (!g_sub || g_sub->gw_batch) return 0;
+    g_sub->gw_batch = 1;
+    return 1;
+}
+static void gw_rewind(struct sub *s, int start) {
+    while (s->ngw > start) {
+        struct gw_ev v = s->gw[--s->ngw];
+        rp_buf_gpu_write_land(v.pool_key, v.id, 0);
+    }
+}
+int rp_dispatch_writes_end(int commit) {
+    struct rp_rec *const R = rp_rec_cur;
+    struct sub *s = g_sub;
+    if (!s || !s->gw_batch) return 0;
+    const int count = s->gw_tentative;
+    if (s->gw_batch < 0) commit = 0;
+    if (!commit) gw_rewind(s, s->ngw - count);
+    else if (count) __atomic_store_n(&g_wrote_since_wait, 1, __ATOMIC_RELEASE);
+    s->gw_batch = s->gw_tentative = 0;
+    return commit;
+}
+static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_bytes, uint64_t row, uint64_t image,
+                               uint32_t rows, uint32_t images, unsigned source, nvn_gpu_buf mirror, uint64_t mirror_off, int shader) {
+    struct rp_rec *const R = rp_rec_cur;
+    const int tentative = shader && g_sub && g_sub->gw_batch;
+    if (!tentative) __atomic_store_n(&g_wrote_since_wait, 1, __ATOMIC_RELEASE);
     if (rp_rec_gw) rp_rec_gw(addr, bytes, row, rows, images);
     struct sub *s = g_sub; uint64_t count = (uint64_t)rows * images;
     if (!s) return 0;
@@ -1491,38 +1522,53 @@ static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_byte
     }
     // 只有单笔（存储缓冲写）才允许并进本次提交里已有的登记：多行的失败回滚只能撤掉「这一次新记的」，已有那条被扩大后缩不回去
     // （扩出去的字节从没被显卡写过，落地会拿镜像里可能偏旧的内容盖掉游戏内存）。
-    const int tag_source = &nvn_vk_diag_hooks && nvn_vk_diag_hooks.land_span && rp_buf_gpu_write_note_source;
+    // 整池存储纹素写的来源决定落地保护，不能随诊断钩子关闭。
+    const int pool_tbuf = (source & NVN_GPU_LAND_POOL_TBUF) != 0;
+    if (pool_tbuf && (!rp_buf_gpu_write_note_source || !rp_buf_tbuf_seal || !nvn_gpu_barrier)) goto incomplete;
+    if (pool_tbuf) s->gw_pool_tbuf = 1;
+    const int tag_source = pool_tbuf || (&nvn_vk_diag_hooks && nvn_vk_diag_hooks.land_span && rp_buf_gpu_write_note_source);
     for (uint32_t z = 0; z < images; z++) for (uint32_t y = 0; y < rows; y++) {
         int merged = 0;
         uint64_t key = 0, at = addr + (uint64_t)z * image + (uint64_t)y * row;
-        int *merge = count == 1 ? &merged : NULL;
+        // 可回滚窗口内禁止扩写旧登记。整池只复用已完整覆盖的快照，不改变旧范围。
+        int *merge = count == 1 && (!s->gw_batch || pool_tbuf) ? &merged : NULL;
         uint64_t id = mirror && rp_buf_gpu_write_note_ssbo
             ? rp_buf_gpu_write_note_ssbo(at, bytes, copy_bytes, &key, merge, mirror, mirror_off)
             : tag_source ? rp_buf_gpu_write_note_source(at, bytes, copy_bytes, &key, merge, source)
                          : rp_buf_gpu_write_note_prefix(at, bytes, copy_bytes, &key, merge);
         if (!id) {
-            while (s->ngw > start) { struct gw_ev v = s->gw[--s->ngw]; rp_buf_gpu_write_land(v.pool_key, v.id, 0); }
+            gw_rewind(s, start);
             goto incomplete;
         }
         if (merged) continue;   // 并进了本次提交已记的一条，它的落地项已在本次提交的表里
         s->gw[s->ngw++] = (struct gw_ev){.pool_key = key, .id = id};
     }
+    if (tentative) s->gw_tentative += s->ngw - start;
+    else if (s->gw_tentative) {
+        // 解析视图时可能真正录入独立拷贝。把它留在窗口之前，派发失败也须正常落地。
+        for (int i = start; i < s->ngw; i++) {
+            struct gw_ev ev = s->gw[i], *first = &s->gw[i - s->gw_tentative];
+            memmove(first + 1, first, (size_t)s->gw_tentative * sizeof ev);
+            *first = ev;
+        }
+    }
     return 1;
 incomplete:
-    s->gw_incomplete = 1;
+    if (tentative) s->gw_batch = -1;
+    else s->gw_incomplete = 1;
     return 0;
 }
 int rp_post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t row, uint64_t image, uint32_t rows, uint32_t images) {
-    return post_gpu_write_rows(addr, bytes, bytes, row, image, rows, images, NVN_GPU_LAND_IMAGE, NULL, 0);
+    return post_gpu_write_rows(addr, bytes, bytes, row, image, rows, images, NVN_GPU_LAND_IMAGE, NULL, 0, 0);
 }
 int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len) {
-    return post_gpu_write_rows(addr, len, copy_len, len, len, 1, 1, NVN_GPU_LAND_CS_PREFIX, NULL, 0);
+    return post_gpu_write_rows(addr, len, copy_len, len, len, 1, 1, NVN_GPU_LAND_CS_PREFIX, NULL, 0, 1);
 }
 int rp_post_gpu_write_source(uint64_t addr, uint64_t len, unsigned source) {
-    return post_gpu_write_rows(addr, len, len, len, len, 1, 1, source, NULL, 0);
+    return post_gpu_write_rows(addr, len, len, len, len, 1, 1, source, NULL, 0, source != NVN_GPU_LAND_COPY);
 }
 int rp_post_gpu_write_ssbo(uint64_t addr, uint64_t len, uint64_t copy_len, nvn_gpu_buf mirror, uint64_t mirror_off) {
-    return post_gpu_write_rows(addr, len, copy_len, len, len, 1, 1, 0, mirror, mirror_off);
+    return post_gpu_write_rows(addr, len, copy_len, len, len, 1, 1, 0, mirror, mirror_off, 1);
 }
 int rp_post_gpu_write(uint64_t addr, uint64_t len) { return rp_post_gpu_write_source(addr, len, NVN_GPU_LAND_COPY); }
 

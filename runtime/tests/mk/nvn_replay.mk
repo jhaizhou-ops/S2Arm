@@ -10,12 +10,23 @@ NVN_REPLAY_CORE := $(NVN_REPLAY_DIR)/rp_exec.c $(NVN_REPLAY_DIR)/rp_copy_t2b.c $
 #   逐个列名允许缺，不用 dynamic_lookup 一刀切——真漏掉的强符号照样链接红。放行清单按源码弱声明推出（tools/weak_link_decl.py；多放行的若被强引用而缺定义，同一单测的 Linux 链接照样红）
 ifeq ($(S2A_UNAME),Darwin)
 NVN_REPLAY_WEAK = $(shell S2A_GATE_STEP=0 python3 tools/weak_link_decl.py flags replay)   # 用到才求值（= 不是 :=）：本文件随 runtime 总 make 引入，iOS 出壳也会读到这行；立即求值会让出壳去扫安卓源码（壳输入表外 112 个文件）
+NVN_TBUF_LAND_LINK = -Wl,-dead_strip -Wl,-exported_symbol,_main $(NVN_REPLAY_WEAK)
+else
+NVN_TBUF_LAND_LINK = -Wl,--gc-sections
 endif
 NVN_REPLAY_SCAN = perl -0pe 's\#/\*.*?\*/\#\#gs; s\#//[^\n]*\#\#g' $(NVN_REPLAY_DIR)/rp_*.c $(NVN_REPLAY_DIR)/rp_*.h $(wildcard $(NVN_REPLAY_DIR)/rp_*.inc) $(NVN_REPLAY_DIR)/nvn_unimpl.c $(NVN_REPLAY_DIR)/nvn_unimpl.h $(NVN_REPLAY_DIR)/nvn_plat.h
 NVN_REPLAY_TEST_FLAGS := -DS2A_REPLAY_LINKED=1 -DS2A_TEST_ALIAS_POOL -DS2A_TEST_REPLAY_PERF -DS2A_TEST_ANDROID_SPLIT -DS2A_TEST_TS_ALLOC -DS2A_GPU_LAND_TEST -DS2A_TEST_TREG_SCRUB -DS2A_TEST_SEL_MEMO -DS2A_TEST_LRW -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR)
 NVN_REPLAY_TEST_SRC := graphics/nvn/tests/t_nvn_replay.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE)
-.PHONY: native-test-nvn_replay
-native-test-nvn_replay:
+.PHONY: native-test-nvn_replay native-test-pool_tbuf_land
+native-test-pool_tbuf_land:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections \
+	  -Iruntime/include -I$(NVN_REPLAY_DIR) -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex \
+	  graphics/nvn/tests/t_pool_tbuf_land.c graphics/nvn/gfx/nvn/nvn_dirty.c $(NVN_TBUF_LAND_LINK) -o $(BUILD)/tests/t_pool_tbuf_land
+	timeout 30 $(BUILD)/tests/t_pool_tbuf_land
+TEST_TARGETS += native-test-pool_tbuf_land
+
+native-test-nvn_replay: native-test-pool_tbuf_land
 	@mkdir -p $(BUILD)/tests
 	$(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) -o $(BUILD)/tests/t_nvn_replay $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	@bad=$$($(NVN_REPLAY_SCAN) | grep -nE '\b(MTL[A-Za-z0-9_]*|CAMetal[A-Za-z]*|Vk[A-Z][A-Za-z0-9]*|VK_[A-Z0-9_]+|vk[A-Z][A-Za-z]*|ANativeWindow|AHardwareBuffer|OHNativeWindow|__system_property_get|getenv)\b|#(include|import) *[<"](Metal|QuartzCore|vulkan|android|jni|hilog)' || true); \

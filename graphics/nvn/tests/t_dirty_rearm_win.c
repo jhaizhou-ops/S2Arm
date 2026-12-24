@@ -66,6 +66,7 @@ int rp_pool_find(uint64_t a, uint64_t n, const uint8_t **mem, uint64_t *size) {
 uint64_t rp_sub_serial(void) { return g_sub_ser; }
 uint64_t rp_sub_fence(void) { return g_sub_ser; }
 int rp_fence_done(uint64_t f) { (void)f; return 1; }
+nvn_gpu_rc nvn_gpu_fence_wait(uint64_t v, uint64_t timeout_ns, nvn_gpu_err *err) { (void)v; (void)timeout_ns; (void)err; return (nvn_gpu_rc){NVN_GPU_OK}; }
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub) { (void)last_sub; return NULL; }
 void rp_perf_add(int id, uint64_t v) { (void)id; (void)v; }
 int rp_hot_own(void) { return 1; }

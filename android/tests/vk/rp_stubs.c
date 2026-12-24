@@ -66,3 +66,12 @@ RP_STUB void rp_draw_same_stats(uint64_t took[5], uint64_t same[5], uint64_t *dr
     (void)took; (void)same; (void)draws; rp_stub_unreached(__func__, "rp_draw.c");
 }
 RP_STUB void rp_pool_stats_end(void) { rp_stub_unreached(__func__, "rp_entry.c"); }
+RP_STUB int rp_pool_find(uint64_t addr, uint64_t len, const uint8_t **mem, uint64_t *size) {
+    (void)addr; (void)len; (void)mem; (void)size; rp_stub_unreached(__func__, "rp_entry.c");
+}
+RP_STUB int rp_buf_resolve_multi(int n, const uint64_t *addr, const uint64_t *len, nvn_gpu_buf *buf, uint64_t *off, unsigned char *ok) {
+    (void)n; (void)addr; (void)len; (void)buf; (void)off; (void)ok; rp_stub_unreached(__func__, "rp_buf.c");
+}
+RP_STUB int rp_post_gpu_write_source(uint64_t addr, uint64_t len, unsigned source) {
+    (void)addr; (void)len; (void)source; rp_stub_unreached(__func__, "rp_exec.c");
+}

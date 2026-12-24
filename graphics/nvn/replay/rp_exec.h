@@ -373,6 +373,8 @@ struct rp_gpu_write_ref { uint64_t pool_key, id; uint32_t index; };
 extern struct nvn_gpu_diag_hooks nvn_vk_diag_hooks __attribute__((weak));
 uint64_t rp_buf_gpu_write_note_source(uint64_t addr, uint64_t len, uint64_t copy_len,
                                      uint64_t *pool_key, int *merged, unsigned source);
+// 最后一个主段，所有写之后、提交之前。返回非零表示需要阻止下一提交提前改写镜像。
+int rp_buf_tbuf_seal(nvn_gpu_cmd cmd, uint64_t sub);
 void rp_buf_gpu_write_snapshot_diag(const struct rp_gpu_write_ref *refs, uint32_t count,
                                     nvn_gpu_readback_span *spans, uint8_t *sources);
 void rp_buf_gpu_write_snapshot(const struct rp_gpu_write_ref *refs, uint32_t count, nvn_gpu_readback_span *spans);
@@ -384,6 +386,9 @@ void rp_buf_gpu_write_land_masked(uint64_t pool_key, uint64_t id, int ok, const 
 uint64_t rp_buf_gpu_write_note_prefix(uint64_t addr, uint64_t len, uint64_t copy_len, uint64_t *pool_key, int *merged);
 uint64_t rp_buf_gpu_write_note_ssbo(uint64_t addr, uint64_t len, uint64_t copy_len, uint64_t *pool_key, int *merged,
                                     nvn_gpu_buf mirror, uint64_t mirror_off);
+// 可写整池派发从解析到发射共用一次登记窗口。任一绑定失败撤回本笔，已录制的独立传输不受影响。
+int rp_dispatch_writes_begin(void);
+int rp_dispatch_writes_end(int commit);
 int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len);
 int rp_post_gpu_write_source(uint64_t addr, uint64_t len, unsigned source);
 int rp_post_gpu_write_ssbo(uint64_t addr, uint64_t len, uint64_t copy_len, nvn_gpu_buf mirror, uint64_t mirror_off);

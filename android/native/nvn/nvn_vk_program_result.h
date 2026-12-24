@@ -75,7 +75,7 @@ struct fd_binding {
     // kind==2 且 pool != 0：整池数组（追不到槽的句柄回退，编译结果 "pool"）。1 = 贴图池（只是贴图半边）、2 = 采样器池（只是采样器半边）；
     //   pool==1 且 texel_buffer=1 = 整池纹素缓冲（"pool":"buffer-texture"，SPIR-V Dim=Buffer 声明，NVN_RB_TEXP → UNIFORM_TEXEL_BUFFER 数组），
     //   count = 池长（2..65534，不受 FD_MAX_ARRAY_ELEMENTS 限制），slot / tex_slot / samp_slot 都没有。宿主映射到 NVN_RB_TEXP / NVN_RB_SAMPP / NVN_RB_IMGP。
-    //   kind==3 且 pool==3：仅计算阶段的存储图像池（NVN_RB_IMGP），storage_writable 标明是否可能写。
+    //   kind==3 且 pool==3：仅计算阶段的存储图像池（NVN_RB_IMGP，texel_buffer 区分缓冲视图），storage_writable 标明是否可能写。
     uint8_t pool;
     // kind==2 且 tex_ubo = 1、samp_src = FD_SAMP_ID、samp_pool = 1（#1594 片 3，v2 的 constSampler 配平铺的 uboSlot / uboOffset）：贴图字在游戏 UBO 的 tex_u 处，
     //   采样器池下标 samp_val（0..4095）同上是着色器里的立即数，回放按「（贴图字高 12 位 | 池下标）+ 当前采样器池起点」取采样器。
@@ -93,7 +93,7 @@ struct fd_binding {
     // 4 = NVN2 推常量槽内的 {8 字节地址, 4 字节大小}（storage_slot = 槽 0..7、storage_cb_offset = 槽内字节偏移；回放 NVN_RB_SBUFQ，同 iOS nvn_refl.h SBUFQ）。
     int32_t storage_cb_slot, storage_cb_offset;
     int8_t storage_kind, storage_slot;
-    uint8_t storage_writable;
+    uint8_t storage_writable, storage_atomic;
 };
 
 /* 顶点存储拆分（直连编译器在宿主没有 vertexPipelineStoresAndAtomics、顶点段写存储时出的 content.vertexCompute）：

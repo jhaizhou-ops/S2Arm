@@ -216,7 +216,13 @@ static inline uint64_t sample_content_load(void) { return __atomic_load_n(&g_sam
 static struct registered_view *g_pinned_registered_views;
 struct pinned_samp { nvn_gpu_samp samp; struct pinned_samp *next; };
 static struct pinned_samp *g_pinned_samps;
-struct pinned_pool_table { nvn_gpu_pool_table table; pthread_t owner; struct pinned_pool_table *next; };
+struct pinned_pool_table {
+    nvn_gpu_pool_table table;
+    struct pool_tbuf_ref *refs;
+    uint32_t nrefs;
+    pthread_t owner;
+    struct pinned_pool_table *next;
+};
 static struct pinned_pool_table *g_pinned_pool_tables;
 static int g_npin_pool_tables;   // 持 g_rmu；全局深度归零时仍可能有归属线程未收尾
 static int g_tpool_n;
@@ -3264,6 +3270,7 @@ static void pool_retired_drain_locked(struct rp_res_tls *tl, const pthread_t *ow
         }
         *link = pin->next;
         nvn_gpu_pool_release(pin->table);
+        free(pin->refs);
         free(pin);
         released++;
     }
@@ -4496,7 +4503,10 @@ struct pool_watch {
     uint64_t image;
     uint32_t slot;
 };
+struct pool_tbuf_ref { uint64_t addr, len, off; nvn_gpu_buf buf; };
 struct rp_pool_cache {
+    struct pool_tbuf_ref *refs;
+    uint32_t nrefs;
     int used, samp, base, full;   // full：给不带已读标记的程序的全建表（不按读到才建），与按读建的表分开缓存
     uint32_t n;
     uint8_t dtt, dcls;
@@ -4549,6 +4559,7 @@ static void pool_watch_set_locked(struct rp_pool_cache *p, uint32_t slot, nvn_gp
 
 static void pool_watch_drop_locked(struct rp_pool_cache *p) {
     if (p->watch) for (uint32_t i = 0; i < p->n; i++) pool_watch_set_locked(p, i, NULL);
+    free(p->refs); p->refs = NULL; p->nrefs = 0;
     free(p->watch); free(p->wake);
     p->watch = NULL; p->wake = NULL; p->wake_pending = 0;
 }
@@ -4612,11 +4623,13 @@ static int pool_delta_locked(const struct rp_pool_cache *p, uint64_t tg, uint64_
 }
 
 // 同一笔先取全套快照再查依赖、绑表。窗口内撤下的表仍须可用，等绑定或放弃后才交还。
-static int pool_defer_release_locked(nvn_gpu_pool_table *retired) {
+static int pool_defer_release_locked(nvn_gpu_pool_table *retired, struct rp_pool_cache *cache) {
     if (!*retired || !g_rtls.pin) return 1;
     struct pinned_pool_table *pin = malloc(sizeof *pin);
     if (!pin) return 0;
-    *pin = (struct pinned_pool_table){.table = *retired, .owner = pthread_self(), .next = g_pinned_pool_tables};
+    *pin = (struct pinned_pool_table){.table = *retired, .refs = cache->refs, .nrefs = cache->nrefs,
+                                      .owner = pthread_self(), .next = g_pinned_pool_tables};
+    cache->refs = NULL; cache->nrefs = 0;
     g_pinned_pool_tables = pin;
     *retired = NULL;
     g_rtls.pool_retired = 1;
@@ -4680,7 +4693,7 @@ static nvn_gpu_pool_table pool_update_delta(struct rp_pool_cache *p, uint64_t tg
     nvn_gpu_pool_table retired = next != p->t ? p->t : NULL;
     lk0 = res_now();
     res_mu_lock();
-    if (!pool_defer_release_locked(&retired)) {
+    if (!pool_defer_release_locked(&retired, p)) {
         res_unlock();
         nvn_gpu_pool_release(next);
         free(changes);
@@ -4780,7 +4793,7 @@ static int pool_full_drop_locked(uint64_t now, nvn_gpu_pool_table out[POOL_CACHE
         struct rp_pool_cache *p = &g_pcache[k];
         if (!p->used || !p->full) continue;
         nvn_gpu_pool_table t = p->t;
-        if (!pool_defer_release_locked(&t)) continue;
+        if (!pool_defer_release_locked(&t, p)) continue;
         pool_watch_drop_locked(p);
         memset(p, 0, sizeof *p);
         if (t) out[n++] = t;
@@ -5037,10 +5050,114 @@ void rp_res_tex_evict(nvn_gpu_cmd c) {
     res_unlock();
 }
 
+int rp_pool_find(uint64_t addr, uint64_t len, const uint8_t **mem, uint64_t *size);   // rp_entry.c
+
+// 登记号和贴图纪元没变时，CPU 也可能已更新镜像，甚至让小池在新提交换份。
+// 缓冲解析会落地挂起清除，不得持 g_rmu。缓存由提交线程替换，这里只借用到本次取表返回。
+static int pool_tbuf_current(const struct pool_tbuf_ref *refs, uint32_t n) {
+    while (n) {
+        uint64_t addr[16], len[16], off[16];
+        nvn_gpu_buf buf[16]; unsigned char ok[16];
+        int batch = n < 16 ? (int)n : 16;
+        for (int i = 0; i < batch; ++i) { addr[i] = refs[i].addr; len[i] = refs[i].len; }
+        if (!rp_buf_resolve_multi(batch, addr, len, buf, off, ok)) return 0;
+        for (int i = 0; i < batch; ++i)
+            if (!ok[i] || buf[i] != refs[i].buf || off[i] != refs[i].off) return 0;
+        refs += batch; n -= batch;
+    }
+    return 1;
+}
+
+// 整笔绑定成功后才登记。任一项失败由 rp_dispatch 统一回滚这次派发的所有表和普通可写绑定。
+// [提交] 本笔窗口里淘汰的表和它的写范围由同一个 pin 保活，锁外才能进缓冲解析。
+int rp_image_pool_register_tbuf_writes(nvn_gpu_pool_table t) {
+    if (!t || !g_rtls.pin) return 0;
+    const struct pool_tbuf_ref *refs = NULL; uint32_t n = 0;
+    res_mu_lock();
+    for (int k = 0; k < POOL_CACHE_N; k++) if (g_pcache[k].used && g_pcache[k].t == t) {
+        refs = g_pcache[k].refs; n = g_pcache[k].nrefs; break;
+    }
+    if (!refs) for (struct pinned_pool_table *p = g_pinned_pool_tables; p; p = p->next)
+        if (p->table == t && pthread_equal(p->owner, pthread_self())) { refs = p->refs; n = p->nrefs; break; }
+    res_unlock();
+    if (!refs) return 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (!rp_post_gpu_write_source(refs[i].addr, refs[i].len, NVN_GPU_LAND_POOL_TBUF)) return 0;
+    return 1;
+}
+
+// 错配或超限只淘汰当前槽；分配、解析失败则拒绝整笔，不能把首写引向占位项。
+static const char *pool_storage_tbuf_view(nvn_gpu_cmd c, int id, uint8_t dcls, const struct rp_image_pool_decl *image,
+                                           const nvn_gpu_caps *cap, struct pool_tbuf_ref *ref, nvn_gpu_view *out) {
+    tex_t t; view_t v; int hv = 0;
+    if (!rp_tex_snap_by_id(id, &t, &v, &hv) || t.d.target != NVN_TEXTURE_TARGET_BUFFER) return NULL;
+    if (!t.mem || !t.pool || t.d.width <= 0 || t.d.levels > 1 || t.d.samples > 1 ||
+        (hv && v.set_target && v.target != NVN_TEXTURE_TARGET_BUFFER) ||
+        (hv && v.set_levels && (v.base_level || v.nlevels > 1)) ||
+        (hv && v.set_layers && (v.min_layer || v.nlayers > 1))) {
+        nvn_unimpl("tex", "pool_storage_tbuf_shape", NULL); return NULL;
+    }
+    const uint32_t fmt = hv && v.set_format ? (uint32_t)v.format : (uint32_t)t.d.format;
+    nvn_fmt_info base, src, dst;
+    uint32_t want = fmt;
+    const char *bad = image->format(fmt, NVN_TEXTURE_TARGET_BUFFER + 1, dcls, image->difmt, &want);
+    if (bad || !nvn_fmt_info_of(t.d.format, &base) || !nvn_fmt_info_of(fmt, &src) || !nvn_fmt_info_of(want, &dst) ||
+        !base.bytes || base.bytes != src.bytes || base.bytes != dst.bytes ||
+        base.bw != 1 || base.bh != 1 || base.depth || base.stencil || base.expand ||
+        src.bw != 1 || src.bh != 1 || src.depth || src.stencil || src.expand ||
+        (dst.kind == NVN_FMT_UINT ? 1 : dst.kind == NVN_FMT_SINT ? 2 : 0) != dcls ||
+        ((want != fmt || fmt != (uint32_t)t.d.format) &&
+         (base.channels != src.channels || src.channels != dst.channels || base.bytes != 4 * base.channels))) {
+        nvn_unimpl("tex", "pool_storage_tbuf_format_mismatch", NULL); return NULL;
+    }
+    uint32_t caps = nvn_gpu_format_caps(want);
+    if (!(caps & NVN_GPU_FMT_STORAGE_TBUF) ||
+        ((image->access & NVN_GPU_ACC_ATOMIC) && !(caps & NVN_GPU_FMT_STORAGE_TBUF_ATOMIC))) {
+        nvn_unimpl("tex", "pool_storage_tbuf_format_unsupported", NULL); return NULL;
+    }
+    const uint64_t addr = (uintptr_t)t.mem, len = (uint64_t)t.d.width * base.bytes;
+    const uint8_t *mem; uint64_t size;
+    if ((cap->max_texel_elems && (uint64_t)t.d.width > cap->max_texel_elems) || !rp_pool_find(addr, len, &mem, &size)) {
+        nvn_unimpl("tex", "pool_storage_tbuf_range", NULL); return NULL;
+    }
+    uint64_t off = addr - (uintptr_t)mem;
+    if ((cap->min_texel_align && off % cap->min_texel_align) || (cap->min_ssbo_align && off % cap->min_ssbo_align)) {
+        nvn_unimpl("tex", "pool_storage_tbuf_alignment", NULL); return NULL;
+    }
+    nvn_gpu_buf buf = NULL;
+    if (!rp_buf_resolve(c, addr, len, &buf, &off)) return "pool_storage_tbuf_resolve_failed";
+    nvn_gpu_err err = {0};
+    nvn_gpu_rc rc = nvn_gpu_view_create_buf(buf, off, len, want, out, &err);
+    if (rc.code == NVN_GPU_E_UNSUPPORTED || rc.code == NVN_GPU_E_ARG) {
+        nvn_unimpl("tex", "pool_storage_tbuf_view_unsupported", NULL); return NULL;
+    }
+    if (!nvn_gpu_ok(rc) || !*out) return "pool_storage_tbuf_view_failed";
+    *ref = (struct pool_tbuf_ref){addr, len, off, buf};
+    return NULL;
+}
+
+// 表尾可写，必须独占存储。视图保活缓冲，表保活视图。
+static nvn_gpu_view pool_storage_tbuf_dummy(const struct rp_image_pool_decl *image, const char **why) {
+    uint32_t fmt = image->dummy_format, caps = nvn_gpu_format_caps(fmt);
+    if ((image->access & NVN_GPU_ACC_ATOMIC) && (!image->difmt || !(caps & NVN_GPU_FMT_STORAGE_TBUF_ATOMIC))) {
+        *why = "pool_storage_tbuf_atomic_unsupported"; return NULL;
+    }
+    nvn_fmt_info info; nvn_gpu_err err = {0};
+    nvn_gpu_buf buf = NULL; nvn_gpu_view view = NULL; const uint32_t zero[4] = {0};
+    if (!(caps & NVN_GPU_FMT_STORAGE_TBUF) || !nvn_fmt_info_of(fmt, &info) || !info.bytes || info.bytes > sizeof zero ||
+        !nvn_gpu_ok(nvn_gpu_buf_create(sizeof zero, NVN_GPU_MEM_SHARED, zero, &buf, &err)) || !buf) {
+        *why = "pool_storage_tbuf_dummy_failed"; return NULL;
+    }
+    if (!nvn_gpu_ok(nvn_gpu_view_create_buf(buf, 0, sizeof zero, fmt, &view, &err)) || !view)
+        *why = "pool_storage_tbuf_dummy_view_failed";
+    nvn_gpu_buf_release(buf, NULL, NULL);
+    return view;
+}
+
 enum { POOL_TBUF_EMPTY = 0, POOL_TBUF_READY = 1, POOL_TBUF_BAD = 2 };
 // 整池纹素缓冲项：池里 target=BUFFER 的贴图在它的池镜像缓冲上建一个缓冲视图（只读采样用途，不需要对齐副本时直接建在池内偏移上；
 //   需要对齐副本的项照实记 UNAVAILABLE —— 池快照跨段持有视图，不能借用单笔绘制的临时副本）。非缓冲 / 未登记 / 数值类不符项返回 EMPTY（后端绑零缓冲）。
-static nvn_gpu_view pool_tbuf_view(nvn_gpu_cmd c, int id, uint8_t dcls, uint64_t align, uint32_t max_elems, int *state) {
+static nvn_gpu_view pool_tbuf_view(nvn_gpu_cmd c, int id, uint8_t dcls, uint64_t align, uint32_t max_elems, int *state, struct pool_tbuf_ref *ref) {
     *state = POOL_TBUF_EMPTY;
     tex_t t; view_t v; int hv = 0;
     if (!rp_tex_snap_by_id(id, &t, &v, &hv) || t.d.target != NVN_TEXTURE_TARGET_BUFFER) return NULL;
@@ -5076,6 +5193,7 @@ static nvn_gpu_view pool_tbuf_view(nvn_gpu_cmd c, int id, uint8_t dcls, uint64_t
         }
         *state = POOL_TBUF_BAD; return NULL;
     }
+    *ref = (struct pool_tbuf_ref){(uintptr_t)t.mem, bytes, off, buf};
     *state = POOL_TBUF_READY;
     return out;
 }
@@ -5172,20 +5290,18 @@ static nvn_gpu_pool_table pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t
     const uint64_t bg = atomic_load_explicit(&g_pool_backing_gen, memory_order_acquire);
     const uint64_t content = sample_content_load(), ws = g_pool_wake_seq;
     uint64_t sg = rp_tex_ser_gen();
-    int slot = -1;
+    int slot = -1, hit = 0;
     for (int k = 0; k < POOL_CACHE_N; k++) {
         if (!g_pcache[k].used || g_pcache[k].samp != samp || g_pcache[k].full != full || g_pcache[k].base != base || g_pcache[k].n != n ||
             g_pcache[k].image.access != image->access || g_pcache[k].image.difmt != image->difmt ||
             (!samp && (g_pcache[k].dtt != dtt || g_pcache[k].dcls != dcls))) continue;
-        if (g_pcache[k].treg_gen == tg &&
-            (incremental ? samp || (g_pcache[k].backing_gen == bg && !g_pcache[k].wake_pending)
-                         : g_pcache[k].ser_gen == sg && (samp || g_pcache[k].backing_gen == bg))) {
-            res_unlock();
-            return g_pcache[k].t;
-        }
+        hit = g_pcache[k].treg_gen == tg &&
+              (incremental ? samp || (g_pcache[k].backing_gen == bg && !g_pcache[k].wake_pending)
+                           : g_pcache[k].ser_gen == sg && (samp || g_pcache[k].backing_gen == bg));
         slot = k; break;   // 同键旧表：增量失败时按原路径重建
     }
     res_unlock();
+    if (hit && (!is_tbuf || pool_tbuf_current(g_pcache[slot].refs, g_pcache[slot].nrefs))) return g_pcache[slot].t;
     const uint64_t pt0 = res_now();
     int fail = slot < 0 ? RP_PERF_POOL_F_NEW : RP_PERF_POOL_F_EV;   // 非增量模式的同键旧表：登记 / 序号 / 换底纪元变了
     if (incremental && slot >= 0) {
@@ -5195,7 +5311,9 @@ static nvn_gpu_pool_table pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t
     nvn_gpu_pool_item *items = calloc(n, sizeof *items);
     if (!items) { *why = "pool_table_alloc_failed"; return NULL; }
     nvn_gpu_pool_desc d; memset(&d, 0, sizeof d);
-    d.kind = storage ? NVN_GPU_POOL_STORAGE_IMAGE : samp ? NVN_GPU_POOL_SAMPLER : is_tbuf ? NVN_GPU_POOL_IMAGE_TBUF : NVN_GPU_POOL_IMAGE;
+    d.kind = is_tbuf ? (storage ? NVN_GPU_POOL_STORAGE_TBUF : NVN_GPU_POOL_IMAGE_TBUF) :
+             storage ? NVN_GPU_POOL_STORAGE_IMAGE : samp ? NVN_GPU_POOL_SAMPLER : NVN_GPU_POOL_IMAGE;
+    struct pool_tbuf_ref *refs = NULL; uint32_t nrefs = 0;
     d.count = n; d.items = items;
     nvn_gpu_view *tmp_views = NULL;
     if (samp) {
@@ -5204,10 +5322,11 @@ static nvn_gpu_pool_table pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t
         for (uint32_t i = 0; i < n; i++) { nvn_gpu_samp sp = rp_samp_by_id(base + (int)i);
             if (sp) { items[i].state = NVN_GPU_POOL_READY; items[i].resource.samp = sp; } else items[i].state = NVN_GPU_POOL_EMPTY; }
     } else if (is_tbuf) {
-        d.dummy.view = pool_tbuf_dummy(dcls, why);
+        d.dummy.view = storage ? pool_storage_tbuf_dummy(image, why) : pool_tbuf_dummy(dcls, why);
+        refs = calloc(n, sizeof *refs);
         tmp_views = calloc(n, sizeof *tmp_views);
-        if (!d.dummy.view || !tmp_views) {
-            free(tmp_views);
+        if (!d.dummy.view || !tmp_views || !refs) {
+            free(refs); free(tmp_views);
             if (d.dummy.view) nvn_gpu_view_release(d.dummy.view);
             free(items);
             if (!*why) *why = "pool_tbuf_alloc_failed";
@@ -5215,11 +5334,19 @@ static nvn_gpu_pool_table pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t
         }
         nvn_gpu_caps cap; nvn_gpu_caps_get(&cap);
         for (uint32_t i = 0; i < n; i++) {
+            if (storage) {
+                *why = pool_storage_tbuf_view(c, base + (int)i, dcls, image, &cap, &refs[nrefs], &tmp_views[i]);
+                if (*why) break;
+                items[i].state = tmp_views[i] ? NVN_GPU_POOL_READY : NVN_GPU_POOL_EMPTY;
+                items[i].resource.view = tmp_views[i];
+                if (tmp_views[i]) ++nrefs;
+                continue;
+            }
             res_mu_lock(); const int build = full || pool_gate_build_locked(base + (int)i); res_unlock();
             if (!build) { items[i].state = NVN_GPU_POOL_EMPTY; continue; }
             int st = POOL_TBUF_EMPTY;
-            nvn_gpu_view v = pool_tbuf_view(c, base + (int)i, dcls, cap.min_texel_align, cap.max_texel_elems, &st);
-            if (st == POOL_TBUF_READY) { tmp_views[i] = v; items[i].state = NVN_GPU_POOL_READY; items[i].resource.view = v; }
+            nvn_gpu_view v = pool_tbuf_view(c, base + (int)i, dcls, cap.min_texel_align, cap.max_texel_elems, &st, &refs[nrefs]);
+            if (st == POOL_TBUF_READY) { ++nrefs; tmp_views[i] = v; items[i].state = NVN_GPU_POOL_READY; items[i].resource.view = v; }
             else items[i].state = st == POOL_TBUF_BAD ? NVN_GPU_POOL_UNAVAILABLE : NVN_GPU_POOL_EMPTY;
         }
     } else {
@@ -5236,15 +5363,18 @@ static nvn_gpu_pool_table pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t
         rs_pool_note(base, n);   // 内部分辨率：池里有缩放图就排进待退回队列（下一个安全点换回原尺寸）
     }
     nvn_gpu_pool_table t = NULL; nvn_gpu_err err = {0};
-    nvn_gpu_rc rc = nvn_gpu_pool_create(&d, &t, &err);
-    if (storage) nvn_gpu_view_release(d.dummy.view);
+    nvn_gpu_rc rc = {0};
+    if (!*why) rc = nvn_gpu_pool_create(&d, &t, &err);
+    if (storage && !is_tbuf) nvn_gpu_view_release(d.dummy.view);
     if (is_tbuf) {
         for (uint32_t i = 0; i < n; i++) if (tmp_views && tmp_views[i]) nvn_gpu_view_release(tmp_views[i]);
         free(tmp_views);
         if (d.dummy.view) nvn_gpu_view_release(d.dummy.view);   // 建表后标记释放；池表各持一份引用，随池表销毁
     }
     free(items);
-    if (!nvn_gpu_ok(rc)) {
+    if (*why || !nvn_gpu_ok(rc) || !t) {
+        free(refs);
+        if (*why) return NULL;
         *why = rc.code == NVN_GPU_E_UNSUPPORTED ? "pool_table_unsupported" : "pool_table_create_failed";
         if (nvn_unimpl("tex", *why, NULL) == 1 && err.why[0]) nvn_plat_log(NVN_PLAT_LOG_RED, "tex", err.why);
         return NULL;
@@ -5257,15 +5387,17 @@ static nvn_gpu_pool_table pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t
                     if (slot < 0) slot = (int)(g_pcache_next++ % POOL_CACHE_N); }
     res_mu_lock();
     nvn_gpu_pool_table retired = g_pcache[slot].t;
-    if (!pool_defer_release_locked(&retired)) {
+    if (!pool_defer_release_locked(&retired, &g_pcache[slot])) {
         res_unlock();
         nvn_gpu_pool_release(t);
+        free(refs);
         *why = "pool_table_pin_alloc_failed";
         return NULL;
     }
     pool_watch_drop_locked(&g_pcache[slot]);
     g_pcache[slot].used = 1; g_pcache[slot].samp = samp; g_pcache[slot].full = full; g_pcache[slot].base = base; g_pcache[slot].n = n;
     if (full) g_pool_full_builds++;
+    g_pcache[slot].refs = refs; g_pcache[slot].nrefs = nrefs;
     g_pcache[slot].image = *image;
     g_pcache[slot].dtt = dtt; g_pcache[slot].dcls = dcls; g_pcache[slot].treg_gen = tg; g_pcache[slot].ser_gen = sg; g_pcache[slot].t = t;
     g_pcache[slot].backing_gen = bg;
@@ -5290,7 +5422,8 @@ nvn_gpu_pool_table rp_pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t n, 
 }
 nvn_gpu_pool_table rp_image_pool_table(nvn_gpu_cmd c, int base, uint32_t n, uint8_t dtt, uint8_t dcls,
                                        const struct rp_image_pool_decl *image, const char **why) {
-    if (!image || !image->access || !image->resolve || !dtt || dtt >= NVN_TEXTURE_TARGET_BUFFER + 1 || dcls > 2) {
+    if (!image || !image->access || !image->resolve || !dtt || dtt > NVN_TEXTURE_TARGET_BUFFER + 1 || dcls > 2 ||
+        (dtt == NVN_TEXTURE_TARGET_BUFFER + 1 && !image->format)) {
         *why = "compute_image_pool_shape"; return NULL;
     }
     return pool_table(c, 0, base, n, dtt, dcls, image, why);

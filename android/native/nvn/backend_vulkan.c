@@ -103,7 +103,7 @@ void nvn_vk_pd_non_replay_submit(void) {
 #include "spirv_gather_bias.h"
 #include "../capprobe/capprobe.h"
 #include "../../../runtime/src/s2a_sha256.h"
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 35, "核对 Vulkan 后端与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 36, "核对 Vulkan 后端与新版 NVN GPU 契约");
 #include "nvn_vk_pass_dep.h"
 // 通道外部依赖只挡片元阶段（pass_deps）：下一个通道的顶点 / 分块可以和上一个通道的片元重叠，不再每开一个通道排空一次
 //   （0100F2C0115B6000 洞穴每帧 130 个通道，小通道每个 0.05–0.07 ms 固定开销；放松上限 GPU 忙 31.4 → 27.8 ms）。
@@ -560,7 +560,9 @@ struct nvn_gpu_pool_table_s {
     uint32_t *changed, nchanged;
     void **objects;
     VkDescriptorImageInfo *images;
-    VkBufferView *tbufs;        // NVN_GPU_POOL_IMAGE_TBUF：每项（含表尾 dummy）的缓冲视图，images 不用
+    VkFormat storage_tbuf_format;   // 全表同格式（含尾项）才非零
+    int storage_tbuf_formatless, storage_tbuf_atomic;
+    VkBufferView *tbufs;        // 两类纹素缓冲：每项（含表尾 dummy）的缓冲视图，images 不用
     // 图像池的「按图索引」（建表时一次建好，表不可变）：同一张 VkImage 的视图（按视图指针去重）串成链。
     // 反馈检测只需看和本通道附件同图的那几项，不必每笔绘制逐项扫整表（整池 8448 项）。没有索引（ikey == NULL，宿主夹具手造的表）退回逐项扫。
     uint32_t nuniq, idx_cap;
@@ -570,6 +572,9 @@ struct nvn_gpu_pool_table_s {
     uint32_t *ihead;    // 对应槽的链头（uviews 下标）
     struct nvn_gpu_pool_table_s *next;
 };
+static inline int pool_is_tbuf(uint32_t kind) {
+    return kind == NVN_GPU_POOL_IMAGE_TBUF || kind == NVN_GPU_POOL_STORAGE_TBUF;
+}
 static inline int pool_is_image(uint32_t kind) {
     return kind == NVN_GPU_POOL_IMAGE || kind == NVN_GPU_POOL_STORAGE_IMAGE;
 }
@@ -5594,6 +5599,10 @@ uint32_t nvn_gpu_format_caps(uint32_t nvn_format) {
     if (nvn_vk_format_is_depth(f)) out |= NVN_GPU_FMT_DEPTH;
     if (o & VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT) out |= NVN_GPU_FMT_ATOMIC;
     if (p.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) out |= NVN_GPU_FMT_VERTEX;
+    if (nvn_vk_format(nvn_format) == f) {
+        if (p.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) out |= NVN_GPU_FMT_STORAGE_TBUF;
+        if (p.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT) out |= NVN_GPU_FMT_STORAGE_TBUF_ATOMIC;
+    }
     if (!nvn_vk_format_is_depth(f) && (o & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (o & VK_FORMAT_FEATURE_BLIT_DST_BIT) && (o & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
         out |= NVN_GPU_FMT_BLIT;   // 同步自 S2Harmony：nvn_gpu_blit 颜色这条路的同一组条件
     if (nvn_vk_format_substituted(nvn_format)) out |= NVN_GPU_FMT_SUBST;   // #398：D24 换 D32 存储
@@ -7146,7 +7155,6 @@ void nvn_gpu_copy_buf(nvn_gpu_cmd ch, nvn_gpu_buf src, uint64_t soff, nvn_gpu_bu
     if (!rc_is(c->sticky, NVN_GPU_OK)) return;
     struct nvn_gpu_buf_s *s = src, *d = dst;
     if (!s || !d || !buf_range(s, soff, bytes) || !buf_range(d, doff, bytes)) { set_sticky(c, NVN_GPU_E_ARG, "copy_buf 越界"); return; }
-    if (bytes & 3) { set_sticky(c, NVN_GPU_E_ARG, "copy_buf 需 4 字节长度（本段实现限制）bytes=%llu", (unsigned long long)bytes); return; }
     if (bytes == 0) return;
     transfer_begin(c);
     VkBufferCopy bc = {soff, doff, bytes};
@@ -7474,8 +7482,16 @@ static nvn_gpu_rc spv_reflect_bindings(const void *blob, size_t bytes,
                 t->kind = 8; t->a = o[0]; t->next_var = first_var; first_var = o[1];
             }
             break;
+        case SpvOpAccessChain: case SpvOpInBoundsAccessChain:
+            if (wc >= 5 && o[1] < bound && o[2] < bound) {
+                ids[o[1]].kind = 10; ids[o[1]].a = o[2];
+            }
+            break;
         case SPV_OP_IMAGE_TEXEL_POINTER:   // 结果类型 / 结果 / 图像（指向变量的指针）/ 坐标 / 样本：图像原子要格式的 STORAGE_TEXEL_BUFFER_ATOMIC
-            if (wc >= 6 && o[2] < bound) ids[o[2]].atom = 1;
+            if (wc >= 6 && o[2] < bound) {
+                uint32_t image = ids[o[2]].kind == 10 ? ids[o[2]].a : o[2];
+                ids[image].atom = 1;
+            }
             break;
         case SPV_OP_DECORATE:
             if (wc >= 4 && o[0] < bound) {
@@ -7788,6 +7804,8 @@ static int spv_req_have(int req) {
     case SPV_REQ_DRAW_PARAMETERS: return g.dev->shader_draw_parameters_enabled;
     case SPV_REQ_API_1_1: return g.dev->properties.apiVersion >= VK_API_VERSION_1_1;
     case SPV_REQ_DESCRIPTOR_INDEXING: return g.dev->descriptor_indexing_enabled;
+    case SPV_REQ_STORAGE_TBUF_DYNAMIC: return g.dev->storage_tbuf_dynamic_enabled;
+    case SPV_REQ_STORAGE_TBUF_NONUNIFORM: return g.dev->storage_tbuf_nonuniform_enabled;
     case SPV_REQ_TBUF_INDEXING: return g.dev->tbuf_array_indexing_enabled;
     case SPV_REQ_TRANSFORM_FEEDBACK: return g.dev->transform_feedback_enabled;
     case SPV_REQ_FLOAT16: case SPV_REQ_INT64: case SPV_REQ_FLOAT64: case SPV_REQ_INT8:
@@ -7874,7 +7892,12 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
         uint32_t cnt[NVN_GPU_RES_N] = {0}; uint8_t maxset = 0;
         for (uint32_t i = 0; i < s->layout->nent; i++) {
             const nvn_gpu_layout_ent *e = &s->layout->ent[i];
-            if (e->src_kind == NVN_RB_IMGP && (s->stage != NVN_GPU_SH_CS || e->cls != NVN_GPU_RES_IMAGE || e->count < 3))
+            if (e->src_kind == NVN_RB_IMGP && e->cls == NVN_GPU_RES_IMAGE_TBUF) {
+                if (!g.dev->storage_tbuf_dynamic_enabled) return spv_dev_fail(err, "buffer-image requires shaderStorageTexelBufferArrayDynamicIndexing");
+                if (!g.dev->storage_tbuf_nonuniform_enabled) return spv_dev_fail(err, "buffer-image requires shaderStorageTexelBufferArrayNonUniformIndexing");
+            }
+            if (e->src_kind == NVN_RB_IMGP && (s->stage != NVN_GPU_SH_CS ||
+                (e->cls != NVN_GPU_RES_IMAGE && e->cls != NVN_GPU_RES_IMAGE_TBUF) || e->count < 3))
                 return spv_dev_fail(err, "storage image pool requires a compute storage image array");
             if (e->cls < NVN_GPU_RES_N) cnt[e->cls] += e->count ? e->count : 1;
             if (e->set > maxset) maxset = e->set;
@@ -15643,7 +15666,7 @@ nvn_gpu_rc nvn_gpu_view_create_buf(nvn_gpu_buf b, uint64_t off, uint64_t bytes, 
     if (features != (VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT))
         return fail(err, NVN_GPU_E_UNSUPPORTED, "格式 0x%x 不支持缓冲声明的全部 texel 用途", fmt);
     if (!((features & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) && (caps & NVN_GPU_FMT_SAMPLE)) &&
-        !((features & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) && (caps & NVN_GPU_FMT_STORAGE)))
+        !((features & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) && (caps & (NVN_GPU_FMT_STORAGE | NVN_GPU_FMT_STORAGE_TBUF))))
         return fail(err, NVN_GPU_E_UNSUPPORTED, "格式 0x%x 不支持纹素缓冲", fmt);
     uint64_t align = g.dev->properties.limits.minTexelBufferOffsetAlignment;
     if (!bytes || bytes % info.bytes || (align && off % align) ||
@@ -15667,11 +15690,10 @@ nvn_gpu_rc nvn_gpu_view_create_buf(nvn_gpu_buf b, uint64_t off, uint64_t bytes, 
     if (result != VK_SUCCESS) {
         pthread_mutex_unlock(&g_mu);
         free(v);
-        return fail(err, result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY
-                         ? NVN_GPU_E_OOM : NVN_GPU_E_UNSUPPORTED, "vkCreateBufferView 失败（%d）", result);
+        return fail(err, image_create_error(result), "vkCreateBufferView 失败（%d）", result);
     }
     found->refs++;
-    v->buf = found; v->buffer_off = off; v->buffer_bytes = bytes; v->nvn_format = fmt; v->buffer_format = f; v->buffer_features = features; v->buffer_caps = caps;
+    v->buf = found; v->buffer_off = off; v->buffer_bytes = bytes; v->nvn_format = fmt; v->buffer_format = f; v->buffer_features = fp.bufferFeatures; v->buffer_caps = caps;
     view_link_locked(&g, v);
     pthread_mutex_unlock(&g_mu);
     *out = v;

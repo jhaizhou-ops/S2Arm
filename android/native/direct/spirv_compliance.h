@@ -38,7 +38,7 @@ enum s2a_spv_req {
     SPV_REQ_DESCRIPTOR_INDEXING, SPV_REQ_SBC_CLASS, SPV_REQ_POST_DEPTH,
     SPV_REQ_MULTIVIEW, SPV_REQ_STENCIL_EXPORT, SPV_REQ_SHADING_RATE,
     SPV_REQ_VARIABLE_POINTERS, SPV_REQ_BUFFER_DEVICE_ADDRESS, SPV_REQ_TRANSFORM_FEEDBACK,
-    SPV_REQ_TBUF_INDEXING,
+    SPV_REQ_TBUF_INDEXING, SPV_REQ_STORAGE_TBUF_DYNAMIC, SPV_REQ_STORAGE_TBUF_NONUNIFORM,
 };
 static inline const char *s2a_spv_req_name(int req) {
     switch (req) {
@@ -69,6 +69,8 @@ static inline const char *s2a_spv_req_name(int req) {
     case SPV_REQ_16BIT_STORAGE: return "VK_KHR_16bit_storage";
     case SPV_REQ_8BIT_STORAGE: return "VK_KHR_8bit_storage";
     case SPV_REQ_DESCRIPTOR_INDEXING: return "VK_EXT_descriptor_indexing";
+    case SPV_REQ_STORAGE_TBUF_DYNAMIC: return "shaderStorageTexelBufferArrayDynamicIndexing";
+    case SPV_REQ_STORAGE_TBUF_NONUNIFORM: return "shaderStorageTexelBufferArrayNonUniformIndexing";
     case SPV_REQ_TBUF_INDEXING: return "shaderUniformTexelBufferArrayNonUniformIndexing";
     case SPV_REQ_SBC_CLASS: return "VK_KHR_storage_buffer_storage_class";
     case SPV_REQ_POST_DEPTH: return "VK_EXT_post_depth_coverage";
@@ -151,6 +153,8 @@ static inline int s2a_spv_cap_req(uint32_t cap) {
     case SpvCapabilityInputAttachmentArrayNonUniformIndexing:
         return SPV_REQ_DESCRIPTOR_INDEXING;
     // 纹素缓冲数组的变量 / 非一致索引另有特性位，描述符索引整组开了也不一定开了它（vk_device.c tbuf_array_indexing_enabled）
+    case SpvCapabilityStorageTexelBufferArrayDynamicIndexing: return SPV_REQ_STORAGE_TBUF_DYNAMIC;
+    case SpvCapabilityStorageTexelBufferArrayNonUniformIndexing: return SPV_REQ_STORAGE_TBUF_NONUNIFORM;
     case SpvCapabilityUniformTexelBufferArrayDynamicIndexing:
     case SpvCapabilityUniformTexelBufferArrayNonUniformIndexing:
         return SPV_REQ_TBUF_INDEXING;

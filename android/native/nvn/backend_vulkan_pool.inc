@@ -210,7 +210,7 @@ static int pool_normalize_item(uint32_t kind, uint32_t integer, void *dummy, int
     if (item.state != NVN_GPU_POOL_EMPTY && item.state != NVN_GPU_POOL_READY) {
         *reason = "pool item state invalid"; return NVN_GPU_E_ARG;
     }
-    if (kind == NVN_GPU_POOL_IMAGE_TBUF) {
+    if (pool_is_tbuf(kind)) {
         struct nvn_gpu_view_s *dv = dummy, *v = dv;
         if (!dv || !dv->buffer_view) { *reason = "pool buffer dummy invalid"; return NVN_GPU_E_ARG; }
         if (item.state == NVN_GPU_POOL_READY) {
@@ -218,6 +218,9 @@ static int pool_normalize_item(uint32_t kind, uint32_t integer, void *dummy, int
             if (!v) { *reason = "pool buffer view invalid or released"; return NVN_GPU_E_ARG; }
             int got = pool_view_class(v);
             if (!v->buffer_view || got < 0 || got != cls) v = dv;
+            if (kind == NVN_GPU_POOL_STORAGE_TBUF && !(v->buffer_features & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)) {
+                *reason = "buffer-image lacks STORAGE_TEXEL_BUFFER"; return NVN_GPU_E_UNSUPPORTED;
+            }
         }
         *obj = v;
         if (buffer_view) *buffer_view = v->buffer_view;
@@ -259,10 +262,23 @@ static int pool_normalize_item(uint32_t kind, uint32_t integer, void *dummy, int
     return NVN_GPU_OK;
 }
 
+// 表不可变，建表时汇总一次，绑定时只和该项的声明比较。
+static void pool_storage_tbuf_caps(nvn_gpu_pool_table t) {
+    if (t->kind != NVN_GPU_POOL_STORAGE_TBUF) return;
+    t->storage_tbuf_format = ((nvn_gpu_view)t->objects[t->count])->buffer_format;
+    t->storage_tbuf_formatless = t->storage_tbuf_atomic = 1;
+    for (uint32_t i = 0; i <= t->count; i++) {
+        nvn_gpu_view v = t->objects[i];
+        if (v->buffer_format != t->storage_tbuf_format) t->storage_tbuf_format = VK_FORMAT_UNDEFINED;
+        if (!texel_unknown_storage_supported(v->buffer_format)) t->storage_tbuf_formatless = 0;
+        if (!(v->buffer_features & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT)) t->storage_tbuf_atomic = 0;
+    }
+}
+
 nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *out, nvn_gpu_err *err) {
     if (!out) return fail(err, NVN_GPU_E_ARG, "pool out is null");
     *out = NULL;
-    if (!d || (!pool_is_image(d->kind) && d->kind != NVN_GPU_POOL_SAMPLER && d->kind != NVN_GPU_POOL_IMAGE_TBUF) ||
+    if (!d || (!pool_is_image(d->kind) && d->kind != NVN_GPU_POOL_SAMPLER && !pool_is_tbuf(d->kind)) ||
         (d->count && !d->items) || d->sampler_integer > 1 || (d->kind != NVN_GPU_POOL_SAMPLER && d->sampler_integer))
         return fail(err, NVN_GPU_E_ARG, "pool kind or items invalid");
     if (!session_accepting()) return fail(err, NVN_GPU_E_STOPPED, "pool session closed");
@@ -270,11 +286,18 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
         return fail(err, NVN_GPU_E_UNSUPPORTED, "pool requires enabled descriptor indexing");
     if (d->kind == NVN_GPU_POOL_IMAGE_TBUF && !g.dev->tbuf_array_indexing_enabled)
         return fail(err, NVN_GPU_E_UNSUPPORTED, "texel buffer pool requires shaderUniformTexelBufferArrayNonUniformIndexing");
+    if (d->kind == NVN_GPU_POOL_STORAGE_TBUF) {
+        if (!g.dev->storage_tbuf_dynamic_enabled)
+            return fail(err, NVN_GPU_E_UNSUPPORTED, "buffer-image requires shaderStorageTexelBufferArrayDynamicIndexing");
+        if (!g.dev->storage_tbuf_nonuniform_enabled)
+            return fail(err, NVN_GPU_E_UNSUPPORTED, "buffer-image requires shaderStorageTexelBufferArrayNonUniformIndexing");
+    }
     const VkPhysicalDeviceLimits *l = &g.dev->properties.limits;
     const int image_kind = d->kind != NVN_GPU_POOL_SAMPLER;
     uint32_t lim1 = image_kind ? l->maxPerStageDescriptorSampledImages : l->maxPerStageDescriptorSamplers;
     uint32_t lim2 = image_kind ? l->maxDescriptorSetSampledImages : l->maxDescriptorSetSamplers;
-    if (d->kind == NVN_GPU_POOL_STORAGE_IMAGE) {
+    // 普通布局中 storage image 和 storage texel buffer 合计占用两项 StorageImages 限额。
+    if (d->kind == NVN_GPU_POOL_STORAGE_IMAGE || d->kind == NVN_GPU_POOL_STORAGE_TBUF) {
         lim1 = l->maxPerStageDescriptorStorageImages;
         lim2 = l->maxDescriptorSetStorageImages;
     }
@@ -286,8 +309,8 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
     t->kind = d->kind; t->count = d->count; t->sampler_integer = d->sampler_integer;
     t->objects = calloc((size_t)d->count + 1, sizeof *t->objects);
     t->images = calloc((size_t)d->count + 1, sizeof *t->images);
-    if (d->kind == NVN_GPU_POOL_IMAGE_TBUF) t->tbufs = calloc((size_t)d->count + 1, sizeof *t->tbufs);
-    if (!t->objects || !t->images || (d->kind == NVN_GPU_POOL_IMAGE_TBUF && !t->tbufs)) {
+    if (pool_is_tbuf(d->kind)) t->tbufs = calloc((size_t)d->count + 1, sizeof *t->tbufs);
+    if (!t->objects || !t->images || (pool_is_tbuf(d->kind) && !t->tbufs)) {
         free(t->objects); free(t->images); free(t->tbufs); free(t);
         return fail(err, NVN_GPU_E_OOM, "pool entries allocation failed");
     }
@@ -295,9 +318,12 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
     pthread_mutex_lock(&g_mu);
     if (g.closing) { error = NVN_GPU_E_STOPPED; reason = "pool session closing"; goto failed; }
     struct nvn_gpu_view_s *dv = NULL; struct nvn_gpu_samp_s *ds = NULL; int cls = -1;
-    if (d->kind == NVN_GPU_POOL_IMAGE_TBUF) {
+    if (pool_is_tbuf(d->kind)) {
         dv = pool_live_view(d->dummy.view); cls = pool_view_class(dv);
         if (cls < 0 || !dv->buffer_view) { error = NVN_GPU_E_ARG; reason = "pool dummy buffer view invalid"; goto failed; }
+        if (d->kind == NVN_GPU_POOL_STORAGE_TBUF && !(dv->buffer_features & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)) {
+            error = NVN_GPU_E_UNSUPPORTED; reason = "buffer-image dummy lacks STORAGE_TEXEL_BUFFER"; goto failed;
+        }
     } else if (d->kind == NVN_GPU_POOL_STORAGE_IMAGE) {
         dv = pool_live_view(d->dummy.view); cls = pool_view_class(dv);
         if (cls < 0 || !dv->tex || !(dv->usage & VK_IMAGE_USAGE_STORAGE_BIT) || dv->levels != 1 || dv->swizzled ||
@@ -321,6 +347,7 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
         ref_bump(t->objects[i], type);
     }
     if (pool_is_image(d->kind)) pool_build_index(t);
+    pool_storage_tbuf_caps(t);
     t->uid = ++g_pool_uid;
     t->next = g.pools; g.pools = t;
     pthread_mutex_unlock(&g_mu);
@@ -436,6 +463,7 @@ nvn_gpu_rc nvn_gpu_pool_update(nvn_gpu_pool_table old, const nvn_gpu_pool_patch 
     for (uint32_t i = 0; i < count; i++) ref_bump(t->objects[i], is_image ? REF_VIEW : REF_SAMP);
     if (pool_is_image(prev->kind)) pool_build_index(t);
     t->parent_uid = prev->uid;
+    pool_storage_tbuf_caps(t);
     t->uid = ++g_pool_uid;
     phist_put(t->uid, t->parent_uid, t->changed, t->nchanged);
     t->next = g.pools; g.pools = t;
@@ -538,6 +566,7 @@ static int pool_layout_matches(nvn_gpu_pool_table t, const nvn_gpu_layout_ent *e
     switch (t->kind) {
     case NVN_GPU_POOL_IMAGE: return e->cls == NVN_GPU_RES_TEX && e->src_kind == NVN_RB_TEXP;
     case NVN_GPU_POOL_IMAGE_TBUF: return e->cls == NVN_GPU_RES_TBUF && e->src_kind == NVN_RB_TEXP;
+    case NVN_GPU_POOL_STORAGE_TBUF: return st == NVN_GPU_SH_CS && e->cls == NVN_GPU_RES_IMAGE_TBUF && e->src_kind == NVN_RB_IMGP;
     case NVN_GPU_POOL_STORAGE_IMAGE: return st == NVN_GPU_SH_CS && e->cls == NVN_GPU_RES_IMAGE && e->src_kind == NVN_RB_IMGP;
     default: return e->cls == NVN_GPU_RES_SAMP && e->src_kind == NVN_RB_SAMPP;
     }
@@ -546,6 +575,7 @@ static VkDescriptorType pool_descriptor_type(uint32_t kind) {
     switch (kind) {
     case NVN_GPU_POOL_IMAGE: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     case NVN_GPU_POOL_IMAGE_TBUF: return VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    case NVN_GPU_POOL_STORAGE_TBUF: return VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
     case NVN_GPU_POOL_STORAGE_IMAGE: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     default: return VK_DESCRIPTOR_TYPE_SAMPLER;
     }
@@ -567,6 +597,14 @@ nvn_gpu_rc nvn_gpu_pool_bind(nvn_gpu_cmd c, nvn_gpu_stage st, uint32_t ent, nvn_
     if (e->set >= NVK_NSET || !pool_layout_matches(t, e, st)) {
         pool_cmd_unref(c, t);
         return pool_bind_error(c, err, NVN_GPU_E_LAYOUT, "pool table type, size or set conflicts with shader layout");
+    }
+    if (t->kind == NVN_GPU_POOL_STORAGE_TBUF) {
+        const VkFormat fmt = c->pipe->stage_reflection[st] ? c->pipe->stage_reflection[st][ent].texel_format : VK_FORMAT_UNDEFINED;
+        if ((fmt ? fmt != t->storage_tbuf_format : !t->storage_tbuf_formatless) ||
+            ((e->access & NVN_GPU_ACC_ATOMIC) && !t->storage_tbuf_atomic)) {
+            pool_cmd_unref(c, t);
+            return pool_bind_error(c, err, NVN_GPU_E_UNSUPPORTED, "buffer-image pool format or STORAGE_TEXEL_BUFFER_ATOMIC mismatch");
+        }
     }
     const char *limit = pool_pipeline_limit(c->pipe, c->pipe->is_gfx ? &c->pipe->key : NULL);
     if (limit) { pool_cmd_unref(c, t); return pool_bind_error(c, err, NVN_GPU_E_UNSUPPORTED, limit); }
@@ -1030,7 +1068,7 @@ static int pool_write_sets(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s 
             w.dstSet = c->desc_sets[e->set]; w.dstBinding = e->binding; w.descriptorCount = t->count + 1;
             w.descriptorType = pool_descriptor_type(t->kind);
             w.pImageInfo = t->images;
-            if (t->kind == NVN_GPU_POOL_IMAGE_TBUF) { w.pImageInfo = NULL; w.pTexelBufferView = t->tbufs; }
+            if (pool_is_tbuf(t->kind)) { w.pImageInfo = NULL; w.pTexelBufferView = t->tbufs; }
             if (t->kind == NVN_GPU_POOL_IMAGE && (c->feedback_sets & (1u << e->set)) && !(canon & (1u << e->set))) {
                 VkDescriptorImageInfo *images = malloc(((size_t)t->count + 1) * sizeof *images);
                 if (!images) {
@@ -1095,8 +1133,8 @@ static void pool_write_delta(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_
                             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = c->desc_sets[e->set],
                             .dstBinding = e->binding, .dstArrayElement = first, .descriptorCount = count,
                             .descriptorType = pool_descriptor_type(t->kind),
-                            .pImageInfo = t->kind == NVN_GPU_POOL_IMAGE_TBUF ? NULL : t->images + first,
-                            .pTexelBufferView = t->kind == NVN_GPU_POOL_IMAGE_TBUF ? t->tbufs + first : NULL,
+                            .pImageInfo = pool_is_tbuf(t->kind) ? NULL : t->images + first,
+                            .pTexelBufferView = pool_is_tbuf(t->kind) ? t->tbufs + first : NULL,
                         };
                         elems += count;
                         if (n == sizeof writes / sizeof writes[0]) { vkUpdateDescriptorSets(g.d, n, writes, 0, NULL); n = 0; }
@@ -1113,8 +1151,8 @@ static void pool_write_delta(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_
                     .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = c->desc_sets[e->set],
                     .dstBinding = e->binding, .dstArrayElement = first, .descriptorCount = count,
                     .descriptorType = pool_descriptor_type(t->kind),
-                    .pImageInfo = t->kind == NVN_GPU_POOL_IMAGE_TBUF ? NULL : t->images + first,
-                    .pTexelBufferView = t->kind == NVN_GPU_POOL_IMAGE_TBUF ? t->tbufs + first : NULL,
+                    .pImageInfo = pool_is_tbuf(t->kind) ? NULL : t->images + first,
+                    .pTexelBufferView = pool_is_tbuf(t->kind) ? t->tbufs + first : NULL,
                 };
                 elems += count;
                 if (n == sizeof writes / sizeof writes[0]) { vkUpdateDescriptorSets(g.d, n, writes, 0, NULL); n = 0; }
@@ -1321,6 +1359,51 @@ int nvn_gpu_vk_test_storage_pool(void) {
             bad += !pool_set_mask(c, p, 1, &mask, info) || mask != 1;
             pool_test_drop_cmd_ref(c, t);
         } else bad++;
+        nvn_gpu_pool_release(t);
+    }
+    // 同一来源的缓冲表独立走 VkBufferView。缺索引能力、尾项超限或原子用途缺失都必须拒绝。
+    for (int i = 0; i < 3; i++) {
+        bad += v[i].refs != 0;
+        v[i].tex = NULL; v[i].view = VK_NULL_HANDLE;
+        v[i].buffer_view = (VkBufferView)(uintptr_t)(200 + i);
+        v[i].buffer_format = VK_FORMAT_R32_UINT;
+        v[i].buffer_features = VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    }
+    d.kind = NVN_GPU_POOL_STORAGE_TBUF;
+    items[1].state = NVN_GPU_POOL_EMPTY;
+    bad += nvn_gpu_pool_create(&d, &t, &err).code != NVN_GPU_E_UNSUPPORTED || !strstr(err.why, "DynamicIndexing");
+    dev->storage_tbuf_dynamic_enabled = 1;
+    bad += nvn_gpu_pool_create(&d, &t, &err).code != NVN_GPU_E_UNSUPPORTED || !strstr(err.why, "NonUniformIndexing");
+    dev->storage_tbuf_nonuniform_enabled = 1;
+    dev->properties.limits.maxPerStageDescriptorStorageImages = 3;
+    bad += nvn_gpu_pool_create(&d, &t, &err).code != NVN_GPU_E_UNSUPPORTED;
+    dev->properties.limits.maxPerStageDescriptorStorageImages = 4;
+    v[2].buffer_features = VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
+    bad += nvn_gpu_pool_create(&d, &t, &err).code != NVN_GPU_E_UNSUPPORTED;
+    v[2].buffer_features = VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+    struct reflected_binding reflection = {.texel_format = VK_FORMAT_R32_UINT};
+    p->stage_reflection[NVN_GPU_SH_CS] = &reflection;
+    nvn_gpu_layout_ent *e = p->stage_ents[NVN_GPU_SH_CS];
+    e->cls = NVN_GPU_RES_IMAGE_TBUF; e->access = NVN_GPU_ACC_RW | NVN_GPU_ACC_ATOMIC;
+    p->dlay[0]->b[0].type = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+    for (int atomic = 0; atomic < 2; ++atomic) {
+        if (atomic) v[1].buffer_features |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+        if (!nvn_gpu_ok(nvn_gpu_pool_create(&d, &t, &err))) { bad++; continue; }
+        bad += pool_descriptor_type(t->kind) != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ||
+               nvn_gpu_pool_texture_at(t, 0) != NULL || pool_layout_matches(t, e, NVN_GPU_SH_FS) ||
+               t->storage_tbuf_atomic != atomic || !t->storage_tbuf_formatless;
+        for (unsigned i = 0; i <= 3; i++) bad += t->tbufs[i] != v[i ? 2 : 1].buffer_view;
+        nvn_gpu_rc bind = nvn_gpu_pool_bind(c, NVN_GPU_SH_CS, 0, t, &err);
+        bad += bind.code != (atomic ? NVN_GPU_OK : NVN_GPU_E_UNSUPPORTED);
+        if (nvn_gpu_ok(bind)) pool_test_drop_cmd_ref(c, t);
+        c->sticky = rc(NVN_GPU_OK); c->pool_binds[NVN_GPU_SH_CS][0] = NULL;
+        nvn_gpu_pool_patch patch = {.index = 0, .item = items[1]};
+        nvn_gpu_pool_table next = NULL;
+        if (!nvn_gpu_ok(nvn_gpu_pool_update(t, &patch, 1, &next, &err)) || !next || next == t) bad++;
+        else {
+            bad += !next->storage_tbuf_atomic || next->tbufs[0] != v[2].buffer_view || t->tbufs[0] != v[1].buffer_view;
+            nvn_gpu_pool_release(next);
+        }
         nvn_gpu_pool_release(t);
     }
     for (int i = 0; i < 3; i++) { bad += v[i].refs != 0; view_unlink_locked(&g, &v[i]); }

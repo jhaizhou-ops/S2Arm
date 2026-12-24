@@ -2787,6 +2787,20 @@ internal static unsafe class Program
             JsonElement stages = content.GetProperty("stages");
             Check(stages.GetArrayLength() == 1 && stages[0].GetProperty("stage").GetString() == "vs", "vs-only: exactly one stage, vs");
         }
+        static bool SpirvVal(byte[] spv, string name)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "s2a-direct-" + name + "-" + Environment.ProcessId + ".spv");
+            File.WriteAllBytes(path, spv);
+            try
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
+                    "--target-env vulkan1.1 \"" + path + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
+                string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+                if (proc.ExitCode != 0) Console.WriteLine("spirv-val " + name + ": " + msg.Trim());
+                return proc.ExitCode == 0;
+            }
+            finally { File.Delete(path); }
+        }
         // SUST.B 的句柄来自寄存器 R8（CS 的线程号或 FS 输入），不能追到一个固定槽。
         {
             // 对照 JSON 的逻辑容量 64，模块里必须有 65 项且下标上界为 64，不能把越界写夹到真实的第 63 号。
@@ -2857,7 +2871,39 @@ internal static unsafe class Program
             }
             string large = Encoding.UTF8.GetString(StoreRequest(3)).Replace("\"textureArrayLength\":64", "\"textureArrayLength\":65535");
             RejectImagePool(Encoding.UTF8.GetBytes(large), "invalid storage image pool length");
-            RejectImagePool(StoreRequest(1), "buffer storage image pool");
+            try
+            {
+                byte[] indexed = DirectProfileComposer.Compose(CapsJsonWithDescriptorIndexing(true, true), DirectBuildIdentity.TranslatorClosure);
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(indexed, "compute", 2, 1, "storage-texel-pool",
+                    cs: ComputeOps(0xF0C8000002170008UL, Fadd32i(0, 0f), Fadd32i(1, 0f), Store(1)))));
+                var content = doc.RootElement.GetProperty("content");
+                var b = content.GetProperty("bindings").EnumerateArray().Single(x => x.GetProperty("kind").GetString() == "image");
+                var stage = content.GetProperty("stages")[0];
+                byte[] binary = stage.GetProperty("spirv").GetBytesFromBase64();
+                var words = MemoryMarshal.Cast<byte, uint>(binary);
+                int caps = 0;
+                for (int j = 5; j < words.Length && words[j] >> 16 != 0; j += (int)(words[j] >> 16))
+                    if (words[j] == ((2u << 16) | 17u) && words[j + 1] == 5312) caps++;
+                Check(b.GetProperty("pool").GetString() == "buffer-image" && b.GetProperty("source").GetString() == "buffer-image" &&
+                      b.GetProperty("rw").GetBoolean() && b.GetProperty("count").GetInt32() == 64 &&
+                      !b.TryGetProperty("slot", out _) && HasImageTail(stage), "buffer-image writable CS with dummy tail");
+                Check(caps == 1, "buffer-image declares StorageTexelBufferArrayNonUniformIndexing once");
+                Check(SpirvVal(binary, "buffer-image"), "buffer-image passes spirv-val");
+
+                ulong load = (SuldRgba(2, 4, 0, 1) & ~(1UL << 51)) | (8UL << 39);
+                using JsonDocument read = ParseResult(DirectShaderCompiler.Compile(RequestJson(indexed, "compute", 2, 1, "storage-texel-read",
+                    cs: ComputeOps(0xEF9500310007FF00UL, 0xF0C8000002170008UL, Fadd32i(4, 0f), load, 0xEEDC200000070002UL),
+                    csCbUse: 1)));
+                var readContent = read.RootElement.GetProperty("content");
+                var ro = readContent.GetProperty("bindings").EnumerateArray().Single(x => x.GetProperty("kind").GetString() == "image");
+                var readStage = readContent.GetProperty("stages")[0];
+                Check(ro.GetProperty("pool").GetString() == "buffer-image" && !ro.GetProperty("rw").GetBoolean() &&
+                      HasImageTail(readStage), "buffer-image read-only CS with dummy tail");
+                Check(SpirvVal(readStage.GetProperty("spirv").GetBytesFromBase64(), "buffer-image-read"), "buffer-image load passes spirv-val");
+            }
+            catch (Exception e) { Check(false, "compute buffer-image pool: " + e.Message); }
+            RejectImagePool(RequestJson(profile, "graphics", 1, 1, "fs-buffer-image-pool", vs,
+                Guest(true, new[] { Ald(1, 0, 8), Store(1) }, new[] { 1 })), "graphics storage image pool");
             RejectImagePool(RequestJson(profile, "graphics", 1, 1, "fs-image-pool", vs,
                 Guest(true, new[] { Ald(1, 0, 8), Store(3) }, new[] { 1 })), "graphics storage image pool");
         }
@@ -4973,20 +5019,6 @@ internal static unsafe class Program
                 foreach (uint t in storeTargets) if (chains.TryGetValue(t, out uint b) && ssboVars.Contains(b)) stores++;
                 bool allNw = ssbo.All(v => nonWritable.Contains(v.var) || nonWritable.Contains(ptrClass[v.ptr].target) || memberNw.Contains(ptrClass[v.ptr].target));
                 return (vertex, compute, stores, allNw);
-            }
-            static bool SpirvVal(byte[] spv, string name)
-            {
-                string path = Path.Combine(Path.GetTempPath(), "s2a-split-" + name + "-" + Environment.ProcessId + ".spv");
-                File.WriteAllBytes(path, spv);
-                try
-                {
-                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
-                        "--target-env vulkan1.1 \"" + path + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
-                    string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
-                    if (proc.ExitCode != 0) Console.WriteLine("spirv-val " + name + ": " + msg.Trim());
-                    return proc.ExitCode == 0;
-                }
-                finally { File.Delete(path); }
             }
             DirectProfile splitProfile;
             using (JsonDocument pd = JsonDocument.Parse(profile)) splitProfile = DirectProfile.Parse(pd.RootElement, "profile");

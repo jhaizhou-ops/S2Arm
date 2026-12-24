@@ -1,3 +1,4 @@
+// S2Arm modification: track the storage texel buffer capability per module.
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
@@ -101,6 +102,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         public bool WasNonUniformAccessDeclared { get; set; }
         // S2A：非一致索引的纹素缓冲数组（整池纹素缓冲回退）另要 UniformTexelBufferArrayNonUniformIndexing，每个模块只声明一次
         public bool WasTexelBufferNonUniformDeclared { get; set; }
+        public bool WasStorageTexelBufferNonUniformDeclared { get; set; }
 
         public CodeGenContext(
             StructuredProgramInfo info,
