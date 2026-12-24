@@ -1014,7 +1014,11 @@ static uint32_t g_cs_push[3]; static int g_gm_mix_dispatches;
 // 间接四边形的换算（rp_indirect_quads.inc）与池表按位图补字（rp_gm_mix.inc）各装一支固定计算着色器；
 //   按位图补字的着色器在替身派发里直接按 mix.comp 语义写目标缓冲，端到端核对 rp_gm_mix.inc 的对齐与位图打包。
 nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out, nvn_gpu_err *err) { (void)err;
+#ifdef S2A_GPU_LAND_TEST
     const int is_mix = g_gm_test && s && s->stage == NVN_GPU_SH_CS && s->layout && s->layout->nent == 2 && s->layout->push_bytes == 12;
+#else
+    (void)s; const int is_mix = 0;
+#endif
     *out = (nvn_gpu_shader)(uintptr_t)(is_mix ? 0x1941 : 0x1940); return (nvn_gpu_rc){NVN_GPU_OK}; }
 void nvn_gpu_shader_release(nvn_gpu_shader s) { (void)s; }
 void nvn_gpu_push(nvn_gpu_cmd c, nvn_gpu_stage st, uint32_t off, const void *data, uint32_t bytes) { (void)c;
