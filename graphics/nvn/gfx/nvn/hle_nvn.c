@@ -4847,6 +4847,10 @@ static void slow_emit(uint64_t f) {
 // DM_RT=0 leaves the acquire thread on the standard policy (its QoS only), for power A/B: the real-time declaration is how the performance controller learns the frame deadline, and it may hold the clock up for it
 static int rt_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_RT"); v = !(e && !strcmp(e, "0")); if (!v) LOG("[nvn] DM_RT=0: the present thread gets no time-constraint policy (QoS only)"); } return v; }
 static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+#if defined(__ANDROID__) || defined(__OHOS__)
+    (void)period_ns; (void)comp_ns;   // XNU THREAD_TIME_CONSTRAINT_POLICY 在安卓 / 鸿蒙为空桩（android/native/nvn/compat/mach），不做无意义调用与每帧刷屏日志（同 rt_demote_tick）
+    return;
+#endif
     if (!rt_on() || g_rt_off) return;
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     if (comp_ns < 1000000ull) comp_ns = 1000000ull; if (comp_ns > period_ns * 9 / 10) comp_ns = period_ns * 9 / 10;
