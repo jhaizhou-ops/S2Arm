@@ -104,6 +104,29 @@ int main(void) {
     checki("第 1 级视图宽 = 1564 >> 1 = 782", 782, s2a_widen_view(7, 5, 1, 640));
     checki("拷贝区域换算 x 640 → round(640·1564/1280) = 782", 782, s2a_widen_map_x(5, 640));
     checki("派发组数：16×16 铺 80×45 → ⌈1564/16⌉ = 98", 98, s2a_widen_groups_x(80, 45, 1280, 1564, 720));
+    // Both mappings use the same per-draw session. Check all five modes,
+    // non-integral viewports, inverted axes and optional scissor state.
+    int mismatch=0;
+    for(int aspect=0;aspect<3;aspect++) {
+        if (aspect) {
+            s2a_widen_init(1920,aspect==1?1252:1440,S2A_WIDEN_FULL);
+            s2a_widen_texture(5,1280,720,1,S2A_WIDEN_USE_RT);
+        }
+        s2a_widen_targets(5,0);
+        for(int mode=0;mode<=4;mode++) for(int j=0;j<64;j++) {
+            float a[4]={j*.25f,j*.125f,1280-j,(j&1?1:-1)*(720-j)}, b[4];
+            int32_t c[4]={j-9,j,1280-j,720-j}, d[4];
+            if(j==0) {c[1]=0; c[3]=65535;}
+            memcpy(b,a,sizeof a);memcpy(d,c,sizeof c);
+            s2a_widen_map_viewport(mode,&a[0],&a[2]);s2a_widen_map_viewport_y(mode,&a[1],&a[3]);
+            if(j&2) {s2a_widen_map_scissor(mode,&c[0],&c[2]);s2a_widen_map_scissor_y(mode,&c[1],&c[3]);}
+            s2a_widen_map_rects(mode,b,(j&2)?d:NULL);
+            mismatch+=memcmp(a,b,sizeof a)!=0 || memcmp(c,d,sizeof c)!=0;
+        }
+    }
+    checki("视口和裁剪共 960 组逐字节对照",0,mismatch);
+    s2a_widen_init(2346,1080,S2A_WIDEN_FULL);
+    s2a_widen_texture(5,1280,720,1,S2A_WIDEN_USE_RT);
     s2a_widen_crop c2 = { 0, 1280, 0, 720, 16, 9 };
     s2a_widen_present(5, &c2);
     snprintf(got, 64, "%d %d %.4f", c2.left, c2.right, c2.aspect_x);
@@ -127,6 +150,17 @@ int main(void) {
         char why[64]; snprintf(why, sizeof why, "整行 %d 字节；坏缓冲 %d / 非前缀 %d", full, bad_cap, bad_pfx);
         check("报告按缓冲截断：每种大小都是完整 UTF-8、整行前缀", full > 0 && !bad_cap && !bad_pfx, "坏 0 / 非前缀 0", why);
     }
+    checki("加宽画幅启用", S2A_WIDEN_ALL, s2a_widen_init(2400,1080,S2A_WIDEN_FULL));
+    s2a_widen_texture(551,1500,720,1,S2A_WIDEN_USE_RT);
+    s2a_widen_texture(552,1280,600,1,S2A_WIDEN_USE_RT);
+    checki("拒绝未经登记的辅助图像",1500,s2a_widen_panel_width(554,1500,720,1280,720,1600));
+    checki("辅助层扩展到实际画面宽度",1600,s2a_widen_panel_width(551,1500,720,1280,720,1600));
+    checki("辅助层原边缘映射到新边缘",1600,s2a_widen_map_x(551,1500));
+    checki("内凹区复制保持宽度一致",1600,s2a_widen_panel_width(552,1280,600,1280,720,1600));
+    s2a_widen_release(552);
+    checki("释放后辅助层不继续放宽",1280,s2a_widen_panel_width(552,1280,600,1280,720,1600));
+    checki("原生画幅关闭宽屏",S2A_WIDEN_OFF,s2a_widen_init(1920,1080,S2A_WIDEN_FULL));
+    checki("关闭时保留原宽",1500,s2a_widen_panel_width(551,1500,720,1280,720,1600));
     printf("\n共 %d 项，失败 %d 项\n", total, fails);
     return fails;
 }

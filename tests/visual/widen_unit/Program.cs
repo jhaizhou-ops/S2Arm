@@ -951,6 +951,241 @@ static class T
         }
     }
 
+    static void FrustumAndPanels()
+    {
+        // Tile and inset surfaces keep border thickness in logical pixels. Reusing an
+        // ID with another size, a fixed texture or a screen change breaks the proof.
+        {
+            var p = new WidenSession(1920, 1440, false, true, false);
+            p.Texture(17, 1600, 720, 1, WidenSession.UseRt);
+            p.Texture(18, 1280, 600, 1, WidenSession.UseRt);
+            p.Texture(19, 1280, 600, 1, 0);
+            p.Texture(21, 1280, 601, 1, WidenSession.UseRt);
+            Check("额外画布不接受未登记图", 720, p.Panel(20, 1600, 720, 1280, 720, 240));
+            Check("额外画布不接受固定图片", 600, p.Panel(19, 1280, 600, 1280, 720, 240));
+            Check("拒绝不对称的内凹尺寸", 601, p.Panel(21, 1280, 601, 1280, 720, 240));
+            Check("拒绝错误的高度增量", 720, p.Panel(17, 1600, 720, 1280, 720, 250));
+            Check("拒绝与屏幕不匹配的源图", 720, p.Panel(17, 1600, 720, 1280, 700, 240));
+            Check("铺图区域按同一单位向上下延展", 960, p.Panel(17, 1600, 720, 1280, 720, 240));
+            Check("上下各留 60 像素，内容区增加相同的 240 行", 840, p.Panel(18, 1280, 600, 1280, 720, 240));
+            p.Targets(18,0);
+            Check("内凹区原始高度", 600, p.Frame.TargetH0);
+            Check("内凹区实际高度", 840, p.Frame.TargetH1);
+            p.Release(18);
+            Check("释放后不复用内凹区尺寸", 600, p.Panel(18,1280,600,1280,720,240));
+            p.Texture(17, 512, 512, 1, WidenSession.UseRt);
+            Check("重用序号后旧尺寸无效", 720, p.Panel(17,1600,720,1280,720,240));
+            p.Reaspect(2400,1080);
+            p.Texture(17, 1600, 720, 1, WidenSession.UseRt);
+            Check("横向加宽不应用加高补偿",720,p.Panel(17,1600,720,1280,720,240));
+            p.Texture(33, 1500, 720, 1, WidenSession.UseRt);
+            p.Texture(34, 1280, 600, 1, WidenSession.UseRt);
+            p.Texture(35, 1280, 602, 1, 0);
+            p.Texture(36, 1280, 603, 1, WidenSession.UseRt);
+            p.Texture(37, 1280, 600, 2, WidenSession.UseRt);
+            Check("宽度只补现有余量之外的列", 1600, p.PanelWidth(33,1500,720,1280,720,1600));
+            Check("内层复制按同一宽度展开",1600,p.PanelWidth(34,1280,600,1280,720,1600));
+            Check("宽屏辅助层拒绝固定图片",1280,p.PanelWidth(35,1280,602,1280,720,1600));
+            Check("宽屏辅助层拒绝非对称裁切",1280,p.PanelWidth(36,1280,603,1280,720,1600));
+            Check("独立渲染倍率不套第二次扩展",1280,p.PanelWidth(37,1280,600,1280,720,1600));
+            Check("不拿高度当作宽度",1280,p.PanelWidth(34,1280,600,1280,720,720));
+            Check("未登记来源不能获得扩展",1280,p.PanelWidth(38,1280,600,1280,720,1600));
+            p.Release(33);
+            Check("释放后取消辅助宽度",1500,p.PanelWidth(33,1500,720,1280,720,1600));
+            p.Reaspect(1920,1252);
+            p.Texture(33,1500,720,1,WidenSession.UseRt);
+            Check("纵向画幅不启用横向补偿",1500,p.PanelWidth(33,1500,720,1280,720,1600));
+        }
+
+        // 对称视锥中距离 12 的截面。P00=9/8、P11=2，所以半宽 32/3、半高 6。
+        // 竖向加高至 4:3 时，半高 8；横向加宽至 20:9 时，半宽 40/3。两个方向的 NDC 边界都应为 1。
+        {
+            void Plane(string label, bool tall, int stage = 0, int edit = -1, float value = 0, bool expected = false, int len = 128)
+            {
+                var s = new WidenSession(tall ? 1920 : 2400, tall ? 1440 : 1080, false, true, false);
+                nint ptr = Pinned(256, out byte[] data, out int pos);
+                var p = new float[] {
+                    1.125f, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.002f, -0.2002f, 0, 0, -1, 0,
+                    0, 0, -1, 5, 0, 1, 0, 3, 1, 0, 0, 2, 32f / 3, 6, 12, 7 };
+                if (edit >= 0) p[edit] = value;
+                var original = B(p);
+                original.CopyTo(data, pos);
+                s.Texture(1, 1920, 1080, 1, WidenSession.UseRt);
+                s.Targets(1, 9);
+                int[] shader = new int[6]; shader[stage] = s.Shader("2:0,1,2,3,4,5,6,7", false);
+                s.CbufBind(stage, 2, ptr, len);
+                var atlas = new[] { new WidenSession.Tex { Id = 10, W = 1024, H = 1024, Scale = 1 } };
+                s.Draw(0, 1920, 1080, 1, shader, WidenSession.DrawColor | WidenSession.DrawDepthWrite, atlas, new float[4], out _);
+                var scratch = new byte[256];
+                int n = s.CbufEmit(stage, 2, scratch);
+                Check(label + " 原始常量不变", true, data.AsSpan(pos, 128).SequenceEqual(original));
+                if (expected)
+                {
+                    Check(label + " 出数", true, n > 0);
+                    var q = Fl(scratch);
+                    Check(label + " 半宽", tall ? 32f / 3 : 40f / 3, q[28]);
+                    Check(label + " 半高", tall ? 8f : 6f, q[29]);
+                    Check(label + " 横边界", 12f, q[0] * q[28]);
+                    Check(label + " 纵边界", 12f, q[5] * q[29]);
+                    Check(label + " 距离、层号不动", true, scratch.AsSpan(120, 8).SequenceEqual(original.AsSpan(120, 8)));
+                    Check(label + " 短暂存不出数", 0, s.CbufEmit(stage, 2, scratch.AsSpan(0, len - 1)));
+                    B(4.5f).CopyTo(data, pos + 116);
+                    s.CbufBindRanges(stage, 2, ptr, len, new (int, int)[] { (116, 120) });
+                    s.Draw(0, 1920, 1080, 1, shader, WidenSession.DrawColor | WidenSession.DrawDepthWrite, atlas, new float[4], out _);
+                    int refreshed = s.CbufEmit(stage, 2, scratch);
+                    Check(label + " 局部更新后旧截面失效", true, refreshed > 0 && Fl(scratch)[29] == 4.5f && Fl(scratch)[28] == p[28]);
+                }
+                else Check(label + " 不连带修改截面", true, n == 0 || len <= 112 || scratch.AsSpan(112, len - 112).SequenceEqual(original.AsSpan(112, len - 112)));
+                GC.KeepAlive(data);
+            }
+            Plane("视锥截面加高", true, expected: true);
+            Plane("视锥截面加宽", false, expected: true);
+            Plane("片元常量", true, stage: 1);
+            Plane("视图带缩放", true, edit: 16, value: 2);
+            Plane("视图基底不正交", false, edit: 20, value: 0.1f);
+            Plane("投影偏轴", true, edit: 2, value: 0.2f);
+            Plane("仅纵向吻合", true, edit: 28, value: 10);
+            Plane("仅横向吻合", false, edit: 29, value: 6.01f);
+            Plane("截面在镜后", true, edit: 30, value: -12);
+            Plane("无穷距离", true, edit: 30, value: float.PositiveInfinity);
+            Plane("非数值视图", true, edit: 22, value: float.NaN);
+            Plane("截短的常量块", true, len: 112);
+        }
+    }
+
+    struct PositionData
+    {
+        public float Extra, Scale, Offset;
+        public int Missing, Reads;
+    }
+
+    [UnmanagedCallersOnly]
+    static unsafe int ReadAttribute(void* u, int loc, int lane, uint vertex, uint instance, uint* bits)
+    {
+        PositionData* data = (PositionData*)u;
+        ++data->Reads;
+        if (loc != 0 || data->Missing == 1) return 0;
+        float x = vertex * .25f + data->Extra + instance;
+        *bits = BitConverter.SingleToUInt32Bits(lane == 0 ? x : lane == 3 ? 1f : 0f);
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    static unsafe int ReadUniform(void* u, int binding, int offset, uint* bits)
+    {
+        PositionData* data = (PositionData*)u;
+        ++data->Reads;
+        if (binding != 4 || data->Missing == 2 || (data->Missing == 3 && offset == 8)) return 0;
+        *bits = BitConverter.SingleToUInt32Bits(offset == 0 ? data->Scale : offset == 8 ? data->Offset : 0);
+        return 1;
+    }
+
+    static unsafe void CheckPositionInputs(byte[] packed)
+    {
+        delegate* unmanaged<int, int, uint, int> init = &WidenCApi.Init;
+        delegate* unmanaged<uint, WidenCApi.Crop*, int> present = &WidenCApi.Present;
+        delegate* unmanaged<ulong, byte*, int, uint*, int, uint, WidenCApi.GeomEnvC*, float*, int> eval = &WidenCApi.Positions;
+        var data = new PositionData { Scale = 1 };
+        var env = new WidenCApi.GeomEnvC { Attr = &ReadAttribute, Ubo = &ReadUniform, U = &data };
+        uint* ids = stackalloc uint[] { 0, 1, 2, 2, 1, 3 };
+        float* xy = stackalloc float[12];
+        init(1920, 1252, 4);
+        fixed (byte* raw = packed)
+        {
+            int wrong = 0;
+            for (int frame = 0; frame < 16; ++frame)
+            {
+                if (frame == 2) data.Extra = .125f;
+                if (frame == 3) data.Scale = -1;
+                if (frame == 5) data.Scale = .5f;
+                if (frame == 7) data.Offset = .25f;
+                if (frame == 8) ids[0] = 4;
+                if (frame == 14) { WidenCApi.ResetSession(); init(1920, 1252, 4); }
+                uint instance = frame < 9 ? 0u : 1u;
+                data.Missing = frame == 10 ? 1 : frame == 12 ? 2 : 0;
+                data.Reads = 0;
+                present(1, null);
+                int result = eval(14001, raw, packed.Length, ids, 6, instance, &env, xy);
+                if (data.Reads == 0 || result != (data.Missing == 0 ? 1 : -1)) wrong++;
+                if (result == 1)
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        float want = data.Scale <= 0 ? -5 : 2 * ((ids[i] * .25f + data.Extra + instance) * data.Scale + data.Offset) - 1;
+                        if (xy[2 * i] != want || xy[2 * i + 1] != 0) wrong++;
+                    }
+            }
+            for (int j = 0; j < 90; ++j)
+            {
+                data.Offset = j;
+                if (eval(14001, raw, packed.Length, ids, 6, 1, &env, xy) != 1 ||
+                    xy[0] != 1.125f + 2 * j) wrong++;
+            }
+            long bytes = 0;
+            for (int j = 0; j < 210; j++)
+            {
+                present(1, null);
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                int ok = eval(14001, raw, packed.Length, ids, 6, 1, &env, xy);
+                if (j >= 10) bytes += GC.GetAllocatedBytesForCurrentThread() - start;
+                if (ok != 1 || xy[0] != 179.125f) wrong++;
+            }
+            Check("反复求同一组顶点，热身后 200 次分配字节", 0L, bytes);
+            Check("顶点逐项输入改变、分支切换、缺失读数和会话重建", 0, wrong);
+
+            // Offset is read in both branches. In the negative branch the
+            // position is constant, but Scale still determines control flow.
+            init(1920, 1252, 4);
+            data = new PositionData { Scale = -1 };
+            ids[0] = 0;
+            int reads = 0, misses = 0;
+            long variedBytes = 0;
+            for (int j = 0; j < 42; ++j)
+            {
+                present(1, null);
+                data.Reads = 0; data.Offset = j;
+                long allocated = GC.GetAllocatedBytesForCurrentThread();
+                int ok = eval(14001, raw, packed.Length, ids, 6, 0, &env, xy);
+                if (j >= 4) variedBytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                if (j == 0) reads = data.Reads;
+                if (j >= 2 && (data.Reads != reads || ok != 1 || xy[0] != -5 || xy[10] != -5)) misses++;
+            }
+            Check("不影响坐标的动态常量只复核一次读取序列", true, reads > 0 && misses == 0);
+            Check("动态常量复核在热身后无逐笔分配", 0L, variedBytes);
+            present(1, null); data.Missing = 3;
+            Check("位置无关的常量也必须可读", -1, eval(14001, raw, packed.Length, ids, 6, 0, &env, xy));
+            data.Missing = 0;
+            int mismatch = 0;
+            for (int j = 0; j < 64; ++j)
+            {
+                // The same result for two different inputs does not guarantee
+                // the branch will remain constant on the next call.
+                present(1, null); data.Scale = j < 3 ? -j - 1 : j % 3 == 0 ? 1 : -1;
+                data.Offset = j;
+                int ok = eval(14001, raw, packed.Length, ids, 6, 0, &env, xy);
+                if (ok != 1 || xy[0] != (data.Scale > 0 ? 2 * j - 1 : -5)) mismatch++;
+            }
+            Check("分支条件变化后不能沿用相同的旧位置", 0, mismatch);
+
+            // The offset cannot be ignored when the output depends on it.
+            // Use exactly representable inputs with equal outputs, followed by
+            // a case that breaks the equality.
+            init(1920, 1252, 4);
+            data = new PositionData { Scale = 1 };
+            uint* repeated = stackalloc uint[] { 2, 2, 2, 2, 2, 2 };
+            int errors = 0;
+            for (int j = 0; j < 64; ++j)
+            {
+                present(1, null);
+                data.Scale = j == 0 ? 1 : 2;
+                data.Offset = j < 2 ? .5f - data.Scale * .5f : j;
+                int ok = eval(14001, raw, packed.Length, repeated, 6, 0, &env, xy);
+                if (ok != 1 || xy[0] != (j < 2 ? 0 : 2 * j + 1) || xy[10] != xy[0]) errors++;
+            }
+            Check("抵消过的两个常量再次改变须重算", 0, errors);
+        }
+        WidenCApi.ResetSession();
+    }
+
     static int Main()
     {
         var rw = new WidenRewriter(A0);
@@ -2567,12 +2802,21 @@ static class T
             byte[] vs = MemoryMarshal.AsBytes(v.ToArray().AsSpan()).ToArray();
             var ps = SpirvPosSlice.Extract(vs, out string why);
             Check("位置求值：手拼顶点着色器认得出", "认得出", ps != null ? "认得出" : why);
+            if (ps != null) CheckPositionInputs(ps.Packed);
             var env = new PosEnv1023(); float X(float ax, float sc, float of) { env.Ax = ax; env.Cb[0] = sc; env.Cb[2] = of; return ps != null && ps.Eval(env, out float x, out float w) ? x / w : float.NaN; }
             Check("子块：单位四边形 × (0.5, 0) → x 从 −1 到 0（只盖左半画布）", "-1 0", $"{X(0, 0.5f, 0)} {X(1, 0.5f, 0)}");
             Check("铺满：× (1, 0) → x 从 −1 到 1", "-1 1", $"{X(0, 1, 0)} {X(1, 1, 0)}");
             Check("分支：常量 ≤ 0 走另一支（OpPhi 取 −5）", "-5", $"{X(0, -1, 0)}");
             // 求值复用存储（10-23 巫师3 新几何帧分配）：热身一次后再求 200 次，期望本线程分配 0 字节、结果不变
             {
+                X(1, 0.5f, 0);
+                bool valid = ps.Eval(env, out float ex, out float ey, out float ew);
+                Check("二维位置与原横坐标一致", true, valid && ex == 0 && ey == 0 && ew == 1);
+                long bytes = GC.GetAllocatedBytesForCurrentThread();
+                for (int j = 0; j < 200; ++j) valid &= ps.Eval(env, out ex, out ey, out ew);
+                long additional = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                Check("二维位置热身后每次求值成功", true, valid);
+                Check("二维位置热身后无逐顶点分配", 0L, additional);
                 X(1, 0.5f, 0); long a0 = GC.GetAllocatedBytesForCurrentThread(); float last = 0;
                 for (int k = 0; k < 200; k++) last = X(1, 0.5f, 0);
                 Check("求值复用存储：热身后 200 次求值分配 0 字节、结果仍 0", "0 0", $"{GC.GetAllocatedBytesForCurrentThread() - a0} {last}");
@@ -2591,6 +2835,47 @@ static class T
             }
             File.Delete(pf);
             Check("widen_pos.bin 往返后同样算（子块 x = 0）", "0", back != null && back.Eval(new PosEnv1023 { Ax = 1, Cb = { [0] = 0.5f, [2] = 0 } }, out float bx, out float bw) ? $"{bx / bw}" : "读不回");
+        }
+
+        // The low bits of packed flags can control an unrelated branch before
+        // the last Position store. The unknown path must remain conservative.
+        {
+            void Field(string name, int op, uint bits, uint shift, uint count, float? expected,
+                       bool vector = false, uint width = 32)
+            {
+                var words = new List<uint> { 0x07230203, 0x00010000, 0, 36, 0 };
+                void J(int code, params uint[] args) { words.Add((uint)((args.Length + 1) << 16 | code)); words.AddRange(args); }
+                J(17, 1); J(14, 0, 1); J(15, 0, 9, 0x6e69616d, 0, 8); J(71, 8, 11, 0);
+                J(19, 1); J(33, 2, 1); J(22, 3, 32); J(23, 4, 3, 4); J(21, 5, width, 1);
+                J(23, 6, 5, 2); J(32, 7, 3, 4);
+                J(43, 3, 11, 0); J(43, 3, 12, 0x3f800000);
+                J(43, 5, 13, bits); J(43, 5, 14, shift); J(43, 5, 15, count);
+                J(43, 5, 16, 0); J(20, 24);
+                if (vector) J(44, 6, 17, 16, 13);
+                J(59, 7, 8, 3); J(54, 1, 9, 0, 2); J(248, 10);
+                if (vector) { J(op, 6, 19, 17, 14, 15); J(81, 5, 20, 19, 1); }
+                else J(op, 5, 20, 13, 14, 15);
+                J(171, 24, 25, 20, 16); J(247, 28, 0); J(250, 25, 26, 27);
+                J(248, 26); J(249, 28); J(248, 27); J(249, 28); J(248, 28);
+                J(245, 3, 29, 12, 26, 11, 27);
+                J(111, 3, 21, 20); J(80, 4, 22, 21, 29, 11, 12);
+                J(62, 8, 22); J(253); J(56);
+                var ps = SpirvPosSlice.Extract(MemoryMarshal.AsBytes(words.ToArray().AsSpan()).ToArray(), out _);
+                bool ok = ps.Eval(new PosEnv1023(), out float x, out float y, out float w);
+                Check("位置位域 " + name, true, expected.HasValue
+                    ? ok && x == expected.Value && y == (x != 0 ? 1f : 0f) && w == 1f : !ok);
+            }
+            Field("无符号高位补零", 203, 0xdeadbeef, 8, 4, 14);
+            Field("有符号高位补一", 202, 0xdeadbeef, 8, 4, -2);
+            Field("单比特正数", 203, 0x80000000, 31, 1, 1);
+            Field("单比特负数", 202, 0x80000000, 31, 1, -1);
+            Field("整字宽", 203, 0xfffffff8, 0, 32, -8);
+            Field("零宽", 202, 0xffffffff, 32, 0, 0);
+            Field("向量第二分量", 203, 0x90300000, 20, 4, 3, true);
+            Field("超出范围", 203, 15, 30, 4, null);
+            Field("偏移量溢出", 202, 15, uint.MaxValue, 2, null);
+            Field("无效字宽", 203, 15, 0, 33, null);
+            Field("未知操作保守失败", 204, 5, 0, 2, null);
         }
 
         // ---------- P2-35：OpSDiv 有符号除法、向零截断与未知传播（期望手算）----------
@@ -3422,6 +3707,7 @@ static class T
         }
         DirectSession();
         FieldOfViewCheck.Run(Check);
+        FrustumAndPanels();
         // 只比更新段（CbufShadow.WriteRanges，11-02 怪猎直连宽屏胶水按影子续拼的更新段喂核心）：与整段比（Write）逐项相同；前提不满足退回 false
         {
             const ulong KA = 7; const int N = 4096;

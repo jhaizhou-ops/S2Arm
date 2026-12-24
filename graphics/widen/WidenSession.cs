@@ -83,6 +83,37 @@ namespace S2Arm.Gfx.Widen
             _rt.Add(id); _rtDim[id] = (w, h, scale > 0 ? scale : 1f);
             return Frame.OnCreateTexture(id, w, h, scale > 0 ? scale : 1f, (usage & UseRebuild) != 0);
         }
+        // The caller observed the plane, its full-size composite and a symmetric inset.
+        // Keep the margins in original pixels: both surfaces gain exactly the same rows.
+        public int Panel(uint id, int w, int h, int screenW, int screenH, int rows)
+        {
+            if (Mode != WidenMode.All || !Rewriter.Tall || id == 0 || screenH < 360 || screenH > 8192 ||
+                screenW <= 0 || screenW > 16384 || w <= 0 || w > 16384 || h <= 0 || h > 8192 ||
+                screenW * 9 != screenH * 16 || rows <= 0 || rows != Rewriter.WidenAnyHeight(screenH) - screenH ||
+                !_rtDim.TryGetValue(id, out var t) || t.W != w || t.H != h || t.S != 1 ||
+                !(h == screenH && w > screenW && w <= 1.5 * screenW ||
+                  w == screenW && h < screenH && h >= .66 * screenH && ((screenH - h) & 1) == 0)) return h;
+            int height = Frame.OnCreateViewTall(id, w, h, h + rows);
+            if (Frame.Target0 == id) Frame.OnRenderTargets(id, _depth);
+            return height;
+        }
+
+        // The producer already includes some overscan. Only add the missing
+        // columns, not another screen's worth of padding to the overscan.
+        public int PanelWidth(uint id, int w, int h, int screenW, int screenH, int width)
+        {
+            if (Mode != WidenMode.All || Rewriter.Tall || id == 0 || screenH < 360 || screenH > 8192 ||
+                screenW <= 0 || screenW > 16384 || screenW * 9 != screenH * 16 ||
+                !(h == screenH && w > screenW && w <= 1.5 * screenW ||
+                  w == screenW && h < screenH && h >= .66 * screenH && ((screenH-h) & 1)==0) ||
+                width <= w || width > 16384 ||
+                ((width-w) & 1) != 0 || width != Rewriter.WidenAnyWidth(screenW) ||
+                !_rtDim.TryGetValue(id, out var t) || t.W != w || t.H != h || t.S != 1) return w;
+            int result = Frame.OnCreateView(id, w, width);
+            if (Frame.Target0 == id) Frame.OnRenderTargets(id, _depth);
+            return result;
+        }
+
         /// <summary>视图宽由父定（同包装层 WidenTexture.CreateView：父放宽且视图是父第 level 级的同宽视图 → 父放宽宽按级缩）。</summary>
         public int View(uint id, uint parent, int level, int w0)
         {
@@ -143,6 +174,32 @@ namespace S2Arm.Gfx.Widen
             unsafe { b.Buf = Frame.OnGuestBoundRanges(b.Key, b.Off, new ReadOnlySpan<byte>((void*)ptr, len), ranges); }
         }
 
+        // 视锥截面常量块：行主序对称透视、刚体视图的三行、截面半宽/半高/正距离。
+        // 若两轴原本都恰好落在裁剪面，单独缩投影会使覆盖范围小一圈。仅在顶点提交的
+        // 临时副本中按同一对角元反算，不改游戏内存、影子或其余阶段的读取。
+        void MatchPlane(ReadOnlySpan<float> p, Span<float> q)
+        {
+            int axis = Rewriter.Tall ? 5 : 0, other = 5 - axis;
+            if (p[14] != -1 || p[15] != 0 || p[axis] == q[axis] || p[other] != q[other] ||
+                !(q[axis] > 0 && q[axis] < p[axis]) || q[axis] != p[axis] * (axis == 5 ? Rewriter.Fy : Rewriter.F)) return;
+            float d = p[30];
+            if (!(d > 0 && float.IsFinite(d) && p[28] > 0 && p[29] > 0 &&
+                MathF.Abs(p[0] * p[28] - d) <= d * 2e-5f && MathF.Abs(p[5] * p[29] - d) <= d * 2e-5f)) return;
+            if (p[1] != 0 || p[2] != 0 || p[3] != 0 || p[4] != 0 || p[6] != 0 || p[7] != 0 ||
+                p[8] != 0 || p[9] != 0 || p[12] != 0 || p[13] != 0 || !(p[11] < 0) ||
+                !WidenRewriter.Match(p, false, out var kind) || kind != WidenKind.Projection) return;
+            for (int i = 0; i < 32; i++) if (!float.IsFinite(p[i]) || i != axis && p[i] != q[i]) return;
+            for (int i = 16; i < 28; i += 4)
+                for (int j = 16; j <= i; j += 4)
+                {
+                    float dot = p[i] * p[j] + p[i + 1] * p[j + 1] + p[i + 2] * p[j + 2];
+                    if (!(MathF.Abs(dot - (i == j ? 1 : 0)) <= 2e-4f)) return;
+                }
+            int extent = axis == 5 ? 29 : 28;
+            float scaled = p[extent] * (p[axis] / q[axis]);
+            if (float.IsFinite(scaled)) q[extent] = scaled;
+        }
+
         /// <summary>本笔该看到的内容写进 scratch（返回改写处个数）；0 = 照原样零拷贝绑定；暂存区不够记红、返回 0。</summary>
         public int CbufEmit(int stage, int slot, Span<byte> scratch)
         {
@@ -150,7 +207,13 @@ namespace S2Arm.Gfx.Widen
             ref readonly Bind b = ref _bind[stage * Slots + slot];
             if (b.Len <= 0 || !Rewriter.On || _orig || (_noHit[stage] & (1u << slot)) != 0) return 0;
             int n;
-            unsafe { n = Frame.Emit(b.Key, b.Off, new ReadOnlySpan<byte>((void*)b.Ptr, b.Len), scratch, b.HitHint); }
+            unsafe
+            {
+                ReadOnlySpan<byte> src = new((void*)b.Ptr, b.Len);
+                n = Frame.Emit(b.Key, b.Off, src, scratch, b.HitHint);
+                if (n > 0 && stage == 0 && Mode == WidenMode.All && b.Len >= 128)
+                    MatchPlane(MemoryMarshal.Cast<byte, float>(src), MemoryMarshal.Cast<byte, float>(scratch));
+            }
             if (n < 0) { ScratchShort++; return 0; }
             return n;
         }
