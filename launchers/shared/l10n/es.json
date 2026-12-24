@@ -3485,6 +3485,7 @@
   "检查这台电脑的网络（能打开 s2arm.com）后再点一次；下了一半的不会被当成好的用。": "Comprueba la red de este equipo (que s2arm.com se abra) y haz clic de nuevo; una descarga parcial nunca se usa como válida.",
   "用原版游戏文件重新导入这款：先在游戏库里移除它，再把原版文件拖进来。": "Vuelve a importar este juego desde los archivos originales del juego: primero quítalo de la Biblioteca y luego arrastra los archivos originales.",
   "进程卡在系统内核里还没退出（多为内存不够时等换页）；等它自行结束后再开，关掉其他占内存的程序可减少再次卡住。": "El proceso está bloqueado en el kernel del sistema y aún no ha terminado (normalmente esperando paginación por falta de memoria). Espera a que finalice solo antes de reiniciar; cerrar otras aplicaciones que consuman mucha memoria reduce la probabilidad de que vuelva a ocurrir.",
+  "此版本没有可用的社区满屏补丁。可选通用满屏，重启游戏后生效。": "Esta versión no incluye un parche de pantalla completa de la comunidad. Elige Integrado y reinicia el juego.",
   "本款满屏有已知问题，暂不可开。": "La Pantalla completa tiene un problema conocido en este juego y no se puede activar por ahora.",
   "已生效：上一局实测 {0} 帧": "Aplicado: {0} FPS medidos en la última sesión",
   "已生效：上一局画面比例 {0}": "Aplicado: relación de imagen {0} en la última sesión",
