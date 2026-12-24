@@ -14794,24 +14794,37 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
 // it does not draw to, or on targets whose blending is off; kept in the key they split one pipeline into several builds, and keys from elsewhere (recorded seeds of other runs, community
 // pipeline data) never matched them: in Mario Kart 8 Deluxe's recorded keys, 279 of 400 carried blend bytes of targets with blending off. Normal passes only: a merged pass reads target i's
 // state at lmap[i] (pso_desc), kept as it is. fs: the fragment shader (its output map), or nil. Called where the key is made (pso_key_fill) and on recorded keys as they are read (warm_task)
-static void pso_key_norm(pso_key *k, NvShader *vs, NvShader *fs, int merged) {
-    // NVN advanced blend: in the key only once this fragment's variant for the mode is ready (advb_gate makes it before the draw fetches its pipeline). Until then — and for good when
-    //   it failed — the key is the plain one, so a pipeline built meanwhile (prewarm, parallel precompile, hybrid) is the right plain pipeline, never cached under the advanced key
+// 新键从零开始：只拷贝需要的状态。外部记录已带全部槽和顶点数据，未用部分仍逐项清零。
+// 合并遍按逻辑槽映射取混合状态，不按物理附件裁剪。
+static inline void pso_key_colors(pso_key *k, NvShader *fs, int merged, int from_state) {
+    uint32_t written = fs && fs->rf.color_known ? fs->rf.color_mask : 0xffu;
     for (int i = 0; i < 8; i++) {
+        if (!merged) {
+            if (!k->cfmt[i] || !(written >> i & 1)) {
+                k->chmask &= ~(0xfu << (4 * i));
+                k->blend_en &= ~(1u << i);
+                if (!from_state) memset(&k->blend[i], 0, sizeof k->blend[i]);
+                continue;
+            }
+            if (!(k->blend_en >> i & 1) || pf_int_kind((MTLPixelFormat)k->cfmt[i])) {
+                k->blend_en &= ~(1u << i);
+                if (!from_state) memset(&k->blend[i], 0, sizeof k->blend[i]);
+                continue;
+            }
+        }
+        if (from_state) { k->blend[i] = S.blend[i]; k->blend[i].adv_normdst = 0; }
+        if (!merged) k->blend[i].target = 0;
+        // 未就绪的高级混合仍用普通键，和 advb_gate 的使用时机一致。
         if (k->blend[i].adv_mode && advb_state(fs, k->blend[i].adv_mode, NULL, NULL) != ADVB_READY) k->blend[i].adv_mode = 0;
         if (!k->blend[i].adv_mode) k->blend[i].adv_overlap = k->blend[i].adv_premul = 0;
     }
+}
+static void pso_key_norm(pso_key *k, NvShader *vs, NvShader *fs, int merged) {
+    pso_key_colors(k, fs, merged, 0);
     if (vs) {   // vertex attributes the vertex shader does not read, and streams no kept attribute uses (pso_key_fill copies only those; keys from elsewhere may carry more)
         uint32_t read = 0, used = 0; for (int v = 0; v < vs->rf.nv; v++) if (vs->rf.v[v].nvn < 16) read |= 1u << vs->rf.v[v].nvn;
         for (int a = 0; a < 16; a++) { if (!(read >> a & 1)) memset(&k->attr[a], 0, sizeof k->attr[a]); else if (k->attr[a].stream < 16) used |= 1u << k->attr[a].stream; }
         for (int i = 0; i < 16; i++) if (!(used >> i & 1)) memset(&k->stream[i], 0, sizeof k->stream[i]);
-    }
-    if (merged) return;
-    for (int i = 0; i < 8; i++) {
-        int unwritten = k->cfmt[i] && fs && fs->rf.color_known && !(fs->rf.color_mask >> i & 1);   // pso_desc: write mask 0, no blending
-        if (!k->cfmt[i] || unwritten) { k->chmask &= ~(0xfu << (4 * i)); k->blend_en &= ~(1u << i); memset(&k->blend[i], 0, sizeof k->blend[i]); continue; }
-        if (!(k->blend_en >> i & 1) || pf_int_kind((MTLPixelFormat)k->cfmt[i])) { k->blend_en &= ~(1u << i); memset(&k->blend[i], 0, sizeof k->blend[i]); continue; }   // no blending (integer targets never blend)
-        k->blend[i].target = 0;   // pso_desc reads only the factors and equations
     }
 }
 // Pipeline key: current state S + pass formats (normal pass; a merged pass additionally carries lmap / specialized function, filled in by pso_get)
@@ -14827,12 +14840,21 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
       if (fs && fs->has_atms) { k->at = af >= 1 && af <= 7 ? (uint8_t)af : 0; k->msoff = (uint8_t)ms_off; }
       else if (fs && ((af >= 1 && af <= 7) || ms_off)) RED_ONCE(134, "fragment shader %s: alpha test %d / multisampling off %d asked, but its library has no S2A_AT / S2A_MSOFF (built before the gap-family translator): drawn without them", fs->key, af, ms_off); }
     // 高级混合（blend_st.adv_mode / adv_overlap / adv_premul）进键：在片元里算（#674 可编程混合 + gal_advblend.inc，pso_pb_note 放进 27 号槽）。adv_normdst 只为 NVN 查询保真、不影响画面，清掉
-    for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) { k->blend[i] = S.blend[i]; k->blend[i].adv_normdst = 0; }
+    pso_key_colors(k, fs, lmap, 1);
+    // 键已整体清零。着色器声明遍历一次，只复制它读取的属性和关联的流。
+    // 旧记录仍需 pso_key_norm 的顶点清理步骤。
     const nvn_refl *rf = &vs->rf;
-    for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 16 && a < S.nattr) { k->attr[a] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
-    for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a >= 16 && a < g_vattr_bound) { static int nred; if (nred++ < 8)
-        MLOG("【红】 顶点着色器 %s 读第 %d 号输入：游戏绑了 %d 条属性，状态表只收 16 条，这个输入读到的是 0", vs->key, a, g_vattr_bound); } }
-    pso_key_norm(k, vs, fs, lmap);
+    for (int v = 0; v < rf->nv; v++) {
+        int a = rf->v[v].nvn;
+        if (a < 16 && a < S.nattr) {
+            k->attr[a] = S.attr[a];
+            int st = S.attr[a].stream;
+            if (st < 16) k->stream[st] = S.stream[st];
+        } else if (a >= 16 && a < g_vattr_bound) {
+            static int nred;
+            if (nred++ < 8) MLOG("【红】 顶点着色器 %s 读第 %d 号输入：游戏绑了 %d 条属性，状态表只收 16 条，这个输入读到的是 0", vs->key, a, g_vattr_bound);
+        }
+    }
 }
 // ---- Parallel precompile: pipelines met for the first time used to be compiled synchronously one by one on the submit thread; 9 misses in a row in one frame = 284 ms (heavy scene on a real device).
 // Now: on the first pipeline miss in a submission, scan ahead once along the remaining commands (replaying state only, no drawing) and kick all the normal-pass pipelines that will also miss later to the background to compile in parallel;
