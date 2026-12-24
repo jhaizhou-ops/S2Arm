@@ -15595,6 +15595,26 @@ static NSMutableArray<NSArray<NSString *> *> *g_pairpre_live, *g_pairpre_boot;  
 static os_unfair_lock g_pairpre_lk = OS_UNFAIR_LOCK_INIT;
 static dispatch_queue_t g_pairpre_q[PAIRPRE_LANES];
 static _Atomic uint64_t g_pairpre_n, g_pairpre_hit;
+static int pairpre_lookup(NvShader *vs, NvShader *fs, int (*lookup)(const pso_key *, NvShader *, NvShader *)) {
+    if (!vs || !fs) return -1;
+    // Program registration also runs while the warm workers drop unused libraries.
+    // A strong reference to NvShader alone does not keep its Metal functions attached.
+    // Borrow both under the same lock as sh_release, without reviving an unused pair.
+    pthread_mutex_lock(&g_hyd_mu);
+    int live = !vs->skel && !fs->skel && vs->fn && fs->fn;
+    if (live) { vs->holds++; fs->holds++; }
+    pthread_mutex_unlock(&g_hyd_mu);
+    if (!live) return -1;
+    pso_key k; memset(&k, 0, sizeof k);
+    k.vs = (__bridge void *)vs; k.fs = (__bridge void *)fs;
+    k.cfmt[0] = (uint32_t)MTLPixelFormatRGBA8Unorm; k.samples = 1; k.chmask = 0xffffffffu;
+    pso_key_norm(&k, vs, fs, 0);
+    int result = lookup(&k, vs, fs);
+    pthread_mutex_lock(&g_hyd_mu);
+    vs->holds--; fs->holds--;
+    pthread_mutex_unlock(&g_hyd_mu);
+    return result;
+}
 static void pairpre_run(NSArray<NSString *> *ks) {
     shmap_load();
     NSString *vk = nil, *fk = nil;
@@ -15603,10 +15623,7 @@ static void pairpre_run(NSArray<NSString *> *ks) {
     NSString *vkb = [vk stringByAppendingString:@"_b"], *fkb = [fk stringByAppendingString:@"_b"];
     if (!shader_loadable(vkb) || !shader_loadable(fkb)) return;
     NvShader *vs = shader_load(vkb, 0, 0), *fs = vs ? shader_load(fkb, 1, 0) : nil;
-    if (!vs || !fs) return;
-    pso_key k; memset(&k, 0, sizeof k); k.vs = (__bridge void *)vs; k.fs = (__bridge void *)fs; k.cfmt[0] = (uint32_t)MTLPixelFormatRGBA8Unorm; k.samples = 1; k.chmask = 0xffffffffu;
-    pso_key_norm(&k, vs, fs, 0);
-    int r = hybrid_prefetch(&k, vs, fs);
+    int r = pairpre_lookup(vs, fs, hybrid_prefetch);
     if (r < 0) return;   // 已有 / 已查过 / 这对不走混合管线
     uint64_t m = atomic_fetch_add(&g_pairpre_n, 1) + 1, h = r ? atomic_fetch_add(&g_pairpre_hit, 1) + 1 : atomic_load(&g_pairpre_hit);
     if (!(m & (m - 1)) && m >= 16) MLOG("program registration: package pulling bases looked up for %llu new shader pairs off the frame path, %llu found", (unsigned long long)m, (unsigned long long)h);
