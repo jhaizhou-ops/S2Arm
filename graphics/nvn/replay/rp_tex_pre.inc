@@ -463,7 +463,7 @@ static void tp_demand(const tex_t *t, uint64_t bytes, uint64_t fp, uint64_t up_n
 
 // 持 g_rmu 调（tex_resolve_locked）：真实首传（非预上传）
 static void tp_first_upload(const tex_t *t, uint64_t up_ns) {
-    if (g_tp_active || tp_mode() == 0) return;
+    if (res_tls()->tp_active || tp_mode() == 0) return;
     uint64_t wlo = 0, whi = 0;
     if (!tp_eligible(t, &wlo, &whi)) return;
     const uint64_t bytes = whi - wlo;
@@ -595,13 +595,14 @@ static int tp_resolve_pre(const tex_t *t, const pool_t *snap, uint64_t wlo, uint
         res_unlock();
         return 0;
     }
-    g_tp_active = 1;
-    g_tp_pre_cmd = pre_c;
-    g_tp_pre_sub = pre_sub;
+    struct rp_res_tls *const tl_ = res_tls();
+    tl_->tp_active = 1;
+    tl_->tp_pre_cmd = pre_c;
+    tl_->tp_pre_sub = pre_sub;
     struct rp_tex *x = tex_resolve_locked(t, pre_c, 0);
-    g_tp_pre_cmd = NULL;
-    g_tp_pre_sub = 0;
-    g_tp_active = 0;
+    tl_->tp_pre_cmd = NULL;
+    tl_->tp_pre_sub = 0;
+    tl_->tp_active = 0;
     int ok = 0;
     if (x && x->cpu && !x->gpu_written && x->uploaded) {
         x->pre = 1;

@@ -71,9 +71,16 @@ void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // 
 // map/unmap 在会话启动时注入。受保护的宿主访问须在 nowait 作用域内借用别名。
 void nvn_dirty_rw_configure(void *(*map)(void *, size_t), void (*unmap)(void *, size_t, uintptr_t));
 void nvn_dirty_rw_nowait(int delta);
+// 是否让 nowait 作用域真正记账（默认开：读时等 / 回写读时等用）；只给回写别名用的平台关掉它，buf_lock 不再每笔做全局原子计数。
+void nvn_dirty_rw_scope_enable(int on);
 void nvn_dirty_rw_lock_depth(int delta);
 void *nvn_dirty_rw_alias(const void *addr, size_t len);
+// 写路径专用：范围还没有回写别名时按需建一次（只对单一背板直接映射的池生效；失败退回原地址走写保护缺页）。
+void *nvn_dirty_rw_alias_write(const void *addr, size_t len);
+// 上一次 rw_alias_write 后经 nvn_dirty_rw_written 记下的页代号（0 = 没有经别名写）；GPU 写落地用它给源镜像盖同步戳。
+uint64_t nvn_dirty_rw_last_gen(void);
 void nvn_dirty_rw_written(const void *addr, size_t len);
+void nvn_dirty_note_write(const void *addr, size_t len);   // 回放自己在 CPU 上写游戏内存：推进写代号并追加脏页日志
 void nvn_dirty_rw_prep(uint64_t addr, uint64_t len);
 enum { NVN_DIRTY_RW_ARM, NVN_DIRTY_RW_SKIP, NVN_DIRTY_RW_WAIT_N, NVN_DIRTY_RW_WAIT_US, NVN_DIRTY_RW_WAIT_MAX,
        NVN_DIRTY_RW_TIMEOUT, NVN_DIRTY_RW_HOST, NVN_DIRTY_RW_STALE,

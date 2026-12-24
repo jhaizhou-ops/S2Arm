@@ -118,6 +118,9 @@ struct rp_res_tls {
     int vm_slot_plus_one;   // 0 编码未入视图表，等价于旧格号 -1
     int res_frec_gpu, vtag, in_pool_build, attach_intent, gland_in_sync;
     int pool_full;   // 下一张图像组表给不带已读标记的程序：整表全建（rp_pool_unmarked_note 置、rp_pool_table 入口取走）
+    int tp_active;   // 跨局预上传（rp_tex_pre.inc）：本线程正做预上传；放到同一个 TLS 对象，避免 tex_resolve 热路径多解析一次 TLS 描述符
+    nvn_gpu_cmd tp_pre_cmd;
+    uint64_t tp_pre_sub;
     int decl_stage_not, decl_slot_not;   // 按位取反存储：全零还原为 -1
     uint8_t decl_key[8];
     int up_how, up_all_late_proven, cur_up_proven_ok, cur_dirty_from_log;
@@ -150,9 +153,6 @@ static void tp_first_upload(const tex_t *t, uint64_t up_ns);
 static void tp_hit(const tex_t *t, struct rp_tex *x);
 static void tp_reset(void);
 static uint64_t tp_now_ns(void);
-static _Thread_local int g_tp_active;
-static _Thread_local nvn_gpu_cmd g_tp_pre_cmd;
-static _Thread_local uint64_t g_tp_pre_sub;
 enum { ALIAS_USE_FLAGS = NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_ADAPTIVE_ZCULL | NVN_TEXTURE_FLAGS_DEPTH16_PREFER_FAST_CLEAR | NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL };
 enum { SWZ_IDENTITY = 2 | 3 << 3 | 4 << 6 | 5 << 9 };   // tex_builder_t.swz 打包法下的 R G B A：等于没设
 static void alias_key_of(alias_key *k, const tex_t *t) { memset(k, 0, sizeof *k); k->pool = (uint64_t)(uintptr_t)t->pool; k->off = t->off; k->d = t->d; k->d.flags &= ~(int)ALIAS_USE_FLAGS; }
@@ -2562,9 +2562,10 @@ static void alias_take_over(const alias_key *nk, uint64_t nsize) {
 static int tex_clear_pending(nvn_gpu_cmd c) { return c && rp_pass_tex_clear_before_tex && &rp_tex_clear_active && rp_tex_clear_active; }
 static void tex_clear_before(const tex_t *t, nvn_gpu_cmd c) { if (tex_clear_pending(c)) rp_pass_tex_clear_before_tex(c, t); }
 static nvn_gpu_cmd tex_upload_cmd(const tex_t *t, struct rp_tex *x) {
-    if (g_tp_pre_cmd) {
-        x->up_sub = g_tp_pre_sub;
-        return g_tp_pre_cmd;
+    const struct rp_res_tls *tl = res_tls();
+    if (tl->tp_pre_cmd) {
+        x->up_sub = tl->tp_pre_sub;
+        return tl->tp_pre_cmd;
     }
     if (rp_pass_tex_clear_xfer && rp_pass_tex_clear_xfer(NULL,
             &(struct rp_tex_clear_access){.tex = t, .image = x->g}))
@@ -2845,7 +2846,7 @@ static struct rp_tex *tex_resolve_locked(const tex_t *t, nvn_gpu_cmd c, int plai
     }
     if (!tl->in_pool_build || !x->read_ns) x->read_ns = g_sub_now_ns ? g_sub_now_ns : res_now();   // 组表建表不算读（建表把池里每张都取一遍），新建的算
     x->used = rp_sub_serial() + 1;
-    if (!g_tp_active && x->pre == 1) tp_hit(t, x);
+    if (!tl->tp_active && x->pre == 1) tp_hit(t, x);
     if (plain && c && bc1_replay_format(t->d.format) && nvn_gpu_tex_bc1_unwrap) {
         x->prefer_plain = 1;
         if (!tex_require_plain(x, c)) return NULL;
@@ -2918,14 +2919,14 @@ static struct rp_tex *tex_resolve_locked(const tex_t *t, nvn_gpu_cmd c, int plai
                 const char *trigger = NULL; texdiag_sample sample = {0};
                 if (diag) { trigger = first ? "first" : x->check_dirty ? "retry" : !x->span ? "untracked" : nvn_dirty_tracking_unreliable() ? "unreliable" : "dirty"; sample = texdiag_begin(t); }
                 const uint64_t u0_ = xc ? res_now() : 0;
-                const uint64_t tp_u0_ = (xc && first && !g_tp_active) ? tp_now_ns() : 0;
+                const uint64_t tp_u0_ = (xc && first && !tl->tp_active) ? tp_now_ns() : 0;
                 int pr = xc ? upload_linear_dirty(t, x, xc) : 1;   // 线性单级二维：只传脏行（不适用返回 -1 再整张传）
                 if (xc && pr < 0) pr = upload_bl_dirty(t, x, xc);   // 块线性：只传脏页装的纹素矩形（不适用返回 -1 再整张传）
                 int ur = xc && pr < 0 ? upload_all(t, x, xc, 1, NULL) : 0;
                 const uint64_t up_elapsed_ = xc ? res_now() - u0_ : 0;
                 if (xc) up_ns_add(up_elapsed_);
                 int success = xc && (pr == 0 || (pr < 0 && ur == 0));
-                if (!g_tp_active && first && success && !x->sparse) {
+                if (!tl->tp_active && first && success && !x->sparse) {
                     const uint64_t tp_elapsed_ = tp_u0_ ? (tp_now_ns() - tp_u0_) : up_elapsed_;
                     tp_first_upload(t, tp_elapsed_);
                 }

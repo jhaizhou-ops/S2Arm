@@ -81,7 +81,9 @@ static uint64_t g_alias_generation, g_alias_done;
 static _Atomic int g_disarm_red, g_drain_red, g_locked_red;
 static void *(*g_alias_map)(void *, size_t);
 static void (*g_alias_unmap)(void *, size_t, uintptr_t);
-static _Thread_local int rw_nowait, rw_lock_depth;
+static _Thread_local int rw_nowait, rw_lock_depth, rw_write_alias_pin;
+static _Thread_local uint64_t rw_write_alias_gen;
+static _Atomic int g_rw_scope_en = 1;
 void nvn_dirty_rw_lock_depth(int delta) {
     if (g_alias_map) rw_lock_depth += delta;
 }
@@ -92,8 +94,9 @@ void nvn_dirty_rw_configure(void *(*map)(void *, size_t), void (*unmap)(void *, 
     g_alias_map = map;
     g_alias_unmap = unmap;
 }
+void nvn_dirty_rw_scope_enable(int on) { atomic_store_explicit(&g_rw_scope_en, on != 0, memory_order_relaxed); }
 void nvn_dirty_rw_nowait(int delta) {
-    if (!g_alias_map) return;
+    if (!g_alias_map || !atomic_load_explicit(&g_rw_scope_en, memory_order_relaxed)) return;
     if (delta > 0) {
         if (rw_nowait++ == 0) atomic_fetch_add(&g_alias_users, 1);
     } else if (--rw_nowait == 0 && atomic_fetch_sub(&g_alias_users, 1) == 1) collect_alias();
@@ -831,33 +834,95 @@ static void rw_disarm_range(uintptr_t a, uintptr_t e) {   // 与 [a, e) 有交�
     if (!atomic_load(&g_rw_live)) return;
     for (int i = 0, hw = atomic_load(&g_rw_hw); i < hw; i++) { rw_t *q = &g_rw[i]; if (atomic_load(&q->st) == 2 && q->lo < e && q->hi > a) rw_disarm(q); }
 }
+static int rw_alias_ready(range_t *r);
 void *nvn_dirty_rw_alias(const void *addr, size_t len) {
     if (!g_alias_map || !rw_nowait || !len) return (void *)addr;
+    // 普通读路径页是可读的（PROT_READ）：没有落回陷阱 / 读时等占位时直接读原地址，避免每次 rp_rw_ptr 都进
+    //   g_slot_mu + find_span（池表同步每帧 2700+ 次，真机实测这一段比省下的缺页还贵）。
+    if (!atomic_load_explicit(&g_rw_live, memory_order_relaxed) && !atomic_load_explicit(&g_rwp_live, memory_order_relaxed))
+        return (void *)addr;
     pthread_mutex_lock(&g_slot_mu);
     range_t *r = find_span((uintptr_t)addr, len);
     void *p = r && r->alias ? (uint8_t *)r->alias->ptr + ((uintptr_t)addr - r->base) : (void *)addr;
     pthread_mutex_unlock(&g_slot_mu);
     return p;
 }
+// 回写（GPU 写完落回游戏内存）等的宿主写：在写保护已布防的页上直接写会逐块缺页、调 mprotect 解防、再把整块记脏，
+// 回放侧随后又把整块从游戏内存拷回影子（真机 OOT：每帧约 200 次缺页 / 300 次改保护、GMEM 按页拷 47 MB）。
+// 先按需把这份池的背板直接映射别名建出来（plat_backing_dirty_alias 只在客体 VA 与背板偏移一致时成功，失败照旧走缺页），
+// 写别名不碰 PTE 保护，写完由 nvn_dirty_rw_written 记精确范围的脏页日志 / 页代号；随后 protect_armed 看到页仍 PG_PROT，不再改保护。
+void *nvn_dirty_rw_alias_write(const void *addr, size_t len) {
+    if (!g_alias_map || !len) return (void *)addr;
+    rw_write_alias_gen = 0;
+    const uintptr_t a = (uintptr_t)addr;
+    pthread_mutex_lock(&g_slot_mu);
+    range_t *r = find_span(a, len);
+    if (r && !r->alias && !r->alias_tried && !atomic_load(&r->aliases)) (void)rw_alias_ready(r);
+    void *p = r && r->alias ? (uint8_t *)r->alias->ptr + (a - r->base) : (void *)addr;
+    pthread_mutex_unlock(&g_slot_mu);
+    if (p != (void *)addr) { rw_write_alias_pin = 1; atomic_fetch_add_explicit(&g_alias_users, 1, memory_order_acq_rel); }   // 拷贝期间别让池销毁把别名拆掉
+    return p;
+}
+static uint64_t rw_written_one(range_t *r, uintptr_t lo, uintptr_t hi) {
+    dirty_log *lg = atomic_load(&r->log);
+    if (lg) log_append(lg, lo, hi);
+    uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
+    for (uintptr_t k = (lo - r->base) >> g_shift; k <= (hi - 1 - r->base) >> g_shift; k++) {
+        uint64_t old = atomic_load(&r->gen[k]);
+        while (old < g && !atomic_compare_exchange_weak(&r->gen[k], &old, g)) {}
+    }
+    last_max(r, g);
+    return g;
+}
 void nvn_dirty_rw_written(const void *addr, size_t len) {
-    if (!g_alias_map || !rw_nowait || !len) return;
+    if (!g_alias_map || !len) return;
+    const int unpin = rw_write_alias_pin; rw_write_alias_pin = 0;
     const uintptr_t a = (uintptr_t)addr, end = a + len;
     pthread_mutex_lock(&g_slot_mu);
+    // 常见情形：整段落在单个不相交的池范围里（回写落地的 25MB / 帧分成几十段，每段都在一个大池内）。
+    // 原实现每次扫全表 4500+ 个范围（每帧 66 次落地 × 4500 = 30 万次循环 + 持 g_slot_mu，回放线程的取范围索引全在等这把锁）；
+    // 用索引一次取出范围，r->aliases==0 时没有别的范围与它重叠，只记这一个。
+    range_t *one = end > a ? find_span(a, len) : NULL;
+    uint64_t mg = 0;
+    if (one && !atomic_load_explicit(&one->aliases, memory_order_relaxed)) {
+        mg = rw_written_one(one, a, end);
+        pthread_mutex_unlock(&g_slot_mu);
+        if (unpin && atomic_fetch_sub_explicit(&g_alias_users, 1, memory_order_acq_rel) == 1) collect_alias();
+        rw_write_alias_gen = mg;
+        return;
+    }
     for (int i = 0; i < atomic_load(&g_nr); i++) {
         range_t *r = rg(i);
         if (!live_at(i) || end <= r->base || a >= r->end) continue;
         uintptr_t lo = a < r->base ? r->base : a, hi = end > r->end ? r->end : end;
-        dirty_log *lg = atomic_load(&r->log);
-        if (lg) log_append(lg, lo, hi);
-        uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
-        for (uintptr_t k = (lo - r->base) >> g_shift; k <= (hi - 1 - r->base) >> g_shift; k++) {
-            uint64_t old = atomic_load(&r->gen[k]);
-            while (old < g && !atomic_compare_exchange_weak(&r->gen[k], &old, g)) {}
+        const uint64_t g = rw_written_one(r, lo, hi);
+        if (g > mg) mg = g;
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    if (unpin && atomic_fetch_sub_explicit(&g_alias_users, 1, memory_order_acq_rel) == 1) collect_alias();
+    rw_write_alias_gen = mg;
+}
+// 回放自己在 CPU 上直接改游戏内存（rp_write_note）：和别名写一样推进页写代号并追加脏页日志，
+// 日志 / 逐页查询都能看到，池表同步（gm_sync）不必再靠 WL_N 写区间环兜底（环满会被当成整片脏）。
+void nvn_dirty_note_write(const void *addr, size_t len) {
+    if (!len) return;
+    const uintptr_t a = (uintptr_t)addr, end = a + len;
+    if (end <= a) return;
+    pthread_mutex_lock(&g_slot_mu);
+    range_t *one = find_span(a, len);
+    if (one && !atomic_load_explicit(&one->aliases, memory_order_relaxed)) {
+        rw_written_one(one, a, end);
+    } else {
+        for (int i = 0; i < atomic_load(&g_nr); i++) {
+            range_t *r = rg(i);
+            if (!live_at(i) || end <= r->base || a >= r->end) continue;
+            const uintptr_t lo = a < r->base ? r->base : a, hi = end > r->end ? r->end : end;
+            rw_written_one(r, lo, hi);
         }
-        last_max(r, g);
     }
     pthread_mutex_unlock(&g_slot_mu);
 }
+uint64_t nvn_dirty_rw_last_gen(void) { return rw_write_alias_gen; }
 
 // 刚解除的页：另一线程的写缺页可能已在路上，RW_OFF_RECENT_MS 内认作「我们的」并重执行；过了窗口的真写故障交还故障处理器，
 //   不按整局的 g_rw_seen 认（一页武装过一次就永远吞写故障，真只读页会无限重执行）。每槽记最近一次解除，信号里只读原子量
@@ -1752,7 +1817,25 @@ int nvn_dirty_tracked(const void *addr, size_t len) {
     return find_span((uintptr_t)addr, len) != NULL;
 }
 // The tracked range holding [addr, addr+len), as a handle a caller keeps (packaged textures: the scan over every range ran twice per texture lookup). NULL = untracked
-const void *nvn_dirty_span(const void *addr, size_t len) { return len ? find_span((uintptr_t)addr, len) : NULL; }
+// 公开入口的线程内小缓存：同一绑定区间一帧里反复问（缓冲解析 / 贴图核对）。按精确 (addr,len) + 表代际命中，
+// 表增删 / 换底代际一变就作废；未命中和「没有范围」都缓存，命中时不必再走 17+ 节点的区间树。
+struct span_hit { uintptr_t a; size_t len; uint64_t epoch; range_t *r; };
+static _Thread_local struct span_hit g_span_hit[16];
+const void *nvn_dirty_span(const void *addr, size_t len) {
+    if (!len) return NULL;
+    const uintptr_t a = (uintptr_t)addr;
+    if (!a || a + len < a) return find_span(a, len);
+    const int idx_on = !atomic_load_explicit(&g_span_off, memory_order_relaxed);
+    const uint64_t ep = idx_on ? atomic_load_explicit(&g_table_epoch, memory_order_acquire) : 0;
+    if (idx_on && !(ep & 1)) {
+        struct span_hit *x = &g_span_hit[((a >> 12) ^ (len >> 12) ^ (a >> 20)) & 15];
+        if (x->epoch == ep && x->a == a && x->len == len) return x->r;
+        range_t *r = find_span(a, len);
+        if (atomic_load_explicit(&g_table_epoch, memory_order_relaxed) == ep) { x->a = a; x->len = len; x->epoch = ep; x->r = r; }
+        return r;
+    }
+    return find_span(a, len);
+}
 // 冷池自适应前瞻保护窗（Step 2D8-C2 v2）：仅对独占大池（!aliases、g_chunk_pages > 0、池 >= 4 块）生效。
 // 按 g_chunk_pages 整数倍向前认领连续 PG_NONE 整块（1→2→4→8→16→32 块，默认上限 8 MiB），把数百次逐 draw 256 KiB mprotect 压成少量整段。
 // 冷却退避：发生任何新 MP_FAULT/MP_PROACTIVE 立刻回退 1 chunk 并清零静默计数，避免活跃写池产生 SIGSEGV 风暴；

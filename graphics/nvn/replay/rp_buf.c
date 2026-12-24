@@ -274,16 +274,23 @@ uint64_t rp_buf_epoch(void) { return __atomic_load_n(&g_buf_ep, __ATOMIC_ACQUIRE
 static uint64_t g_alias_seq;
 static void alias_seq_step(void) { __atomic_add_fetch(&g_alias_seq, 1, __ATOMIC_SEQ_CST); }
 uint64_t rp_buf_alias_seq(void) { return __atomic_load_n(&g_alias_seq, __ATOMIC_SEQ_CST); }
-static _Thread_local uint64_t g_tl_sync, g_tl_sync_at, g_tl_logev, g_tl_rebuild, g_tl_evin, g_tl_ev_a, g_tl_ev_b, g_tl_cur0, g_tl_cur1, g_tl_prev_ser, g_tl_prev_gap, g_tl_ev_ser; static _Thread_local int g_tl_sync_how;   // g_tl_ev_ser：这一轮读到事件的那几次读，读的时候日志序号最大是多少
+// 本线程的镜像 / 日志读数合成一个 _Thread_local 对象：安卓动态装载的库里每个 _Thread_local 变量每取一次址都要
+//   调一次 TLS 描述符解析；原先 13 个变量在每帧 2700+ 次同步 / 日志事件里各取各的，剖面 linker64 占回放线程 2.7%。
+typedef struct rp_buf_tls {
+    uint64_t sync, sync_at, logev, rebuild, evin, ev_a, ev_b, cur0, cur1, prev_ser, prev_gap, ev_ser;
+    int sync_how;
+} rp_buf_tls;
+static _Thread_local rp_buf_tls g_tl;
+static inline rp_buf_tls *buf_tl(void) { return &g_tl; }
 static uint64_t g_rdk;   // 读数：镜像日志被读的总次数（持 g_bmu 加）
 uint64_t nvn_dirty_log_serial(int *settled) __attribute__((weak));   // + 本线程从脏页日志读到的事件数 / 日志读失败重建次数   // 本线程真同步的次数 / 最近一次的游戏地址（比对档只认本线程：别的线程的同步不是这一笔的）
-uint64_t rp_buf_thread_syncs(uint64_t *last_addr) { if (last_addr) *last_addr = g_tl_sync_at; return g_tl_sync; }
-int rp_buf_thread_sync_how(void) { return g_tl_sync_how; }
-void rp_buf_thread_log(uint64_t *ev, uint64_t *rebuild) { *ev = g_tl_logev; *rebuild = g_tl_rebuild; }
-void rp_buf_thread_log_mark(void) { g_tl_evin = 0; g_tl_ev_ser = 0; }
-uint64_t rp_buf_thread_ev_ser(void) { return g_tl_ev_ser; }
-void rp_buf_thread_log3(uint64_t *prev_ser, uint64_t *gap) { *prev_ser = g_tl_prev_ser; *gap = g_tl_prev_gap; }   // 最近一次读到事件的那份镜像：它上一次读日志时的序号、两次读之间隔了多少次（全部镜像合计）
-void rp_buf_thread_log2(uint64_t *evin, uint64_t *a, uint64_t *b, uint64_t *cur0, uint64_t *cur1) { *evin = g_tl_evin; *a = g_tl_ev_a; *b = g_tl_ev_b; *cur0 = g_tl_cur0; *cur1 = g_tl_cur1; }   // 落在本池的事件数 / 本线程首条（每次判定前清）/ 最近一次读到事件时游标前后   // 最近一次同步：1 = 日志路，2 = 不受写跟踪的池
+uint64_t rp_buf_thread_syncs(uint64_t *last_addr) { const rp_buf_tls *t = buf_tl(); if (last_addr) *last_addr = t->sync_at; return t->sync; }
+int rp_buf_thread_sync_how(void) { return buf_tl()->sync_how; }
+void rp_buf_thread_log(uint64_t *ev, uint64_t *rebuild) { const rp_buf_tls *t = buf_tl(); *ev = t->logev; *rebuild = t->rebuild; }
+void rp_buf_thread_log_mark(void) { rp_buf_tls *t = buf_tl(); t->evin = 0; t->ev_ser = 0; }
+uint64_t rp_buf_thread_ev_ser(void) { return buf_tl()->ev_ser; }
+void rp_buf_thread_log3(uint64_t *prev_ser, uint64_t *gap) { const rp_buf_tls *t = buf_tl(); *prev_ser = t->prev_ser; *gap = t->prev_gap; }   // 最近一次读到事件的那份镜像：它上一次读日志时的序号、两次读之间隔了多少次（全部镜像合计）
+void rp_buf_thread_log2(uint64_t *evin, uint64_t *a, uint64_t *b, uint64_t *cur0, uint64_t *cur1) { const rp_buf_tls *t = buf_tl(); *evin = t->evin; *a = t->ev_a; *b = t->ev_b; *cur0 = t->cur0; *cur1 = t->cur1; }   // 落在本池的事件数 / 本线程首条（每次判定前清）/ 最近一次读到事件时游标前后   // 最近一次同步：1 = 日志路，2 = 不受写跟踪的池
 // 现在能不能拿上一笔的解析结果当这一笔的：前移档（nvk_mirror_disjoint）开着就不能（每次解析都要登记读范围）。
 //   只开直写证明（nvk_mirror_direct_exact）时可以：两条复用快路（rp_draw.c ib_reuse_hit、rp_draw_same.inc）都要求提交序号与当初解析时相同，
 //   当初那次解析已在本提交的区间表里登记过这些字节，复用不会漏登记。
@@ -310,6 +317,8 @@ static void stale_clear_range(struct mirror *m, uint64_t p, uint64_t q) {
     }
 }
 int nvn_dirty_protect_armed(const void *addr, size_t len) __attribute__((weak));
+uint64_t nvn_dirty_rw_last_gen(void) __attribute__((weak));
+void nvn_dirty_note_write(const void *addr, size_t len) __attribute__((weak));
 static int g_dirty_fast_clear = -1;
 static unsigned g_dirty_fast_clear_k;
 static int dirty_fast_clear_on(void) {
@@ -334,16 +343,37 @@ int rp_hitch_mp_line(char *b, size_t n, uint64_t calls, uint64_t pages, uint64_t
     return snprintf(b, n, "长帧写保护：mp_n=%llu mp_pg=%llu mp_ms=%.2f",
                     (unsigned long long)calls, (unsigned long long)pages, (double)ns / 1e6);
 }
-struct log_fill { struct shadow *s; struct mirror *m; uint64_t n; };
+struct log_fill { struct shadow *s; struct mirror *m; uint64_t n, skip_pg, mark_pg; rp_buf_tls *tl; };
 static void log_event(void *user, uintptr_t a, uintptr_t b) {   // 事件 [a, b)：宿主页对齐地址，裁到这个池
     struct log_fill *f = user; struct shadow *s = f->s; const size_t ps = nvn_dirty_page_size();
     const uintptr_t lo = s->page0, hi = s->page0 + (uintptr_t)(s->npages * ps);
     f->n++;
     if (b <= lo || a >= hi) return;
-    if (!g_tl_evin++) { g_tl_ev_a = a; g_tl_ev_b = b; }   // 读数：落在本池的事件（首条区间）
+    if (!f->tl->evin++) { f->tl->ev_a = a; f->tl->ev_b = b; }   // 读数：落在本池的事件（首条区间）
     if (a < lo) a = lo;
     if (b > hi) b = hi;
-    stale_set(f->m, (a - lo) / ps, (b - 1 - lo) / ps);
+    const uint64_t p0 = (a - lo) / ps, p1 = (b - 1 - lo) / ps;
+    if (f->m->path != MP_LOG || !f->m->synced) { stale_set(f->m, p0, p1); f->mark_pg += p1 - p0 + 1; return; }
+    // 事件覆盖的页若镜像的同步戳已经盖过该页当前写代号（例如源镜像自己的 GPU 写落地后刚把戳盖到那次写），
+    //   镜像里已是这一版内容，不必为它再标旧；盖过之后又有新写（CPU 写）的页代号更大，照样标旧。
+    enum { LG_CH = 256 };
+    uint64_t gens[LG_CH];
+    for (uint64_t k = p0; k <= p1; ) {
+        const uint64_t n = p1 - k + 1 < LG_CH ? p1 - k + 1 : LG_CH;
+        uint64_t any = 0;
+        for (uint64_t i = 0; i < n; i++) any |= f->m->synced[k + i];
+        if (!any) { stale_set(f->m, k, k + n - 1); f->mark_pg += n; k += n; continue; }   // 整段没有同步戳：无需逐页问当前代号
+        const uintptr_t ea = lo + (uintptr_t)(k * ps), eb = ea + (uintptr_t)(n * ps);
+        const long got = nvn_dirty_page_gens(f->s->span, (const void *)ea, (size_t)(eb - ea), gens, LG_CH);
+        if (got == (long)n) {
+            for (uint64_t i = 0; i < n; i++) {
+                const uint64_t pg = k + i, sy = f->m->synced[pg];
+                if (!(sy && gens[i] <= sy)) { stale_set(f->m, pg, pg); f->mark_pg++; }
+                else f->skip_pg++;
+            }
+        } else { stale_set(f->m, k, k + n - 1); f->mark_pg += n; }
+        k += n;
+    }
 }
 // 重建：先起游标（之后的写都会进日志），再按逐页代号标旧（这一刻之前的写），两者合起来不漏。整池 O(页数)，只在日志不可用时付一次。
 static int log_rebuild(struct shadow *s, struct mirror *m) {
@@ -515,6 +545,7 @@ static struct mirror *mirror_pick(struct shadow *s, uint64_t off, uint64_t len, 
             (s->m[other].buf || mirror_make(s, other, NULL))) {
             s->chosen = (uint8_t)other;
             i = other;
+            rp_perf_add(RP_PERF_MIRROR_SWITCH_N, 1);
             ep_bump();
         }
         s->chosen_sub = sub;
@@ -1031,11 +1062,11 @@ static void gpu_write_land(uint64_t pool_key, uint64_t id, int ok, const uint8_t
     // 登记保留到锁外拷贝结束：同步和镜像选择都必须避开尚未完整落地的区间。
     // 锁内只标记正在拷，13 MB 的拷贝放到锁外做：这一段原来持锁拷贝，
     // 与提交线程的缓冲解析抢同一把锁，重叠档实测「锁等待」11.1–21.2 毫秒/帧（见坑记录续 25）。
-    const uint8_t *src = NULL, *mem = NULL; uint64_t off = 0, len = 0, copy_len = 0, st = 0; struct shadow *s = NULL; int found = 0, wmi = 0, certain = 0;
+    const uint8_t *src = NULL, *mem = NULL; uint64_t off = 0, len = 0, copy_len = 0, st = 0; struct shadow *s = NULL; int found = 0, wmi = 0, certain = 0; unsigned sources = 0;
     buf_lock();
     s = shadow_lookup_locked((const uint8_t *)(uintptr_t)pool_key);
     if (s) for (int i = 0; i < s->ngw; i++) if (s->gw[i].id == id && !s->gw[i].landing) {
-        mem = s->mem; off = s->gw[i].off; len = s->gw[i].len; wmi = s->gw[i].mi; copy_len = s->gw[i].copy_len;
+        mem = s->mem; off = s->gw[i].off; len = s->gw[i].len; wmi = s->gw[i].mi; copy_len = s->gw[i].copy_len; sources = s->gw[i].sources;
         const uint8_t *mirror = ok && !staged ? nvn_gpu_buf_cpu(s->m[wmi].buf) : NULL;
         if (ok) src = staged ? staged : (mirror ? mirror + off : NULL);
         st = s->gw[i].st; certain = s->gw[i].lg == s->lgen; s->lgen++;
@@ -1048,10 +1079,12 @@ static void gpu_write_land(uint64_t pool_key, uint64_t id, int ok, const uint8_t
     // nvk_land_check：核对整段（诊断）；=2 时逐个回写区间按页保护（跳过登记后游戏写过的整页）
     const int guard = g_land_chk > 0 && src && land_check(mem, off, copy_len, st, certain, late) && g_land_chk == 2;
     uint64_t cursor = 0, begin, end, copied = 0;
+    struct land_cp { uint64_t b, e, gen; } cps[32]; int ncp = 0, cp_over = 0;
     while (src && nvn_gpu_readback_next(mask, copy_len, &cursor, &begin, &end)) {
         void *dst = (void *)(uintptr_t)(mem + off + begin);
         if (guard && land_guarded((uint8_t *)dst, src + begin, end - begin, st)) {   // 已按页落完
             copied += end - begin;
+            cp_over = 1;
             rp_perf_add(RP_PERF_LAND_N, 1);
             continue;
         }
@@ -1063,6 +1096,11 @@ static void gpu_write_land(uint64_t pool_key, uint64_t id, int ok, const uint8_t
 #else
         rp_rw_copy(dst, src + begin, (size_t)(end - begin));
 #endif
+        {   // 记下这一段实际落地的范围和经别名写记的页代号（没有别名 / 测试替身时为 0）
+            const uint64_t lg = nvn_dirty_rw_last_gen ? nvn_dirty_rw_last_gen() : 0;
+            if (ncp < (int)(sizeof cps / sizeof cps[0])) cps[ncp++] = (struct land_cp){begin, end, lg};
+            else cp_over = 1;
+        }
         copied += end - begin;
         rp_perf_add(RP_PERF_LAND_N, 1);
     }
@@ -1073,8 +1111,11 @@ static void gpu_write_land(uint64_t pool_key, uint64_t id, int ok, const uint8_t
     for (int i = s->nlr - 1; i >= 0; i--) if (s->lr[i].off == off && s->lr[i].len == len) { s->lr[i] = s->lr[--s->nlr]; break; }
     // 在途同步按登记范围跳过字节，可能把不完整的页记成已同步。撤登记时，把实际未回写区间覆盖的页在两份镜像里都置旧。
     // 没有写跟踪的池还要显式作废另一份镜像中的已回写页；有跟踪的池由这些页自己的写事件更新代号。
+    // 例外：计算存储缓冲写（CS_SSBO/CS_PREFIX）派发前已按同一窗口把镜像从游戏内存同步好，未回写的页内容仍与
+    //   游戏内存一致（空掩码/前缀外页没被着色器写）；再按整段登记范围置旧会让每帧把这些页重传一遍（真机实测 44→?MB/帧）。
+    const int pre_resolved = sources && !(sources & ~(NVN_GPU_LAND_CS_SSBO | NVN_GPU_LAND_CS_PREFIX));
     if (ok && s->untracked) pages_invalidate_locked(s, off, len, wmi);
-    if (copied < len) {
+    if (copied < len && !pre_resolved) {
         uint64_t pos = 0;
         if (copied) {
             cursor = 0;
@@ -1085,7 +1126,74 @@ static void gpu_write_land(uint64_t pool_key, uint64_t id, int ok, const uint8_t
         }
         if (pos < len) pages_invalidate_locked(s, off + pos, len - pos, -1);
     }
-    land_restale(s, wmi, off, len);
+    // 落地后源镜像里已是落回游戏内存的内容，不必像旧做法那样把源镜像整段置脏、逼下一次解析把刚落回的字节
+    //   再从游戏内存拷回镜像。真机 OOT 稳态（debug.s2a.nvk_land_no_restale 缺省 1）：池镜像同步 67→45MB/帧；
+    //   改按实际落地段逐页处理后 45→4.9MB/帧（只按实际回写页作废另一份镜像、前缀/掩码外的页不碰），
+    //   计算存储缓冲写（CS_SSBO / CS_PREFIX）派发前已同步过窗口，未回写的页保持原状（原来按整段登记范围
+    //   置旧，实测每帧白拷 34MB / 2.76ms）。调试开关 debug.s2a.nvk_land_no_restale=0 回旧行为。
+    static _Atomic int no_restale = -1;
+    int nr_on = atomic_load_explicit(&no_restale, memory_order_relaxed);
+    if (nr_on < 0) { nr_on = nvn_plat_flag("nvk_land_no_restale", 1) != 0; atomic_store_explicit(&no_restale, nr_on, memory_order_relaxed); }
+    // 任一实际落地段（整段 / 前缀 / 掩码多段都算）：源镜像里这段已经是这次 GPU 写后的内容，落地后游戏内存与它一致。
+    //   只按实际落地的 cps 段处理覆盖到的页：段内整页清旧并盖同步戳到该段写代号（下次读日志看到这页的落地事件
+    //   代号 <= 戳就跳过），首尾只盖半页的页保守置旧，另一份镜像只作废这些页；没落地的页保持原状态。
+    int all_gen = ncp > 0;
+    for (int k = 0; k < ncp; k++) if (!cps[k].gen) all_gen = 0;
+    if (nr_on && land_noresync_on() && ok && len && !cp_over && ncp > 0) {
+        struct mirror *ms = &s->m[wmi], *mo = &s->m[wmi ^ 1];
+        const size_t ps = nvn_dirty_page_size();
+        const uintptr_t a = (uintptr_t)(s->mem + off);
+        uint64_t stamped = 0, tail = 0, mostale = 0, fb_pg = 0;
+        if (all_gen && ms->path == MP_LOG) {
+            for (int k = 0; k < ncp; k++) {
+                if (!cps[k].gen || cps[k].e <= cps[k].b) continue;
+                const uintptr_t ca = a + cps[k].b, ce = a + cps[k].e;
+                const uint64_t pl = (ca - s->page0) / ps, ph = (ce - 1 - s->page0) / ps;
+                if (mo != ms && mo->buf) {
+                    if (mo->path == MP_LOG) { stale_set(mo, pl, ph); mostale += ph - pl + 1; }
+                    if (mo->synced) memset(mo->synced + pl, 0, (size_t)(ph - pl + 1) * sizeof *mo->synced);
+                }
+                const uintptr_t fl = (ca + ps - 1) & ~(uintptr_t)(ps - 1), fh = ce & ~(uintptr_t)(ps - 1);
+                if (fl < fh && ms->synced) {
+                    const uint64_t fp = (fl - s->page0) / ps, fq = (fh - 1 - s->page0) / ps;
+                    stale_clear_range(ms, fp, fq);
+                    for (uint64_t j = fp; j <= fq; j++) ms->synced[j] = cps[k].gen;
+                    stamped += fq - fp + 1;
+                    if (ca < fl) { stale_set(ms, pl, pl); tail++; }   // 首尾只盖半页：页外可能有 CPU 新写，保守置旧
+                    if (ce > fh) { stale_set(ms, ph, ph); tail++; }
+                } else { stale_set(ms, pl, ph); tail += ph - pl + 1; }
+            }
+            rp_perf_add(RP_PERF_LAND_NEW_N, 1);
+        } else {
+            // 拿不到逐页写代号（别名写没走成 / 镜像走逐页路）：只动实际落地段覆盖的页——
+            //   源镜像段内整页已是 GPU 写后的内容，只把首尾只盖半页的页置旧；另一份镜像缺这些字节，覆盖页整页作废。
+            rp_perf_add(RP_PERF_LAND_FB_N, 1);
+            for (int k = 0; k < ncp; k++) {
+                if (cps[k].e <= cps[k].b) continue;
+                const uintptr_t ca = a + cps[k].b, ce = a + cps[k].e;
+                const uint64_t pl = (ca - s->page0) / ps, ph = (ce - 1 - s->page0) / ps;
+                if (mo != ms && mo->buf) {
+                    if (mo->path == MP_LOG) { stale_set(mo, pl, ph); mostale += ph - pl + 1; }
+                    if (mo->synced) memset(mo->synced + pl, 0, (size_t)(ph - pl + 1) * sizeof *mo->synced);
+                }
+                if (ms->path == MP_LOG) {
+                    const uintptr_t fl = (ca + ps - 1) & ~(uintptr_t)(ps - 1), fh = ce & ~(uintptr_t)(ps - 1);
+                    if (fl < fh) {
+                        if (ca < fl) { stale_set(ms, pl, pl); fb_pg++; }
+                        if (ce > fh) { stale_set(ms, ph, ph); fb_pg++; }
+                    } else { stale_set(ms, pl, ph); fb_pg += ph - pl + 1; }
+                }
+            }
+        }
+        rp_perf_add(RP_PERF_LAND_STAMP_PG, stamped); rp_perf_add(RP_PERF_LAND_TAIL_PG, tail);
+        rp_perf_add(RP_PERF_LAND_MO_PG, mostale); rp_perf_add(RP_PERF_LAND_FB_PG, fb_pg);
+        // 落地写前宿主写入口把受保护页解成了可写；重新加只读保护，保证之后游戏 CPU 再写这些页仍会缺页/进日志，
+        // 否则「镜像已与游戏内存一致」会被后续 CPU 写悄悄打破。
+        if (nvn_dirty_protect_armed) (void)nvn_dirty_protect_armed(s->mem + off, (size_t)len);
+    } else if (nr_on && land_noresync_on() && ok && len && !cp_over && src && ncp == 0) {
+        // 掩码里没有实际回写页：一个字节都没改游戏内存，镜像也保持原样，不需要标旧/重新布防。
+        rp_perf_add(RP_PERF_LAND_FB_ZERO_N, 1);
+    } else { if (ok) rp_perf_add(RP_PERF_LAND_FB_N, 1); land_restale(s, wmi, off, len); }
     s->landing--;
     if (!s->ngw && !s->landing) act_del(s);
     __atomic_sub_fetch(&g_gw_live, 1, __ATOMIC_RELEASE);   // 锁内撤登记与计数保持一致
@@ -1257,7 +1365,7 @@ static inline int sync_cpu_run(struct shadow *s, struct mirror *m, const uint8_t
         __atomic_store_n(&g_sync_bytes, g_sync_bytes + (b - a), __ATOMIC_RELAXED); __atomic_store_n(&g_sync_runs, g_sync_runs + 1, __ATOMIC_RELAXED);
         __atomic_store_n(&g_sync_last_a, (uint64_t)a, __ATOMIC_RELAXED); __atomic_store_n(&g_sync_last_n, (uint64_t)(b - a), __ATOMIC_RELAXED);
         rp_perf_add(RP_PERF_BUF_SYNC_KB, (b - a) / 1024);
-        g_tl_sync++; g_tl_sync_at = a; g_tl_sync_how = (m->path == MP_LOG ? 1 : 0) | (s->untracked ? 2 : 0);
+        { rp_buf_tls *const t = buf_tl(); t->sync++; t->sync_at = a; t->sync_how = (m->path == MP_LOG ? 1 : 0) | (s->untracked ? 2 : 0); }
         return armed;
 }
 static inline int sync_run(struct gw_cursor *cursor, struct shadow *s, struct mirror *m, const uint8_t *mem, uint64_t size, uint64_t i, uint64_t j) {
@@ -1290,20 +1398,22 @@ static _Atomic uint64_t g_lser_env_moved;   // rp_lser_env_moved（rp_res.h）�
 static __attribute__((noinline)) int log_read_events(struct shadow *s, struct mirror *m, uint64_t prev_ser, uint64_t prev_k) {
     int settled = 0;
     const uint64_t rser = nvn_dirty_log_serial ? nvn_dirty_log_serial(&settled) : 0, rmap = nvn_dirty_mapping_generation();
-    struct log_fill f = {s, m, 0};
+    rp_buf_tls *const tl = buf_tl();
+    struct log_fill f = {s, m, 0, 0, 0, tl};
     const uint64_t cur0 = m->log_cur;
     const int read = nvn_dirty_log_read(s->span, m->log_id, &m->log_cur, log_event, &f);
-    rp_perf_add(RP_PERF_BUF_LOG_EV, f.n); g_tl_logev += f.n;
+    rp_perf_add(RP_PERF_BUF_LOG_EV, f.n); tl->logev += f.n;
+    rp_perf_add(RP_PERF_BUF_LOG_SKIP_PG, f.skip_pg); rp_perf_add(RP_PERF_BUF_LOG_MARK_PG, f.mark_pg);
     if (!read) {
-        g_tl_rebuild++;
+        tl->rebuild++;
         return log_rebuild(s, m);
     }
     m->rd_clean_ok = (uint8_t)(settled != 0);
     m->rd_clean_ser = rser; m->rd_clean_map = rmap;
     if (f.n) {
-        g_tl_cur0 = cur0; g_tl_cur1 = m->log_cur; g_tl_prev_ser = prev_ser;
-        g_tl_prev_gap = m->rd_k - prev_k;
-        if (m->rd_ser > g_tl_ev_ser) g_tl_ev_ser = m->rd_ser;
+        tl->cur0 = cur0; tl->cur1 = m->log_cur; tl->prev_ser = prev_ser;
+        tl->prev_gap = m->rd_k - prev_k;
+        if (m->rd_ser > tl->ev_ser) tl->ev_ser = m->rd_ser;
     }
     return 1;
 }
@@ -1389,7 +1499,8 @@ static int resolve_log(struct shadow *s, struct mirror *m, const uint8_t *mem, u
     }
     if (has_run) resolve_log_flush_run(&cursor, s, m, mem, size, ps, run_lo, run_hi, &pages);
     rp_perf_add(RP_PERF_BUF_LOG_WORDS, words);
-    if (pages) { rp_perf_add(RP_PERF_BUF_SLOW_N, 1); rp_perf_add(RP_PERF_BUF_PAGES_N, pages); } else rp_perf_add(RP_PERF_BUF_FAST_N, 1);
+    if (pages) { rp_perf_add(RP_PERF_BUF_SLOW_N, 1); rp_perf_add(RP_PERF_BUF_PAGES_N, pages); rp_perf_add(RP_PERF_BUF_LOG_SYNC_PG, pages);
+        if (m == &s->m[1]) rp_perf_add(RP_PERF_BUF_LOG_SYNC_M1_PG, pages); } else rp_perf_add(RP_PERF_BUF_FAST_N, 1);
     return 1;
 }
 static _Atomic int g_res_tm = -1;
@@ -1439,6 +1550,7 @@ static void resolve_part_locked(uint64_t addr, uint64_t len, const uint8_t *mem,
         synced_pages += j - i + 1;
         i = j + 1;
     }
+    if (synced_pages) rp_perf_add(RP_PERF_BUF_PART_SYNC_PG, synced_pages);
     if (!tracked && s->untracked && !synced_pages) rp_perf_add(RP_PERF_BUF_NOSPAN_FRESH_N, 1);   // 不受写跟踪、这一段本次提交里都同步过：免传
     if (!tracked && !s->untracked && synced_pages) ep_bump();   // 受跟踪的池这回取不到页代号：下次同一段照样整段重传，解析结果不给下一笔沿用（nvk_draw_same）   // 不受写跟踪、这一段本次提交里都同步过：免传
     if (gens != stack) free(gens);
@@ -1687,6 +1799,7 @@ void rp_write_note(uint64_t a, uint64_t n) {
     a = buf_address(a, n);
     g_wl[g_wl_put].seq = ++g_wl_seq; g_wl[g_wl_put].a = a; g_wl[g_wl_put].b = a + n; g_wl_put = (g_wl_put + 1) % WL_N;
     buf_invalidate_written(a, n);   // 不受写跟踪的池靠这条知道「回放自己改了哪几页」（受跟踪的池由写跟踪看到）
+    if (nvn_dirty_note_write) nvn_dirty_note_write((const void *)(uintptr_t)a, (size_t)n);   // 受跟踪的池：推进页代号并进脏页日志
 }
 // mark 之后有没有人写过和 [a, a+n) 重叠的区间。只顺着记号扫「mark 之后的那几条」——
 // 一帧要问 8000 次左右，扫满 128 条就是一百万次比较（实测这样做的缓存反而更慢）。

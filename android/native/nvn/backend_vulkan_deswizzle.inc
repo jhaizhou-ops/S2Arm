@@ -189,6 +189,7 @@ static void desw_batch_flush(struct nvn_gpu_cmd_s *c) {
 
     // Wave 1: 并行发射本批全部非 BC GPU 解排派发（互不重叠偏移，0 道逐片复用屏障）
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_deswizzle.pipe);
+    tsx_begin(c, TSX_INTERNAL_COMPUTE);
     for (uint32_t i = 0; i < n; i++) {
         uint32_t params[8] = {
             items[i].row, items[i].rows, items[i].slices, items[i].h, items[i].d,
@@ -198,6 +199,7 @@ static void desw_batch_flush(struct nvn_gpu_cmd_s *c) {
         vkCmdPushConstants(c->cb, g_deswizzle.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
         vkCmdDispatch(c->cb, items[i].groups, 1, 1);
     }
+    tsx_end(c);
 
     // Wave 2: 单道 COMPUTE -> TRANSFER 屏障后统一经 copy_buf_tex_impl 复接 tex_batch_record 合并拷图
     VkBufferMemoryBarrier c2x = {
@@ -424,7 +426,9 @@ nvn_gpu_rc nvn_gpu_tex_upload_blocklinear(nvn_gpu_cmd ch, nvn_gpu_tex th, uint32
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_deswizzle.pipe);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_deswizzle.layout, 0, 1, &set, 0, NULL);
     vkCmdPushConstants(c->cb, g_deswizzle.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+    tsx_begin(c, TSX_INTERNAL_COMPUTE);
     vkCmdDispatch(c->cb, (uint32_t)groups, 1, 1);
+    tsx_end(c);
     barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     barrier.buffer = output.buf->buffer; barrier.offset = output.off; barrier.size = padded;
     vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);

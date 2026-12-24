@@ -8,7 +8,7 @@
 ④ drain → 24 块全部 free（free 再计 24），之后 get(100) 走 malloc。
 ⑤ put(NULL, 8) 不占槽。
 ⑥ 结构：pool_destroy_locked 不再直接 free 七个数组（只 free changed 与表本身）；增量更新的 objects / images / tbufs、
-   pool_build_index 的五个数组都走 pool_blk_get；去重表与按图键表取回后清零；会话关闭在销毁全部快照之后 drain。
+   pool_build_index 的四个数组都走 pool_blk_get；按图键表取回后清零（视图去重改用视图上的 pool_seen_uid 标记，不再分配 seen 表）；会话关闭在销毁全部快照之后 drain。
 ⑦ 负对照：get 不比尺寸（任意块都命中）→ ① 红。
 """
 import re, subprocess, sys, tempfile
@@ -73,7 +73,7 @@ def fn(pat):
 d = fn(r"static void pool_destroy_locked\(struct nvn_gpu_pool_table_s \*t\) \{")
 ck("⑥ 销毁只直接 free changed 与表本身", bool(d) and sorted(re.findall(r"\bfree\(([^)]*)\)", d)) == ["t", "t->changed"])
 bi = fn(r"static void pool_build_index\(struct nvn_gpu_pool_table_s \*t\) \{")
-ck("⑥ 按图索引五个数组走 pool_blk_get、两张表清零", bi.count("pool_blk_get(") == 5 and "memset(seen, 0" in bi and "memset(ik, 0" in bi and not re.search(r"\b(malloc|calloc)\(", bi))
+ck("⑥ 按图索引四个数组走 pool_blk_get、key 表清零、视图用 pool_seen_uid 去重", bi.count("pool_blk_get(") == 4 and "memset(ik, 0" in bi and "pool_seen_uid" in bi and "seen[" not in bi and not re.search(r"\b(malloc|calloc)\(", bi))
 up = fn(r"nvn_gpu_rc nvn_gpu_pool_update\(")
 ck("⑥ 增量更新 objects / images / tbufs 走 pool_blk_get", all(f"t->{x} = pool_blk_get(" in up for x in ("objects", "images", "tbufs")))
 ck("⑥ 会话关闭在销毁全部快照后 drain", re.search(r"while \(g\.pools\) pool_destroy_locked\(g\.pools\);\n\s*pool_blk_drain_locked\(\);", be) is not None)

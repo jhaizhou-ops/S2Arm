@@ -308,6 +308,13 @@ int main(void) {
     CK(g_fault_count == f0 + 1 && read_log(span, id, &cur) && g_events == 0);
     nvn_dirty_protect(mem + 10 * pg, pg); CK(nvn_dirty_page_armed(span, mem + 10 * pg));
 
+    // 回放自己 CPU 写（nvn_dirty_note_write）：推进页代号并追加一条日志事件，不改已布防的页状态
+    const uint64_t st_note = nvn_dirty_now();
+    nvn_dirty_note_write(mem + 12 * pg + 7, 8);
+    CK(nvn_dirty_now() > st_note && nvn_dirty_since_span(span, mem + 12 * pg, 1, st_note));
+    CK(nvn_dirty_page_armed(span, mem + 12 * pg));
+    CK(read_log(span, id, &cur) && g_events == 1 && g_hit[12] && !g_hit[11] && !g_hit[13]);
+
     // 宿主写前准备整段解除：一条事件覆盖整段
     g_prep(mem + 32 * pg, 16 * pg);
     CK(read_log(span, id, &cur) && g_hit[32] && g_hit[47] && !g_hit[48] && !g_hit[31]);

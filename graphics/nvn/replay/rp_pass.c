@@ -38,6 +38,7 @@ static int rp_pass_fu_enabled(void) { return nvn_vk_pipe_demand_on && nvn_vk_pip
 #pragma weak rp_rs_pass_pre
 #pragma weak rp_rs_pass_post
 
+static char g_rl_why = '?';
 static struct {
     p_set_rt rt; tex_t kept[9]; int has_rt;
     int open;                 // 后端通道开着
@@ -511,29 +512,29 @@ void rp_pass_note_draw(int note) {
     if (note & RP_NOTE_DEPTH_WRITE) P.dw_used = 1;
     if (note & RP_NOTE_SHADER_WRITE) P.sw_pend = 1;
 }
-// 深度模板按需（开关 nvk_ds_none，缺省 0）：开通道的那一笔不测深度、不写深度、不用模板时，这个通道不挂深度模板附件
+// 深度模板按需（开关 nvk_ds_none，安卓/鸿蒙缺省 1）：开通道的那一笔不测深度、不写深度、不用模板时，这个通道不挂深度模板附件
 // （塞尔达全屏后处理通道挂着 720p 深度却从不碰它，每帧白载入白保存；Pura X 的驱动没有 VK_EXT_load_store_op_none，只能不挂）。
 // 管线形状跟着走（pipe_shape / rp_draw 取管线都看 rp_pass_ds_attached），不挂深度的通道用无深度格式的管线。
 // 通道里后来有一笔要用、或要在通道里清深度，先收通道，下一次开通道照常挂上——没挂的那一段没碰过深度，存储里的内容还是对的。
 // rp_draw 在 rp_pass_begin 之前调 rp_pass_ds_next。
-static int ds_none_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_ds_none", 0) != 0; return v; }
+static int ds_none_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_ds_none", NVK_DS_NONE_DEFAULT) != 0; return v; }
 // 诊断开关 nvk_diag_fs_dontcare（缺省 0，只在测量构建里开，画面可能错）：开通道那一笔像全屏一笔（3–4 顶点、非索引、不混合）时，
 // 它写满四个通道的颜色附件不载入（DONTCARE），量「颜色载入」里全屏后处理那一截值多少。还没证明这一笔盖满整张，所以只是上限。
 void rp_pass_fs_next(int cand, uint32_t color_write_mask) { P.fs_next = cand; P.fs_mask = color_write_mask; }
 void rp_pass_ds_next(nvn_gpu_cmd c, int access) {
     const int uses_ds = access & RP_NOTE_DS;
     P.ds_next_use = uses_ds;
-    if (uses_ds && P.open && P.ds_none) rp_pass_end(c);
+    if (uses_ds && P.open && P.ds_none) { g_rl_why = 'D'; rp_pass_end(c); }
     // 挂着深度模板、却由一笔不碰深度模板的绘制开头、此后还没有一笔用过的通道：遇到第一笔要用深度模板的绘制时续开（LOAD / STORE），
     // 让它成为新通道的第一笔。语义等价（多切一刀、按载入续开），只在「通道以不碰深度的绘制开头」时多一次开收。
     //   来历（11-29，Maleoon 916）：选岛页左岛光晕闪。回放在一串光晕中途续开通道（池镜像第二次同步），续开后第一笔恰是唯一关深度测试的那笔光晕，
     //   同一通道里后面开着深度测试的光晕没被岛挡住、加色叠到岛上（左岛忽冷）。逐帧记录：续开的帧 100% 出错；这里续开后 43/43 正确、
     //   关掉 35/35 出错；光晕每笔单独一个通道也正确。纯 Vulkan 最小复现（ohos/host/ds_first_probe.inc，13 组：清 / 画深度、拷快照、局部）
     //   在同一台设备上全部正确，触发条件尚未定位到驱动或本层的具体一处，所以对所有设备生效、不按设备事实分支。
-    if (uses_ds && P.open && P.has_ds && P.ndraw && !P.ds_used) rp_pass_end(c);
+    if (uses_ds && P.open && P.has_ds && P.ndraw && !P.ds_used) { g_rl_why = 'D'; rp_pass_end(c); }
     // 同一附件先只测深度，再首次写深度：让首笔写从载入原附件的新通道开始，保留比较函数、遮挡计数与写入结果。
     // 真机固定镜头下，仅拆遍就消除了雾区闪烁，恢复原通道后闪烁重现。已经写过深度的通道继续使用。
-    if ((access & RP_NOTE_DEPTH_WRITE) && P.open && P.has_ds && P.ds_ro_used && !P.dw_used) rp_pass_end(c);
+    if ((access & RP_NOTE_DEPTH_WRITE) && P.open && P.has_ds && P.ds_ro_used && !P.dw_used) { g_rl_why = 'D'; rp_pass_end(c); }
 }
 void rp_pass_slot_size(int i, uint32_t *w, uint32_t *h) { level_size(P.rt.color[i], &P.rt.cview[i], P.rt.has_cview[i], w, h); }
 void rp_pass_noatt_size(uint32_t *w, uint32_t *h) { if (P.na_w && P.na_h) { *w = P.na_w; *h = P.na_h; } }
@@ -748,6 +749,7 @@ static void tex_clear_land(nvn_gpu_cmd c, uint32_t mask, enum rp_tex_fold_result
     if (P.open) {
         uint64_t *cuts = reason == RP_TF_FALL_READ ? &g_tex_fold_stats.read_cuts : &g_tex_fold_stats.other_cuts;
         __atomic_fetch_add(cuts, 1, __ATOMIC_RELAXED);
+        g_rl_why = 'X';
         rp_pass_end(c);
     }
     nvn_gpu_kept_clear items[TEX_CLEAR_SLOTS];
@@ -853,7 +855,7 @@ int rp_pass_tex_clear_xfer(nvn_gpu_cmd c, const struct rp_tex_clear_access *acce
 static void park_land_for_tex_clear(nvn_gpu_cmd c, const tex_t *t);
 
 void rp_pass_prepare_tex_clear(nvn_gpu_cmd c, const tex_t *t, int can_park) {
-    if (P.open) rp_pass_end(c);
+    if (P.open) { g_rl_why = 'X'; rp_pass_end(c); }
     if (t && rp_tex_clear_active) park_land_for_tex_clear(c, t);
     // 清除前的游戏屏障先在通道外交给后端。之后的屏障仍按各自消费点处理。
     if (can_park && P.barrier_bits) nvn_gpu_barrier(c, rp_pass_take_barrier());
@@ -1013,13 +1015,14 @@ static void park_land_group(nvn_gpu_cmd c, int g) {
     int any = 0; for (int e = 0; e < PK_ENT; e++) if (g_pk[e].used && g_pk[e].grp == g) any = 1;
     if (c && any) {
         rp_perf_add(g_land_why, 1);
+        g_rl_why = 'P';
         rp_pass_end(c);
         p_set_rt save_rt = P.rt; tex_t save_kept[9]; memcpy(save_kept, P.kept, sizeof save_kept);
         int save_has = P.has_rt;
         uint32_t sc[8], sd, ss, sm; memcpy(sc, P.shape_c, sizeof sc); sd = P.shape_d; ss = P.shape_s; sm = P.shape_smp;
         int sok = P.shape_ok; uint8_t pso = rp_pso_dirty, dss = rp_dss_dirty;
         P.rt = g_pkg[g].rt; P.has_rt = 1; sel_drop();
-        if (pass_begin_colors(c, 0xff, 0, 1)) rp_pass_end(c);   // 显式清除不受绘制写掩码影响
+        if (pass_begin_colors(c, 0xff, 0, 1)) { g_rl_why = 'C'; rp_pass_end(c); }   // 显式清除不受绘制写掩码影响
         P.rt = save_rt; memcpy(P.kept, save_kept, sizeof save_kept); P.has_rt = save_has; sel_drop();
         memcpy(P.shape_c, sc, sizeof sc); P.shape_d = sd; P.shape_s = ss; P.shape_smp = sm; P.shape_ok = sok;
         rp_pso_dirty = pso; rp_dss_dirty = dss;
@@ -1108,7 +1111,7 @@ void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n) {
 typedef struct { uint64_t sig; uint32_t w, h, fmt; uint8_t nc, ds; uint16_t opens, loads; } rl_tgt;
 typedef struct { uint8_t t, loads, why; uint16_t nd; } rl_pass;
 typedef struct { uint64_t frame; int np, nt, nsub, loads, reloads; rl_pass p[RL_PASS]; rl_tgt t[RL_TGT]; uint64_t sub[RL_SUB]; uint16_t subn[RL_SUB]; } rl_frame;
-static rl_frame g_rl, g_rl_last; static char g_rl_why = '?';
+static rl_frame g_rl, g_rl_last;
 static int rl_on(void) { static int on = -1; if (on < 0) on = nvn_plat_flag("nvk_diag_reload", 0) != 0; return on; }
 static void rl_sub(uint64_t ser, uint32_t lv, uint32_t ly, int ds) {
     uint64_t k = ser * 1315423911ull ^ ((uint64_t)lv << 48) ^ ((uint64_t)ly << 32) ^ (uint64_t)ds << 63;
@@ -1195,6 +1198,7 @@ static int pass_end_checked(nvn_gpu_cmd c) {
     return copied;
 }
 void rp_pass_end(nvn_gpu_cmd c) { (void)pass_end_checked(c); }
+void rp_pass_set_why(char why) { g_rl_why = why; }
 
 // 开通道（已开着直接回 1）。0 = 开不了（已记账）：调用方跳过这笔绘制。
 static uint64_t pb_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
@@ -1210,7 +1214,7 @@ void nvn_gpu_note_texture_barrier(nvn_gpu_cmd c) __attribute__((weak));
 void rp_pass_force_feedback(void) { P.tex_bar_pend = 1; }
 void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
     if (P.tex_bar_pend) { P.tex_bar_pend = 0; if (nvn_gpu_note_texture_barrier) nvn_gpu_note_texture_barrier(c); }   // 屏障在这一笔之前：先告诉后端，这一笔的反馈快照就得重拍
-    if (P.open && P.sw_split) { rp_perf_add(RP_PERF_P_CUT_BAR, 1); rp_pass_end(c); }   // 通道里的着色器写之后游戏发过屏障：这一笔另开通道（见 rp_pass_barrier）
+    if (P.open && P.sw_split) { rp_perf_add(RP_PERF_P_CUT_BAR, 1); g_rl_why = 'B'; rp_pass_end(c); }   // 通道里的着色器写之后游戏发过屏障：这一笔另开通道（见 rp_pass_barrier）
     uint8_t wanted = 0;
     for (int i = 0; i < 8; i++) if (color_write_mask >> (4 * i) & 0xf) wanted |= (uint8_t)(1u << i);
     wanted = select_colors(wanted);
@@ -1227,7 +1231,7 @@ void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
     P.area_want = 0;
     if (P.open && P.na_w && !P.na_from_rt) {   // 真无目标通道按视口定；零掩码留下的逻辑目标尺寸不能随视口扩大
         uint32_t w = 0, h = 0;
-        if (noatt_extent(&w, &h) && (w > P.na_w || h > P.na_h)) rp_pass_end(c);
+        if (noatt_extent(&w, &h) && (w > P.na_w || h > P.na_h)) { g_rl_why = 'N'; rp_pass_end(c); }
     }
     if (P.open && !P.area_on) return;
     p_scissor sc;
@@ -1236,7 +1240,9 @@ void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
     if (P.open) {
         if (P.area_on && (!known || !pass_area_contains(sc.x, sc.y, (uint32_t)sc.w, (uint32_t)sc.h))) {
             P.area_cut = 1;
-            rp_pass_end(c);
+            g_rl_why = 'A';
+            g_rl_why = 'A';
+          rp_pass_end(c);
         }
         return;
     }
@@ -1742,7 +1748,7 @@ int rp_pass_begin(nvn_gpu_cmd c) { P.ds_draw_open = 1; const int r = pass_begin_
 // 选层折叠（几何阶段被翻译器折掉、片元按层号丢弃）：下一笔只挂目标的第 slice 层（< 0 = 不切层）；与开着的通道不同就收掉重开
 void rp_pass_want_slice(nvn_gpu_cmd c, int slice) {
     const uint16_t s1 = slice < 0 ? 0 : (uint16_t)(slice + 1);
-    if (P.open && P.slice1 != s1) rp_pass_end(c);
+    if (P.open && P.slice1 != s1) { g_rl_why = 'L'; rp_pass_end(c); }
     P.want_slice1 = s1;
 }
 // 当前目标能逐层画几层：颜色附件与深度从挂接层起可给层数的最小值（同分层通道的取法）；没有目标 0
@@ -1755,12 +1761,13 @@ uint32_t rp_pass_layer_count(void) {
 }
 void rp_pass_want_layered(nvn_gpu_cmd c, int layered) {
     layered = layered != 0;
-    if (P.open && P.layered != layered) rp_pass_end(c);
+    if (P.open && P.layered != layered) { g_rl_why = 'L'; rp_pass_end(c); }
     P.want_layered = (uint8_t)layered;
 }
 
 // 结束当前通道；还挂着的待折清除各自落地（一组目标开一个只做清除的通道）
 static void pass_flush(nvn_gpu_cmd c, int land_tex) {
+    g_rl_why = 'F';
     rp_pass_end(c);              // 先收当前通道：落地要另开通道
     if (land_tex && rp_tex_clear_active) rp_pass_land_tex_clear(c, RP_TF_FALL_BOUNDARY);
     if (c) park_land_all(c);     // 挂起到这里还没被任何通道吃掉的：提交收尾落地（同旧行为的一次落地，只是可能多组一起）
@@ -2046,8 +2053,19 @@ void rp_pass_barrier(uint32_t bits) {
 int rp_pass_has_draws(void) { return P.open && P.ndraw > 0; }
 int rp_pass_sb_hit(uint64_t lo, uint64_t hi) {
     if (!P.open || !P.ndraw || lo >= hi) return 0;
-    if (P.sb_over) return 1;
-    for (int i = 0; i < P.nsb; i++) if (lo < P.sb[i].hi && P.sb[i].lo < hi) return 1;
+    static int vsw = -1; if (vsw < 0) vsw = nvn_plat_flag("nvk_diag_vsw", 0);
+    if (P.sb_over) {
+        if (vsw) { static uint64_t n; uint64_t k = ++n; if (k <= 16 || !(k & (k - 1))) nvn_plat_log(NVN_PLAT_LOG_INFO, "present", "前光栅写拆通道：访问段表已满，按相交算"); }
+        return 1;
+    }
+    for (int i = 0; i < P.nsb; i++) if (lo < P.sb[i].hi && P.sb[i].lo < hi) {
+        if (vsw) { static uint64_t n; uint64_t k = ++n; if (k <= 16 || !(k & (k - 1))) {
+            char b[320]; snprintf(b, sizeof b, "前光栅写拆通道 #%llu：本笔 [0x%llx,0x%llx) 撞已有段 %d [0x%llx,0x%llx)（本通道已有 %d 段）",
+                                   (unsigned long long)k, (unsigned long long)lo, (unsigned long long)hi, i,
+                                   (unsigned long long)P.sb[i].lo, (unsigned long long)P.sb[i].hi, P.nsb);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b); } }
+        return 1;
+    }
     return 0;
 }
 static inline void sb_note_range(uint64_t lo, uint64_t hi) {
@@ -2077,6 +2095,7 @@ void rp_pass_sb_note_batch(const uint64_t *lo, const uint64_t *hi, int n) {
 }
 void rp_pass_order_split(nvn_gpu_cmd c) {
     rp_perf_add(RP_PERF_P_CUT_VSW, 1);
+    g_rl_why = 'V';
     rp_pass_end(c);
     P.barrier_bits |= NVN_BARRIER_ORDER_PRIMITIVES_BIT;   // 下一个通道开头交后端：前一个通道的读 / 写做完，这一笔的前光栅写才开始
 }

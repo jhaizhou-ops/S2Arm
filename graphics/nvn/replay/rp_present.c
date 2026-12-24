@@ -420,6 +420,7 @@ int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
 // B′ GL 直通的外部图（rp_present_external）：源不是回放核心的贴图，而是后端导入的平台原生缓冲视图；同步 fd 交给后端合成段
 struct rp_ext_src { nvn_gpu_view view; uint32_t w, h; int wait_fd; int *done_fd; };
 static uint64_t present_impl(const tex_t *t, struct rp_ext_src *x, double period_s, const int crop[4], int *accepted);
+void s2a_nvn_pacing_peek(uint64_t out[4]) __attribute__((weak));   // 诊断：本帧取图节拍等待（hle_nvn.c）
 // 弱引用 nvn_gpu_present_ext_sync（安卓 / 鸿蒙 Vulkan 后端有；没有的后端外部图入口在主机上等 fd）
 void nvn_gpu_present_ext_sync(nvn_gpu_surface s, int wait_fd, int want_done) __attribute__((weak));
 int nvn_gpu_present_ext_done_fd(nvn_gpu_surface s) __attribute__((weak));
@@ -488,6 +489,7 @@ static uint64_t present_impl(const tex_t *t, struct rp_ext_src *x, double period
 void rp_tex_pre_frame_end(void) __attribute__((weak));
 static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double period_s, const int crop[4], int *accepted) {   // period_s：交给回写暂存自动选择（nvn_gpu_land_auto_present）
     const int perf_diag = rp_perf_refresh();
+    if (s2a_nvn_pacing_peek) { uint64_t pc[4]; s2a_nvn_pacing_peek(pc); rp_perf_add(RP_PERF_PACE_NS, pc[0] + pc[1] + pc[2]); }
     rp_pool_stats_frame();   // 池统计（开关 pool_stats；关着每帧只读一次开关，回放与池查找路径不动）
     rp_tm_frame_end();   // 一帧结束：刚结束的是采样帧就记一帧，再定下一帧要不要逐步计时（分时抽样，#1103）
     if (rp_tex_pre_frame_end) rp_tex_pre_frame_end();
@@ -510,6 +512,7 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
     }
     clock_gettime(CLOCK_MONOTONIC, &a1);
     const uint64_t acquire_ns = (uint64_t)(a1.tv_sec - a0.tv_sec) * 1000000000ull + (uint64_t)a1.tv_nsec - (uint64_t)a0.tv_nsec;
+    rp_perf_add(RP_PERF_ACQ_NS, acquire_ns);
     if (!nvn_gpu_ok(r)) {
         on_shown(NULL, &drop); g_n_dropped++;
         pthread_mutex_unlock(&g_pmu);
@@ -672,12 +675,13 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
                       const double wall = (double)tc[0] / 1e6 / tn, cpu = (double)tc[1] / 1e6 / tn;
                       const double sw = (double)pf[RP_PERF_SUBMIT_NS] / 1e6 / f, sc = (double)pf[RP_PERF_SUBMIT_CPU_NS] / 1e6 / f;
                       const double ww = (double)(pf[RP_PERF_WAIT_NS] + pf[RP_PERF_WAIT_FIN_NS]) / 1e6 / f, wc = (double)pf[RP_PERF_WAIT_CPU_NS] / 1e6 / f;
-                      char tl[600];
+                      char tl[760];
                       snprintf(tl, sizeof tl, "三条时间线（每帧）：墙钟 %.1f 毫秒；游戏线程 CPU %.1f（提交回放 CPU %.1f / 墙钟 %.1f，等 GPU 墙钟 %.1f / CPU %.1f，其余 CPU %.1f）、不在 CPU 上 %.1f（其中等 GPU %.1f）；"
-                               "GPU 段内 %.1f、段间空着 %.1f（%.1f 段，%s）；提交与上屏同线程 %llu / 不同 %llu",
+                               "GPU 段内 %.1f、段间空着 %.1f（%.1f 段，%s）；提交与上屏同线程 %llu / 不同 %llu；取窗口图 %.1f、节拍等待 %.1f",
                                wall, cpu, sc, sw, ww, wc, cpu - sc - wc, wall - cpu, ww - wc,
                                (double)gw[0] / 1e6 / f, (double)gw[1] / 1e6 / f, (double)gw[2] / f, nvn_gpu_gputime_win_take && gw[2] ? "时间戳" : "无时间戳读数（需开启 debug.s2a.nvk_diag 的 GPUTIME 位）",
-                               (unsigned long long)pf[RP_PERF_SUB_TID_SAME], (unsigned long long)pf[RP_PERF_SUB_TID_OTHER]);
+                               (unsigned long long)pf[RP_PERF_SUB_TID_SAME], (unsigned long long)pf[RP_PERF_SUB_TID_OTHER],
+                               (double)pf[RP_PERF_ACQ_NS] / 1e6 / f, (double)pf[RP_PERF_PACE_NS] / 1e6 / f);
                       nvn_plat_log(NVN_PLAT_LOG_INFO, "present", tl); } }
                 snprintf(b, sizeof b, "分时（绘制各步，每帧毫秒）：取程序 %.1f、顶点流与索引 %.1f、取贴图视图 %.1f、开通道与取管线 %.1f、动态状态与顶点缓冲 %.1f、绑定 %.1f、后端绘制 %.1f、收尾 %.1f；回放按命令分：绘制类 %.1f、其余 %.1f",
                          (double)pf[RP_PERF_D_PROG] / 1e6 / fs, (double)pf[RP_PERF_D_PREP] / 1e6 / fs, (double)pf[RP_PERF_D_TEX] / 1e6 / fs, (double)(pf[RP_PERF_D_PASS] + pf[RP_PERF_D_PIPE]) / 1e6 / fs, (double)pf[RP_PERF_D_DYN] / 1e6 / fs, (double)pf[RP_PERF_D_BIND] / 1e6 / fs, (double)pf[RP_PERF_D_DRAW] / 1e6 / fs, (double)pf[RP_PERF_D_TAIL] / 1e6 / fs,
@@ -699,6 +703,49 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
                            pf[RP_PERF_DISP_N] ? (double)pf[RP_PERF_DISP_ENTS] / (double)pf[RP_PERF_DISP_N] : 0.0, (double)pf[RP_PERF_SETRT_N] / f,
                            (double)pf[RP_PERF_SETRT_END_NS] / 1e6 / fs, (double)pf[RP_PERF_PASSEND_N] / f);
                   nvn_plat_log(NVN_PLAT_LOG_INFO, "present", lb); }
+                if (pf[RP_PERF_DISP_N]) { char db[1100]; const double tot = (double)pf[RP_PERF_DISP_TOT_NS] / 1e6, bind = (double)pf[RP_PERF_DISP_BIND_NS] / 1e6;
+                    const double un = (tot - ((double)pf[RP_PERF_DISP_SHADER_NS] + (double)pf[RP_PERF_DISP_RESOLVE_NS] + (double)pf[RP_PERF_DISP_IND_NS] + (double)pf[RP_PERF_DISP_FLUSH_NS] + (double)pf[RP_PERF_DISP_GM_NS] + (double)pf[RP_PERF_DISP_SPILL_NS] + (double)pf[RP_PERF_DISP_PIPE_NS] + (double)pf[RP_PERF_DISP_BIND_NS]) / 1e6) / fs;
+                    snprintf(db, sizeof db, "分时（派发细分，每帧毫秒）：派发 %.1f 次（张量替身 %.1f 次 %.2f）、非替身共 %.2f；取程序 %.2f、取资源 %.2f、收通道 %.2f、间接 %.2f、池表 %.2f（%.1f 次）、溢出 %.2f、取管线 %.2f、绑定与交后端 %.2f（设管线 %.2f、阶段绑定 %.2f、后端提交 %.2f、收尾 %.2f）；未归类 %.2f",
+                             (double)pf[RP_PERF_DISP_N] / f, (double)pf[RP_PERF_DISP_TENSOR_N] / f, (double)pf[RP_PERF_DISP_TENSOR_NS] / 1e6 / fs,
+                             tot / fs, (double)pf[RP_PERF_DISP_SHADER_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_RESOLVE_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_FLUSH_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_DISP_IND_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_GM_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_GM_N] / f,
+                             (double)pf[RP_PERF_DISP_SPILL_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_PIPE_NS] / 1e6 / fs, bind / fs,
+                             (double)pf[RP_PERF_DISP_SETPIPE_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_STAGEBIND_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_DISP_BACKEND_NS] / 1e6 / fs, (double)pf[RP_PERF_DISP_WB_NS] / 1e6 / fs, un);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", db); }
+                if (pf[RP_PERF_GM_PREP_N]) { char db[1200]; const double ps = (double)pf[RP_PERF_GM_PREP_NS] / 1e6, sy = (double)pf[RP_PERF_GM_SYNC_NS] / 1e6;
+                    const double un = (ps - ((double)pf[RP_PERF_GM_TAKE_NS] + (double)pf[RP_PERF_GM_RANGES_NS] + (double)pf[RP_PERF_GM_PLAN_NS] + (double)pf[RP_PERF_GM_ALLOC_NS] + (double)pf[RP_PERF_GM_TABLE_NS] + (double)pf[RP_PERF_GM_INHERIT_NS] + (double)pf[RP_PERF_GM_SYNC_NS]) / 1e6) / fs;
+                    const double us = (sy - ((double)pf[RP_PERF_GMS_POOLFIND_NS] + (double)pf[RP_PERF_GMS_PENDING_NS] + (double)pf[RP_PERF_GMS_SCAN_NS] + (double)pf[RP_PERF_GMS_PROTECT_NS] + (double)pf[RP_PERF_GMS_SNAP_NS] + (double)pf[RP_PERF_GMS_COPY_NS] + (double)pf[RP_PERF_GMS_LOGREAD_NS]) / 1e6) / fs;
+                    snprintf(db, sizeof db, "分时（池表同步，每帧毫秒）：prepare %.1f 次共 %.2f（快路 %.1f、新槽 %.1f；取槽与等栅栏 %.2f、池范围 %.2f、规划 %.2f、分片 %.0f 片热 %.0f、建表与分配 %.2f、继承 %.2f、同步 %.2f）；同步 %.1f 次（全局快退 %.1f）：看片 %.0f、日志读 %.0f 次 %.2f、逐页扫 %.0f 页 %.2f 得 %.0f 段、整片 %.0f、在途 GPU %.0f；分项：找池 %.2f、GPU 在途 %.2f、扫描 %.2f、布防 %.2f、快照 %.2f、拷贝 %.2f、同步其余 %.2f、prepare 其余 %.2f",
+                             (double)pf[RP_PERF_GM_PREP_N] / f, ps / fs, (double)pf[RP_PERF_GM_FAST_N] / f, (double)pf[RP_PERF_GM_NEW_N] / f,
+                             (double)pf[RP_PERF_GM_TAKE_NS] / 1e6 / fs, (double)pf[RP_PERF_GM_RANGES_NS] / 1e6 / fs, (double)pf[RP_PERF_GM_PLAN_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_GM_PIECES] / f, (double)pf[RP_PERF_GM_HOT] / f,
+                             ((double)pf[RP_PERF_GM_ALLOC_NS] + (double)pf[RP_PERF_GM_TABLE_NS]) / 1e6 / fs, (double)pf[RP_PERF_GM_INHERIT_NS] / 1e6 / fs, sy / fs,
+                             (double)pf[RP_PERF_GMS_CALL_N] / f, (double)pf[RP_PERF_GMS_FAST_N] / f, (double)pf[RP_PERF_GMS_EVAL_PIECES] / f,
+                             (double)pf[RP_PERF_GMS_LOG_N] / f, (double)pf[RP_PERF_GMS_LOGREAD_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_GMS_PAGES] / f, (double)pf[RP_PERF_GMS_SCAN_NS] / 1e6 / fs, (double)pf[RP_PERF_GMS_RUNS] / f,
+                             (double)pf[RP_PERF_GMS_FULL_N] / f, (double)pf[RP_PERF_GMS_GPU_N] / f,
+                             (double)pf[RP_PERF_GMS_POOLFIND_NS] / 1e6 / fs, (double)pf[RP_PERF_GMS_PENDING_NS] / 1e6 / fs, (double)pf[RP_PERF_GMS_SCAN_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_GMS_PROTECT_NS] / 1e6 / fs, (double)pf[RP_PERF_GMS_SNAP_NS] / 1e6 / fs, (double)pf[RP_PERF_GMS_COPY_NS] / 1e6 / fs, us, un);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", db); }
+                if (pf[RP_PERF_MESH_N]) { char db[900]; const double tot = (double)pf[RP_PERF_MESH_TOT_NS] / 1e6 / fs;
+                    const double un = tot - ((double)pf[RP_PERF_MESH_FLUSH_NS] + (double)pf[RP_PERF_MESH_PREP_NS] + (double)pf[RP_PERF_MESH_TASK_VIEW_NS] + (double)pf[RP_PERF_MESH_MESH_VIEW_NS] + (double)pf[RP_PERF_MESH_PIPE_NS] + (double)pf[RP_PERF_MESH_GM_NS] + (double)pf[RP_PERF_MESH_BIND_NS] + (double)pf[RP_PERF_MESH_DISPATCH_NS] + (double)pf[RP_PERF_MESH_BARRIER_NS]) / 1e6 / fs;
+                    snprintf(db, sizeof db, "分时（网格仿真，每帧毫秒）：进入 %.1f 次（成功 %.1f、带任务 %.1f）共 %.2f；收通道与屏障 %.2f、prepare 核 %.2f、任务取视图 %.2f、网格取视图 %.2f、取管线 %.2f、池表 %.2f、绑定 %.2f、派发 %.2f、收尾屏障 %.2f、其余 %.2f",
+                             (double)pf[RP_PERF_MESH_N] / f, (double)pf[RP_PERF_MESH_OK_N] / f, (double)pf[RP_PERF_MESH_TASK_N] / f, tot,
+                             (double)pf[RP_PERF_MESH_FLUSH_NS] / 1e6 / fs, (double)pf[RP_PERF_MESH_PREP_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_MESH_TASK_VIEW_NS] / 1e6 / fs, (double)pf[RP_PERF_MESH_MESH_VIEW_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_MESH_PIPE_NS] / 1e6 / fs, (double)pf[RP_PERF_MESH_GM_NS] / 1e6 / fs, (double)pf[RP_PERF_MESH_BIND_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_MESH_DISPATCH_NS] / 1e6 / fs, (double)pf[RP_PERF_MESH_BARRIER_NS] / 1e6 / fs, un);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", db); }
+                if (pf[RP_PERF_D_PREP]) { char db[900]; const double tot = (double)pf[RP_PERF_D_PREP] / 1e6 / fs;
+                    const double un = tot - ((double)pf[RP_PERF_PREP_IQ_NS] + (double)pf[RP_PERF_PREP_VPLAN_NS] + (double)pf[RP_PERF_PREP_DECODE_NS] + (double)pf[RP_PERF_PREP_VB_NS] + (double)pf[RP_PERF_PREP_GM_NS] + (double)pf[RP_PERF_PREP_SB_NS] + (double)pf[RP_PERF_PREP_UB_NS] + (double)pf[RP_PERF_PREP_UBOA_NS] + (double)pf[RP_PERF_PREP_IND_NS]) / 1e6 / fs;
+                    snprintf(db, sizeof db, "分时（绘制准备细分，每帧毫秒）：共 %.2f；间接换算 %.2f、顶点规划 %.2f、CPU 解码 %.2f、顶点流解析 %.2f、池表 %.2f（%.1f 次）、存储缓冲 %.2f、常量缓冲 %.2f、UBO 裸指针 %.2f、间接/索引解析 %.2f、其余 %.2f",
+                             tot, (double)pf[RP_PERF_PREP_IQ_NS] / 1e6 / fs, (double)pf[RP_PERF_PREP_VPLAN_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_PREP_DECODE_NS] / 1e6 / fs, (double)pf[RP_PERF_PREP_VB_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_PREP_GM_NS] / 1e6 / fs, (double)pf[RP_PERF_PREP_GM_N] / f,
+                             (double)pf[RP_PERF_PREP_SB_NS] / 1e6 / fs, (double)pf[RP_PERF_PREP_UB_NS] / 1e6 / fs,
+                             (double)pf[RP_PERF_PREP_UBOA_NS] / 1e6 / fs, (double)pf[RP_PERF_PREP_IND_NS] / 1e6 / fs, un);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", db); }
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
                 {   // 游戏发的丢弃（前端计数，弱符号：单测不链前端时不打）
                     extern uint64_t g_nvn_discard_col __attribute__((weak)), g_nvn_discard_ds __attribute__((weak));
@@ -817,7 +864,8 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
                                (double)pf[RP_PERF_BUF_DX_GAP] / f, (double)pf[RP_PERF_BUF_DX_LOST] / f, (double)pf[RP_PERF_BUF_DX_CUR] / f, (double)pf[RP_PERF_BUF_DX_FLIGHT] / f);
                   nvn_plat_log(NVN_PLAT_LOG_INFO, "present", c); }
                 if (pf[RP_PERF_BUF_LOG_EV] || pf[RP_PERF_BUF_LOG_WORDS] || pf[RP_PERF_BUF_LOG_REBUILD])   // 脏页追加日志（nvk_buf_dirtylog）开着才有
-                    snprintf(b + strlen(b), sizeof b - strlen(b), "；脏页日志：事件 %.0f 条、求交看位图 %.0f 字、重建 %.2f 次", (double)pf[RP_PERF_BUF_LOG_EV] / f, (double)pf[RP_PERF_BUF_LOG_WORDS] / f, (double)pf[RP_PERF_BUF_LOG_REBUILD] / f);
+                    snprintf(b + strlen(b), sizeof b - strlen(b), "；脏页日志：事件 %.0f 条、求交看位图 %.0f 字、重建 %.2f 次；事件页标旧 %.0f、跳过带戳 %.0f", (double)pf[RP_PERF_BUF_LOG_EV] / f, (double)pf[RP_PERF_BUF_LOG_WORDS] / f, (double)pf[RP_PERF_BUF_LOG_REBUILD] / f,
+                             (double)pf[RP_PERF_BUF_LOG_MARK_PG] / f, (double)pf[RP_PERF_BUF_LOG_SKIP_PG] / f);
                 if (pf[RP_PERF_TEX_UP_PART])   // 线性 CPU 贴图只传脏行（upload_linear_dirty）
                     snprintf(b + strlen(b), sizeof b - strlen(b), "；线性贴图按脏行传 %.1f 次共 %.0f 行", (double)pf[RP_PERF_TEX_UP_PART] / f, (double)pf[RP_PERF_TEX_UP_ROWS] / f);
                 if (pf[RP_PERF_TEX_BL_PART] || pf[RP_PERF_TEX_BL_SAME])   // 块线性 CPU 贴图：只传字节真变了的页装的矩形 / 被写的页全没变不传（upload_bl_dirty）
@@ -832,6 +880,15 @@ static uint64_t present_impl_(const tex_t *t, struct rp_ext_src *x, double perio
                     snprintf(b + strlen(b), sizeof b - strlen(b), "；显卡写登记 %.0f 条共 %.0f KB、同段合并 %.0f 条省 %.0f KB",
                              (double)pf[RP_PERF_GW_REG_N] / f, (double)pf[RP_PERF_GW_REG_KB] / f, (double)pf[RP_PERF_GW_MERGED_N] / f, (double)pf[RP_PERF_GW_MERGED_KB] / f);
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
+                if (pf[RP_PERF_BUF_LOG_EV]) {
+                    char c[512];
+                    snprintf(c, sizeof c, "分时（脏页日志拆账，每帧）：事件页标旧 %.0f、跳过带戳 %.0f；同步页 日志路 %.0f（m1 %.0f） / 逐页路 %.0f；别名标旧 %.0f 页、换镜像 %.1f 次；落地新路 %.1f 次盖 %.0f 页、退路 %.1f 次标 %.0f 页（空掩码 %.1f 次）、新路余旧 %.0f 页、另一镜像标旧 %.0f 页",
+                             (double)pf[RP_PERF_BUF_LOG_MARK_PG] / f, (double)pf[RP_PERF_BUF_LOG_SKIP_PG] / f, (double)pf[RP_PERF_BUF_LOG_SYNC_PG] / f, (double)pf[RP_PERF_BUF_LOG_SYNC_M1_PG] / f, (double)pf[RP_PERF_BUF_PART_SYNC_PG] / f,
+                             (double)pf[RP_PERF_ALIAS_STALE_PG] / f, (double)pf[RP_PERF_MIRROR_SWITCH_N] / f, (double)pf[RP_PERF_LAND_NEW_N] / f, (double)pf[RP_PERF_LAND_STAMP_PG] / f,
+                             (double)pf[RP_PERF_LAND_FB_N] / f, (double)pf[RP_PERF_LAND_FB_PG] / f, (double)pf[RP_PERF_LAND_FB_ZERO_N] / f,
+                             (double)pf[RP_PERF_LAND_TAIL_PG] / f, (double)pf[RP_PERF_LAND_MO_PG] / f);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", c);
+                }
                 uint64_t afbc[4];
                 if (rp_tex_afbc_take && rp_tex_afbc_take(afbc)) {
                     snprintf(b, sizeof b, "afbc_rt created_no_storage=%llu upgraded_storage=%llu upgraded_view_fmt=%llu premarked_storage=%llu",

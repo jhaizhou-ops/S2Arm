@@ -32,6 +32,7 @@ DRIVER = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 struct rp_pool_range { uint64_t guest, cpu, bytes; };
 typedef struct buf_s *nvn_gpu_buf;
 typedef struct { uint64_t max_ssbo_range, max_buf_bytes; } nvn_gpu_caps;

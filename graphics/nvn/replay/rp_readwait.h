@@ -7,6 +7,7 @@
 #pragma weak nvn_dirty_rw_nowait
 #pragma weak nvn_dirty_rw_lock_depth
 #pragma weak nvn_dirty_rw_alias
+#pragma weak nvn_dirty_rw_alias_write
 #pragma weak nvn_dirty_rw_written
 static inline void rp_rw_scope(int delta) {
     if (nvn_dirty_rw_nowait) nvn_dirty_rw_nowait(delta);
@@ -23,7 +24,7 @@ static inline void rp_rw_written(void *addr, void *used, size_t n) {
     if (used != addr && nvn_dirty_rw_written) nvn_dirty_rw_written(addr, n);
 }
 static inline void rp_rw_copy(void *dst, const void *src, size_t n) {
-    void *p = rp_rw_ptr(dst, n);
+    void *p = nvn_dirty_rw_alias_write ? nvn_dirty_rw_alias_write(dst, n) : rp_rw_ptr(dst, n);
     memcpy(p, src, n);
     rp_rw_written(dst, p, n);
 }

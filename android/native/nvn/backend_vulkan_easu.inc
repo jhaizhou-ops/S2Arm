@@ -851,7 +851,9 @@ static void tensor_kernel(struct nvn_gpu_cmd_s *c, int k, struct nvn_gpu_view_s 
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
     vkCmdPushConstants(c->cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pbytes, push);
+    tsx_begin(c, TSX_INTERNAL_COMPUTE);
     vkCmdDispatch(c->cb, (gw + 7) / 8, (gh + 7) / 8, 1);
+    tsx_end(c);
     full_barrier(c);
     cmd_ref(c, sv, REF_VIEW); cmd_ref(c, dv, REF_VIEW);
     es_reset(c); memset(c->dsh_ok, 0, sizeof c->dsh_ok); cmd_desc_invalidate(c, 3); c->desc_point = 0;   // 绑定 / 推常量被这一核改过：下一笔绘制 / 派发全部重发
@@ -1055,7 +1057,9 @@ static int xeg_compose(struct nvn_gpu_cmd_s *c, VkImage dstImg, VkExtent2D dstEx
     copy.srcSubresource = copy.dstSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.dstOffset = (VkOffset3D){dx, dy, 0};
     copy.extent = (VkExtent3D){(uint32_t)dw, (uint32_t)dh, 1};
+    tsx_begin(c, TSX_COPY_IMG);
     vkCmdCopyImage(c->cb, oimg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    tsx_end(c);
     up_q_end(c, qp);
     // XEngine 自己绑过管线 / 描述符：物理命令缓冲的状态全部作废
     es_reset(c); memset(c->dsh_ok, 0, sizeof c->dsh_ok); cmd_desc_invalidate(c, 3); c->desc_point = 0;
@@ -1269,7 +1273,9 @@ int nvn_gpu_dlss_temporal(nvn_gpu_cmd ch, nvn_gpu_view color, nvn_gpu_view depth
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
     vkCmdPushConstants(c->cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    tsx_begin(c, TSX_INTERNAL_COMPUTE);
     vkCmdDispatch(c->cb, (pp->dst_w + 7) / 8, (pp->dst_h + 7) / 8, 1);
+    tsx_end(c);
     full_barrier(c);
     if (qp) {
         vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, qs * 2u + 1u);
