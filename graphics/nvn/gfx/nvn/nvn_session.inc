@@ -115,6 +115,7 @@ static int nvn_be_shutdown_session_body(void) {
     nvn_hm_clear(&g_snap_texaddr, NULL); nvn_hm_clear(&g_snap_ghost_pend, session_resource_release);   // 这些贴图读进来时登记进了常驻集（snap_al_load），只放引用的话常驻集还攥着，每回一次快照留一批
     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
     free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
+    atomic_store(&g_se_any, 0);
     g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
     nvn_hm_clear(&g_vc, vc_set_free);
@@ -209,7 +210,7 @@ static int nvn_be_shutdown_session_body(void) {
     dsnap_stale();
     for (int i = 0; i < DSNAP_CACHE; i++) { g_dsnap_cache[i].snap = nil; g_dsnap_cache[i].use = nil; g_dsnap_cache[i].src = nil; g_dsnap_cache[i].base = nil; }
     g_nbcrt = g_ms_na = g_ts_na = g_fb_n = 0;
-    g_vt_valid = 0; memset(g_vt_addr, 0, sizeof g_vt_addr); memset(g_args_dirty, 1, sizeof g_args_dirty);
+    render_addresses_reset(); memset(g_vt_addr, 0, sizeof g_vt_addr); memset(g_args_dirty, 1, sizeof g_args_dirty);
     g_args_reg_seen = g_args_dirty_seen = 0; g_c0_dim_buf = nil;
     for (int i = 0; i < 3; i++) { g_m3_sent_enc[i] = nil; g_m3_sent_tab[i] = nil; }
     if (g_dev) {

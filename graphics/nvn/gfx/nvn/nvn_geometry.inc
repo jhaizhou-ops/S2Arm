@@ -1686,7 +1686,7 @@ static void geo_run_flush(void) {
     gp_lane_end(g_gr.gs, g_gr.gpk, (uint32_t)g_gr.draws); enc_full_barrier_end(g_gr.gs); [g_gr.gs endEncoding]; rec_lane(0);
     geo_runset_gsr(&g_gr.rs); memset(&g_gr.hz, 0, sizeof g_gr.hz); memset(&g_gr.rs, 0, sizeof g_gr.rs);
     rec_lane_splice();
-    g_gr.cap = g_gr.gs = g_gr.cap_pso = nil; g_vt_valid = 0; args_dirty_all();
+    g_gr.cap = g_gr.gs = g_gr.cap_pso = nil; render_addresses_reset(); args_dirty_all();
     if (g_gr.runs == 1 || g_gr.runs % 2000 == 0) MLOG("geometry run: %llu runs, %llu geometry draws in them, barriers before %llu of %llu geometry kernels, %llu runs ended to cut the segment for scratch, %llu ended for a read / write across the run's reordering (a run: captures, geometry kernels and main-pass draws each in one encoder)",
         (unsigned long long)g_gr.runs, (unsigned long long)g_gr.draws, (unsigned long long)g_gr.barriers, (unsigned long long)g_gr.kernels, (unsigned long long)g_gr.cut, (unsigned long long)g_gr.hazard);
     if (g_gr.runs == 1 || g_gr.runs % 2000 == 0) {
@@ -1735,7 +1735,7 @@ static int geo_run_keeps(uint32_t op) {
         default: return 0;
     }
 }
-static void geo_lane(int k) { rec_lane(k); g_vt_valid = 0; args_dirty_all(); }
+static void geo_lane(int k) { rec_lane(k); render_addresses_reset(); args_dirty_all(); }
 // 网格绘制入几何连段的三个助手（mtk_emu_run / mesh_tasks_draw 用，见 mesh_run_ok）
 static int mesh_run_enter(int run) {
     if (run && g_gr.active && (g_gr.rs.nw || g_gr.rs.wall)) { g_gr_why = GEO_END_HAZARD; geo_run_flush(); }   // a geometry kernel of the run wrote memory: the host stages could read it
