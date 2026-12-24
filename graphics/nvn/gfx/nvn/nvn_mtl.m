@@ -11212,7 +11212,20 @@ static int sh_fn_constants(NvShader *o, id<MTLLibrary> lib, NSString *main, NSSt
     if (stage == 1 && fc[@"S2A_AT"]) { o->has_atms = 1; o->at_lib = lib; o->at_main = main; o->at_u = o->fn_u ? main_u : nil; o->fout_fc = fc[@"S2A_FU"] != nil; o->nd_fc = fc_has_index(fc, 104); }   // gap families 34 / 37 (fs_atms_fn)
     o->native_lb = !g_lb_emu && fc_has_index(fc, LBN_FC);
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; set_native_lod(o, cv);
-    NSError *fe = nil; id<MTLFunction> f = [lib newFunctionWithName:main constantValues:cv error:&fe];
+    // For a packaged compute specialization the function and the pipeline both
+    // need the archive. A missing variant must still use these exact values.
+    id<MTLFunction> f = nil;
+    if (stage == 5) {
+        id<MTLBinaryArchive> ar = par_bundle_for(par_ckey(o, 0));
+        if (ar) {
+            MTLFunctionDescriptor *fd = [MTLFunctionDescriptor new];
+            fd.name = main; fd.constantValues = cv; fd.binaryArchives = @[ar];
+            fd.options = MTLFunctionOptionFailOnBinaryArchiveMiss;
+            f = [lib newFunctionWithDescriptor:fd error:nil];
+        }
+    }
+    NSError *fe = nil;
+    if (!f) f = [lib newFunctionWithName:main constantValues:cv error:&fe];
     if (f) o->fn = f; else { MLOG("【红】 shader %s: specializing its function constants failed: %s", pc.UTF8String, fe.localizedDescription.UTF8String); return 0; }
     if (o->fn_u) { f = [lib newFunctionWithName:main_u constantValues:[MTLFunctionConstantValues new] error:&fe]; o->fn_u = f; }
     return 1;
