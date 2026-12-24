@@ -347,7 +347,7 @@ static void pool_del(const void *own, const void *mem) {
         rp_buf_pool_gone(mem);
         const uint64_t lo = (uintptr_t)mem;
         // 无对象登记是虚拟池的映射段，前端可能持页表锁注销它；只有物理池对象销毁才使后备地址失效。
-        if (own && bytes && bytes <= UINT64_MAX - lo) rp_sparse_phys_drop(lo, lo + bytes);
+        if (own && bytes && bytes <= UINT64_MAX - lo && rp_sparse_phys_drop) rp_sparse_phys_drop(lo, lo + bytes);
     }
 }
 void nvn_be_pool_del(const void *mem) { pool_del(NULL, mem); }

@@ -51,6 +51,9 @@ static inline int rp_sparse_rt_blocked(const tex_t *t) { return rp_sparse_check(
 // 当前线程拒绝次数，取视图前后比较，区分「未绑的空槽」与「明确不能用的贴图」。
 uint64_t rp_sparse_epoch(void);
 void rp_sparse_phys_drop(uint64_t lo, uint64_t hi);
+#ifndef S2A_REPLAY_LINKED
+#pragma weak rp_sparse_phys_drop
+#endif
 
 // 贴图对象 → 后端贴图。首次使用时建；内容来自游戏内存的，在 c 这一段里上传 / 脏了重传。NULL = 取不到（已经 nvn_unimpl 记账）。线程：[提交]。
 nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c);
