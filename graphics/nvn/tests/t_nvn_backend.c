@@ -142,6 +142,8 @@ SIG(nvn_gpu_pass_area_saved, uint64_t (*)(nvn_gpu_cmd, unsigned *));
 SIG(nvn_gpu_set_pipe, void (*)(nvn_gpu_cmd, nvn_gpu_pipe));
 SIG(nvn_gpu_set_dyn, void (*)(nvn_gpu_cmd, const nvn_gpu_dyn *));
 SIG(nvn_gpu_set_vbuf, void (*)(nvn_gpu_cmd, uint32_t, nvn_gpu_buf, uint64_t));
+_Static_assert(NVN_GPU_POOL_IMAGE == 1 && NVN_GPU_POOL_SAMPLER == 2 && NVN_GPU_POOL_IMAGE_TBUF == 3 &&
+               NVN_GPU_POOL_STORAGE_IMAGE == 4, "整池快照类型只能追加");
 SIG(nvn_gpu_pool_create, nvn_gpu_rc (*)(const nvn_gpu_pool_desc *, nvn_gpu_pool_table *, nvn_gpu_err *));
 SIG(nvn_gpu_view_texture, nvn_gpu_tex (*)(nvn_gpu_view));
 SIG(nvn_gpu_pool_has_texture, int (*)(nvn_gpu_pool_table, nvn_gpu_tex));
