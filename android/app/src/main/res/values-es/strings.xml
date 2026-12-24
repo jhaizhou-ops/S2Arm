@@ -82,6 +82,12 @@
         <item>FSR</item>
     </string-array>
     <string name="scaling_filter_note">El escalado nítido y FSR añaden un poco de trabajo de GPU en cada fotograma, por lo que la tasa de fotogramas y el consumo de batería pueden verse ligeramente afectados.</string>
+    <string name="gpu_turbo_mode">Impulso de GPU</string>
+    <string-array name="gpu_turbo_mode_labels">
+        <item>Automático</item>
+        <item>Desactivado</item>
+    </string-array>
+    <string name="gpu_turbo_mode_note">Fija automáticamente la frecuencia de la GPU cuando baja la tasa de fotogramas. Al desactivarlo, el sistema regula la frecuencia para reducir el calor y el consumo de batería.</string>
     <string name="fps_overlay_description">Envíos correctos de fotogramas del juego por segundo, no la frecuencia de actualización de la pantalla; la memoria de esta app, actualizada cada 5 segundos; la temperatura de la batería y el nivel de calor del sistema, actualizados cada segundo</string>
     <string name="fps_overlay_fps">%1$s FPS</string>
     <string name="fps_overlay_item_fps">FPS</string>
