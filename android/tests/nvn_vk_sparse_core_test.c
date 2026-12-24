@@ -100,6 +100,10 @@ VkResult vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseInfo *bi, Vk
                 bi->signalSemaphoreCount, bi->pSignalSemaphores, f);
 }
 VkResult vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkFence f) {
+    if (!si->commandBufferCount) {   // 旧图没有初始布局提交，单独向绑定队列发前段完成信号
+        EXPECT(n == 1 && phase == 1 && !transition && !si->waitSemaphoreCount && si->signalSemaphoreCount == 1);
+        return step(2, si->waitSemaphoreCount, si->pWaitSemaphores, si->signalSemaphoreCount, si->pSignalSemaphores, f);
+    }
     EXPECT(n == 1 && si->commandBufferCount == 1);
     if (si->waitSemaphoreCount) EXPECT(*si->pWaitDstStageMask == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     int init = si->commandBufferCount && si->pCommandBuffers[0] == transition;
@@ -184,7 +188,75 @@ static void interleave(int fault, int tails) {
     EXPECT(!sp.live);
     sp_reset();
 }
+// 旧图上的空洞也可能被前段采样。首次给它绑独占页须有前段依赖，即使没有待转布局的图。
+static void first_bind_after_read(int fault) {
+    phase = 1;
+    fail_phase = fault;
+    wait_count = destroyed = 0;
+    dependency = VK_NULL_HANDLE;
+    transition = VK_NULL_HANDLE;
+    wait_result = VK_SUCCESS;
+    struct sp_image im = {.image=image, .w=256, .h=256, .layers=1,
+        .info={.tile_w=128, .tile_h=128, .miptail_first_lod=1}};
+    assert(sp_slots(&im));
+    static struct nvn_gpu_cmd_s segment;
+    struct sp_batch *b = segment.segment.sparse = calloc(1, sizeof *b);
+    nvn_gpu_sparse_tile tile = {0};
+    assert(b && sp_stage(b, &im, &tile, 1) == NVN_GPU_OK);
+    EXPECT(tile.flags == NVN_GPU_SPARSE_NEW);
+    assert(sp_prepare(&segment));
+    EXPECT(!b->split_init && b->replace && b->before && b->before_done);
+    VkSubmitInfo si = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount=1, .pCommandBuffers=&main_cb};
+    VkResult r = sp_submit(b, VK_NULL_HANDLE, &si, (VkFence)5);
+    EXPECT(r == (fault ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS));
+    EXPECT(phase == (fault ? fault-1 : 4));
+    if (fault >= 3) {   // 信号提交或绑定已经发出，超时不得释放仍在使用的页和同步对象
+        EXPECT(last_sent == (fault == 3 ? b->before_done : b->bind_done));
+        wait_result = VK_TIMEOUT;
+        EXPECT(sp_finish(&segment, 0, VK_WAIT_SLICE_NS) == VK_TIMEOUT);
+        EXPECT(!destroyed && segment.segment.sparse == b && sp.live == 1);
+        wait_result = VK_SUCCESS;
+    }
+    EXPECT(sp_finish(&segment, r == VK_SUCCESS, VK_WAIT_SLICE_NS) == VK_SUCCESS);
+    EXPECT(!segment.segment.sparse && !im.recording && destroyed == 4);
+    EXPECT(wait_count == (fault >= 3 ? 2 : 0));
+    sp_free_image(&im);
+    EXPECT(!sp.live);
+    sp_reset();
+}
+// 只剩三页时，第四格保持空洞。新段释放一页后只补缺失格，之前三页仍属原图。
+static void partial_heap(void) {
+    struct sp_image im = {.image=image, .w=256, .h=256, .layers=1,
+        .info={.tile_w=128, .tile_h=128, .miptail_first_lod=1}};
+    assert(sp_slots(&im));
+    sp.max_blocks = 1;
+    struct sp_page *busy[SP_PAGES-3];
+    for (int i = 0; i < SP_PAGES-3; i++) { busy[i] = sp_alloc(0); assert(busy[i]); }
+    nvn_gpu_sparse_tile tiles[4] = {{0}, {.tile_x=1}, {.tile_y=1}, {.tile_x=1,.tile_y=1}};
+    struct sp_batch b = {0};
+    for (int i = 0; i < 4; i++) tiles[i].flags = NVN_GPU_SPARSE_OPTIONAL;
+    int result = sp_stage(&b, &im, tiles, 4);
+    EXPECT(result == NVN_GPU_OK && b.groups && b.groups->n == 3 && sp.live == SP_PAGES);
+    EXPECT(tiles[0].flags == NVN_GPU_SPARSE_NEW && tiles[1].flags == NVN_GPU_SPARSE_NEW &&
+           tiles[2].flags == NVN_GPU_SPARSE_NEW && tiles[3].flags == NVN_GPU_SPARSE_DEFERRED);
+    sp_publish(&b); b.sent_bind = 1; sp_discard(&b);
+    EXPECT(im.slots[0].bound && im.slots[1].bound && im.slots[2].bound && !im.slots[3].bound);
+    sp_unref(busy[0]);
+    struct sp_batch next = {0};
+    tiles[3].flags = NVN_GPU_SPARSE_OPTIONAL;
+    EXPECT(sp_stage(&next, &im, &tiles[3], 1) == NVN_GPU_OK && tiles[3].flags == NVN_GPU_SPARSE_NEW);
+    sp_publish(&next); next.sent_bind = 1; sp_discard(&next);
+    EXPECT(im.slots[3].bound && sp.live == SP_PAGES);
+    sp_free_image(&im);
+    for (int i = 1; i < SP_PAGES-3; i++) sp_unref(busy[i]);
+    EXPECT(!sp.live);
+    sp_reset();
+}
+
 int main(void) {
+    partial_heap();
+    first_bind_after_read(0);
+    for (int fault = 2; fault <= 4; fault++) first_bind_after_read(fault);
     check_caps();
     for (int tails=0; tails<2; tails++)
         for (int fault=0; fault<=4; fault++)

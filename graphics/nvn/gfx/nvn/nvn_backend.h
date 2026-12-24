@@ -250,6 +250,8 @@ enum {
     NVN_GPU_SPARSE_KEEP = 1u << 1,    // 输入；GPU 写页在解除后仍按非零物理地址保留
     NVN_GPU_SPARSE_NEW = 1u << 2,     // 输出；新页须由调用方分区初始化
     NVN_GPU_SPARSE_REUSED = 1u << 3,  // 输出；复用旧内容，禁止补零
+    NVN_GPU_SPARSE_OPTIONAL = 1u << 4, // 输入；仅独占空洞首次绑定可在物理预算耗尽时推迟
+    NVN_GPU_SPARSE_DEFERRED = 1u << 5, // 输出；本格未绑定、不可上传，待映射变化或物理页归还后重试
 };
 typedef struct {
     uint32_t level, layer, tile_x, tile_y;
@@ -258,10 +260,10 @@ typedef struct {
 } nvn_gpu_sparse_tile;
 nvn_gpu_rc nvn_gpu_tex_sparse_info(const nvn_gpu_tex_desc *d, nvn_gpu_sparse_info *out);
 // [录制线程，通道外] 绑定在段首生效，必须在该段使用前更新。同一虚拟页末项胜，只有胜者回填。
-// 批内失败不发布部分映射；超出物理预算返回 E_OOM。跨别名写后读仍需内存屏障。
+// 批内失败不发布部分映射。仅显式 OPTIONAL 格可在堆满时回填 DEFERRED 并返回 OK；其余仍返回 E_OOM。跨别名写后读仍需内存屏障。
 // 两个命令缓冲并发录制时，更新同一稀疏图或争用同一共享键返回 NVN_GPU_E_ORDER。
 // 无别名能力时，留存页只有重绑到原图相同的级、层与页坐标才回填 REUSED。
-// 首次映射从未绑定过的格子时不等待更早在途段；若前段正在读取该格，需由调用方保证同步。
+// 首次映射空洞时，调用方须保证与前段读取同步，不能依赖隐式等待。Vulkan 对已有图的空洞绑定也保守等待前段命令。
 nvn_gpu_rc nvn_gpu_tex_sparse_update(nvn_gpu_cmd c, nvn_gpu_tex t, nvn_gpu_sparse_tile *tiles, uint32_t n);
 // [任意] 地址区间 [lo,hi) 失效；在用页等最后一次使用退休后才释放。
 void nvn_gpu_sparse_phys_drop(uint64_t lo, uint64_t hi);

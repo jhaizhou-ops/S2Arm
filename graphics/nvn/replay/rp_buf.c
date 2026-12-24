@@ -1911,9 +1911,31 @@ static void clear_xfer_tex(nvn_gpu_cmd c, const tex_t *t, uint32_t level) {
     });
 }
 
+// 独立的缓冲夹具没有资源层，只能接既有稠密图的写入通知。
+static nvn_gpu_tex copy_tex(const tex_t *t, nvn_gpu_cmd c, uint32_t level, uint32_t base, const NVNcopyRegion *r, int write) {
+    return rp_copy_sparse(t) ? rp_tex_resolve_copy(t, c, level, base, r, write) : rp_tex_resolve_plain(t, c);
+}
+static int blit_ready(nvn_gpu_cmd c, const tex_t *s, uint32_t sl, uint32_t sz, const NVNcopyRegion *sr,
+                      const tex_t *d, uint32_t dl, uint32_t dz, const NVNcopyRegion *dr) {
+    // 视图解析可能只传完了第一批。缩放和镜像按原始正向矩形补查本次会读写的格。
+    return (!rp_copy_sparse(s) || rp_tex_resolve_copy(s, c, sl, sz, sr, 0)) &&
+           (!rp_copy_sparse(d) || rp_tex_resolve_copy(d, c, dl, dz, dr, 1));
+}
+#ifndef S2A_REPLAY_LINKED
+#pragma weak rp_tex_copy_written
+#endif
+static void copy_written(nvn_gpu_cmd c, const tex_t *t, uint32_t level, uint32_t base, const NVNcopyRegion *r) {
+#ifndef S2A_REPLAY_LINKED
+    if (!rp_tex_copy_written) { rp_tex_mark_gpu_written(t); return; }
+#endif
+    if (rp_copy_sparse(t)) rp_tex_copy_written(c, t, level, base, r);
+    else rp_tex_mark_gpu_written(t);
+}
+
 void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
     const tex_t *t = o->tex;
     if (!t || !c) return;
+    if (rp_sparse_blocked(t)) { nvn_unimpl_count_only("sparse", "copy"); return; }
     nvn_fmt_info fi;
     if (!nvn_fmt_info_of(t->d.format, &fi) || o->r.width <= 0 || o->r.height <= 0 || o->r.depth < 0) {
         nvn_unimpl("tex", "b2t_bad_format_or_region", rec); return;
@@ -1972,7 +1994,7 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
             nvn_unimpl("tex", "b2t_gpu_source_alignment", rec); return;
         }
     }
-    nvn_gpu_tex g = rp_tex_resolve_plain(t, c);
+    nvn_gpu_tex g = copy_tex(t, c, level, layer0, &o->r, 1);
     if (!g) return;
     if (t->d.target == NVN_TEXTURE_TARGET_3D && nvn_plat_flag("nvk_drawlog", 0)) {   // 调试开关下：三维贴图的每次上传打一行
         char b[200]; snprintf(b, sizeof b, "三维贴图上传 #%llu 格式 %#x 尺寸 %dx%dx%d 级 %u：区域 %d,%d,%d %dx%dx%d 行距 %llu 片距 %llu（记录里 行 %llu 片 %llu）块 %dx%d 每块 %d 字节",
@@ -1988,7 +2010,7 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
         if (source) nvn_gpu_copy_buf_tex(c, source, off + z * img, row, img, g, level, layer, &r);
         else nvn_gpu_tex_upload(c, g, level, layer, &r, (const void *)(uintptr_t)(o->src + z * img), row, img);
     }
-    rp_tex_mark_gpu_written(t);   // 这张贴图的内容从此不再从它自己的存储重传
+    copy_written(c, t, level, layer0, &o->r);
 }
 
 #pragma weak nvn_gpu_blit_msaa_color
@@ -1997,6 +2019,8 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
 // 降采样记录（DM_COPY_RESOLVE）单独处理。普通二维颜色拷贝的缩放、换格式、镜像由后端执行，多重采样颜色源先逐纹素平均。
 void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
     const tex_t *s = o->src, *d = o->dst; if (!s || !d || !c) return;
+    const int src_blocked = rp_sparse_blocked(s), dst_blocked = rp_sparse_blocked(d);
+    if (src_blocked || dst_blocked) { nvn_unimpl_count_only("sparse", "copy"); return; }
     // 内部分辨率（rp_rscale.h）：S1 不做两边比例不同的缩放拷贝，碰到缩放存储先把它换回原尺寸（通道已由回放循环收掉；关着时一句返回）
     if (rp_rs_on()) {
         rp_rs_native(c, s, (o->flags & DM_COPY_RESOLVE) ? "多重采样解析 / 降采样拷贝的源" : "贴图拷贝的源");
@@ -2039,9 +2063,10 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
                 ry = sr.yoffset > 0 ? (uint32_t)sr.yoffset : 0; if (ry > sh - dh) ry = sh - dh;
             }
             NVNcopyRegion ra = {(int)rx, (int)ry, 0, (int)dw, (int)dh, 1}, rb = {0, 0, 0, (int)dw, (int)dh, 1};
+            if (!blit_ready(c, s, sl, sz0, &ra, d, dl, dz0, &rb)) { rp_view_pin_end(); return; }
             nvn_gpu_blit(c, gv, &ra, hv, &rb, 0);
             rp_view_pin_end();
-            rp_tex_mark_gpu_written(d);
+            copy_written(c, d, dl, dz0, &rb);
             return;
         }
         // 1x -> 1x 换格式或异尺寸 Downsample（对照 nvn_mtl.m #751 RGBA8->BGRA8 等）：复用原生颜色 blit，不静默丢弃。
@@ -2062,9 +2087,10 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
             nvn_gpu_view gv = rp_view_for_plain(s, &vs, c), hv = rp_view_for_plain(d, &vd, c);
             if (!gv || !hv) { rp_view_pin_end(); return; }
             NVNcopyRegion ra = {0, 0, 0, (int)sw, (int)sh, 1}, rb = {0, 0, 0, (int)dw, (int)dh, 1};
+            if (!blit_ready(c, s, sl, sz0, &ra, d, dl, dz0, &rb)) { rp_view_pin_end(); return; }
             nvn_gpu_blit(c, gv, &ra, hv, &rb, sw != dw || sh != dh);
             rp_view_pin_end();
-            rp_tex_mark_gpu_written(d);
+            copy_written(c, d, dl, dz0, &rb);
             return;
         }
         if (ss != ds || sfmt != dfmt || sw != dw || sh != dh) { nvn_unimpl("tex", ss > 1 && ds == 1 ? "t2t_multisample_resolve" : "t2t_downsample_case", rec); return; }
@@ -2107,6 +2133,8 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
             view_t vs, vd; memset(&vs, 0, sizeof vs); memset(&vd, 0, sizeof vd);
             vs.set_levels = 1; vs.base_level = (int)sl; vs.nlevels = 1; vs.set_layers = 1; vs.min_layer = (int)(sz0 + (uint32_t)sr.zoffset); vs.nlayers = 1;
             vd.set_levels = 1; vd.base_level = (int)dl; vd.nlevels = 1; vd.set_layers = 1; vd.min_layer = (int)(dz0 + (uint32_t)dr.zoffset); vd.nlayers = 1;
+            // 先给实际读写的格留出提交额度。先取整图视图会让低号无关格耗尽预算。
+            if (!blit_ready(c, s, sl, sz0, &sr, d, dl, dz0, &dr)) return;
             // 一次取源 / 目标两个视图再 blit：同一段取用窗口，第二个不许把第一个轮转淘汰（#699）。
             // 两笔连续取用本身最多推进一次轮转，但要和 pass 内多附件守同一条不变量。
             rp_view_pin_begin();
@@ -2122,14 +2150,14 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
             else
                 nvn_gpu_blit(c, gv, &a, hv, &b, (o->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) != 0);
             rp_view_pin_end();
-            if (written) rp_tex_mark_gpu_written(d);
+            if (written) copy_written(c, d, dl, dz0, &dr);
             return;
         }
         if (nz != dnz) { nvn_unimpl("tex", "t2t_scaled", rec); return; }
         if (s3 != d3) { nvn_unimpl("tex", "t2t_3d_mismatch", rec); return; }
     }
     if (sr.width <= 0 || sr.height <= 0) return;
-    nvn_gpu_tex gs = rp_tex_resolve_plain(s, c), gd = rp_tex_resolve_plain(d, c);
+    nvn_gpu_tex gs = copy_tex(s, c, sl, sz0, &sr, 0), gd = copy_tex(d, c, dl, dz0, &dr, 1);
     if (!gs || !gd) return;
     int nz = sr.depth > 0 ? sr.depth : 1;
     if (s3) nvn_gpu_copy_tex(c, gs, sl, 0, &sr, gd, dl, 0, &dr);   // 三维：片在区域的深度方向上，一次拷完
@@ -2137,7 +2165,7 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
         NVNcopyRegion a = sr, b = dr; a.zoffset = b.zoffset = 0; a.depth = b.depth = 1;
         nvn_gpu_copy_tex(c, gs, sl, sz0 + (uint32_t)sr.zoffset + (uint32_t)z, &a, gd, dl, dz0 + (uint32_t)dr.zoffset + (uint32_t)z, &b);
     }
-    rp_tex_mark_gpu_written(d);   // 目标的内容从此以 GPU 为准
+    copy_written(c, d, dl, dz0, &dr);
 }
 
 // 上屏时打一行（nvk_mirror_disjoint 开时）：镜像同步前移的退回原因，按窗口差值

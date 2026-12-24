@@ -2815,7 +2815,7 @@ static void destroy_tex_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_tex_s *t) {
     if (t->tip_tracked && t->tip_key_valid) tip_note_destroy(&t->tip_key);
     // 显存账的贴图分桶按贴图对象出账（建图两条路——现建、从 tip 池领——都在 publish_tex 处登记）。
     //   收进 tip 池的那份显存没释放，设备显存账（按句柄）里照旧记着，等被领走后由新贴图接着用、或池逐出时 vkFreeMemory 过账。
-    if (t->ma_on) ma_tex_del(t->ma_bkt, t->mem_size, t->ma_dangled);
+    if (t->ma_on) ma_tex_del(t->ma_bkt, t->sparse ? t->sparse->info.address_bytes : t->mem_size, t->ma_dangled);
     const int ending = atomic_load_explicit(&vk->closing, memory_order_acquire) ||
                        atomic_load_explicit(&vk->device_lost, memory_order_acquire);
     if (!ending && t->memory_dedicated && t->tip_key_valid &&
@@ -15320,14 +15320,15 @@ publish_tex:
         k.reason = (uint8_t)mt_reason(bc_decoded, d->usage);
         uint64_t theo = mt_theo_bytes((uint32_t)d->d.format, fmt, bc_decoded, storage_w, storage_h, itype == VK_IMAGE_TYPE_3D ? depth : 1,
                                       layers, levels, samples);
-        t->ma_bkt = ma_tex_add(&k, t->mem_size, ma_req, theo, fmt); t->ma_on = 1;
+        const uint64_t ma_bytes = t->sparse ? t->sparse->info.address_bytes : t->mem_size;
+        t->ma_bkt = ma_tex_add(&k, ma_bytes, ma_req, theo, fmt); t->ma_on = 1;
         if (t->sparse) t->sparse->bucket = t->ma_bkt;
     }
     pthread_mutex_lock(&g_mu);
     const int closing = atomic_load_explicit(&g.closing, memory_order_acquire);
     if (closing || !newimg_add_locked(t)) {
         pthread_mutex_unlock(&g_mu);
-        ma_tex_del(t->ma_bkt, t->mem_size, 0);
+        ma_tex_del(t->ma_bkt, t->sparse ? t->sparse->info.address_bytes : t->mem_size, 0);
         vkDestroyImageView(g.d, t->view, NULL);
         vkDestroyImage(g.d, t->image, NULL);
         tex_release_memory(g.d, t, 0, 0);
