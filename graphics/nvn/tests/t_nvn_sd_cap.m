@@ -68,6 +68,10 @@ static void plane_bytes(NVNtexture *ds, int mode, uint32_t bytes_per_pixel) {
     uint64_t rd=g_bw_load, wr=g_bw_store, skipped=g_udc_saved_bytes;
     REQUIRE(rp_begin_ex(mode));
     uint64_t expect=(uint64_t)SIZE*SIZE*bytes_per_pixel;
+    if (g_bw_load-rd != expect || g_bw_store-wr != expect)
+        fprintf(stderr,"mode %d: expected %llu, charged load %llu, store %llu, planes %d\n",
+            mode, (unsigned long long)expect, (unsigned long long)(g_bw_load-rd),
+            (unsigned long long)(g_bw_store-wr), g_nsd);
     REQUIRE(g_bw_load-rd==expect && g_bw_store-wr==expect);
     uint64_t total=0;
     for(int i=0;i<g_nsd;i++) total+=g_sd[i].bytes;
@@ -81,6 +85,32 @@ static void plane_bytes(NVNtexture *ds, int mode, uint32_t bytes_per_pixel) {
     }
     uint64_t fence=nvn_be_sub_commit();
     REQUIRE(nvn_be_wait(fence,10000000000ull) && !mtl_last_commit_error());
+}
+
+// Exercise both partial attachment choices on untouched storage. The unrequested
+// plane must start at zero, the explicitly cleared plane must keep that value,
+// and neither plane may be treated as fresh again on the following pass.
+static void first_plane(NVNtexture *ds, int mode) {
+    const int stencilOnly = mode == 3;
+    const float wantDepth = stencilOnly ? 0.0f : 0.5f;
+    const uint8_t wantStencil = stencilOnly ? 0x5a : 0;
+    make_image(ds, NVN_FORMAT_DEPTH32F_STENCIL8);
+    nvn_be_sub_begin(); state_reset(); rp_flush();
+    memset(&R.rt, 0, sizeof R.rt); R.has_rt = 1; R.rt.depth = (const tex_t *)ds;
+    R.clear_d = !stencilOnly; R.cd = 0.5f;
+    R.clear_s = stencilOnly; R.cs = 0x5a;
+    uint64_t rd = g_bw_load, wr = g_bw_store;
+    REQUIRE(rp_begin_ex(mode));
+    REQUIRE(g_bw_load == rd && g_bw_store - wr == SIZE * SIZE * 5u);
+    rp_end();
+    uint64_t fence = nvn_be_sub_commit();
+    REQUIRE(nvn_be_wait(fence, 10000000000ull) && !mtl_last_commit_error());
+    plane_bytes(ds, 0, 5);
+    float depth[SIZE*SIZE]; uint8_t stencil[SIZE*SIZE]; read_planes(ds, depth, stencil);
+    for (int p = 0; p < SIZE*SIZE; p++) {
+        REQUIRE(depth[p] == wantDepth);
+        REQUIRE(stencil[p] == wantStencil);
+    }
 }
 
 int main(void) { @autoreleasepool {
@@ -107,7 +137,14 @@ int main(void) { @autoreleasepool {
     float depth[SIZE*SIZE]; uint8_t stencil[SIZE*SIZE]; read_planes(&ds,depth,stencil);
     for (int p=0;p<SIZE*SIZE;p++) { REQUIRE(depth[p] == 0.25f); REQUIRE(stencil[p] == 0x3c); }
     plane_bytes(&ds,0,5);
+    // Storage was allocated lazily during the first clear. Rebinding must
+    // load what that pass stored instead of treating the texture as new.
+    read_planes(&ds,depth,stencil);
+    for (int p=0;p<SIZE*SIZE;p++) { REQUIRE(depth[p] == 0.25f); REQUIRE(stencil[p] == 0x3c); }
     plane_bytes(&ds,3,1);
     plane_bytes(&ds,4,4);
+    NVNtexture fresh[2];
+    first_plane(&fresh[0], 3);
+    first_plane(&fresh[1], 4);
     printf("✓ t_nvn_sd_cap checks=%u backend=%s tbdr=%s\n",checks,getenv("NXGAL_BE") ?: "default",getenv("DM_NVN_TBDR") ?: "0"); return 0;
 } }

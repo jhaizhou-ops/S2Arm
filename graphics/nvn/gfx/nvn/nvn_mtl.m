@@ -10407,7 +10407,26 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     // texture's undefined contents. 被囚禁的掌心 (#1499): the window depth is never cleared, only its stencil (ClearDepthStencil depthMask 0); the title blit 99d5b0c6 / 0ea4bb07
     // draws with depth test GEQUAL and depth write on at z = 0, so any non-zero content rejected every fragment from the first frame, and the rejected draw never wrote a
     // depth that could pass later (DM_NVN_DEPTHOVR=0ea4bb071f3852e1, which only changes that draw's compare to ALWAYS, brought the title screen back).
+    // Attaching can allocate the texture and set ds_fresh. Consume that marker
+    // in this pass, before choosing the load actions, never on the next bind.
+    int use_ds = R.rt.depth && clear_only != 2 && (clear_only != 1 || R.clear_d || R.clear_s);
+    if (use_ds) {
+        if (clear_only == 3) attach(pd.stencilAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+        else attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+    }
     if (R.rt.depth && clear_only != 2 && ds_fresh_take(R.rt.depth)) {
+        if (!use_ds) {
+            // An already allocated attachment can still need the initial clear.
+            attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+            use_ds = 1;
+        } else if (clear_only == 3) {
+            // A fresh stencil-only pass must initialize depth too. Reuse the
+            // same resolved view, including its subresource coordinates.
+            pd.depthAttachment.texture = pd.stencilAttachment.texture;
+            pd.depthAttachment.level = pd.stencilAttachment.level;
+            pd.depthAttachment.slice = pd.stencilAttachment.slice;
+            pd.depthAttachment.depthPlane = pd.stencilAttachment.depthPlane;
+        }
         if (!R.clear_d) { R.clear_d = 1; R.cd = 0; }
         if (!R.clear_s) { R.clear_s = 1; R.cs = 0; }
         if (clear_only == 3 || clear_only == 4) clear_only = 0;   // both planes must be attached to clear them
@@ -10415,14 +10434,12 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
         { static int n; if (!n++) MLOG("new depth / stencil texture ser=%llu format %#x: its first pass clears depth and stencil to 0", (unsigned long long)R.rt.depth->serial, R.rt.depth->d.format); }
     }
     if (R.rt.depth && clear_only == 3) {   // Stencil only: the depth plane of the combined format does not enter the tile and is neither read nor written (Metal allows an empty depth attachment with the combined texture on the stencil attachment)
-        attach(pd.stencilAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
         MTLPixelFormat pf = pd.stencilAttachment.texture.pixelFormat;
         if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatStencil8) {
             any = 1; pd.stencilAttachment.loadAction = R.clear_s ? MTLLoadActionClear : MTLLoadActionLoad;   // stencil only: the depth plane keeps last frame's content, not marked fresh
             pd.stencilAttachment.clearStencil = R.cs; pd.stencilAttachment.storeAction = MTLStoreActionStore;
         } else pd.stencilAttachment.texture = nil;   // No stencil plane: the stencil test always passes, attach nothing
-    } else if (R.rt.depth && clear_only != 2 && !(clear_only == 1 && !R.clear_d && !R.clear_s)) {
-        attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+    } else if (use_ds) {
         if (pd.depthAttachment.texture) {
             any = 1;
             pd.depthAttachment.loadAction = R.clear_d ? MTLLoadActionClear : MTLLoadActionLoad;
