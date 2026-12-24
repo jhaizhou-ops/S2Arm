@@ -358,6 +358,34 @@ static void unused_depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, te
         }
     }
     reader->sh[1]->rf.color_known=known;
+    // A settled extended canvas is eligible only when storage, registration
+    // and viewport agree. Query the production decision before drawing.
+    nvn_be_sub_begin(); state_reset(); targets(NULL,NULL,out); R.rt.depth=depth;
+    S.prog=bind_stages(reader_p,0x1f); S.tex[1][0]=4; S.tex[1][1]=2;
+    S.has_vp=1; S.vp[0][0]=S.vp[0][1]=0; S.vp[0][2]=S.vp[0][3]=4;
+    S.ds.dt=S.ds.dw=S.ds.st=0; R.clear_s=R.clear_d=0;
+    int previous=g_wd; unsigned gen=g_wd_gen;
+    const uint8_t *next=g_exec_next; g_exec_next=(const uint8_t *)&cmd.end;
+    g_wd=S2A_WIDEN_ALL; g_wd_gen=s2a_screen_gen();
+    reader->sh[1]->color_outputs_only=1;
+    unsigned c=wd_slot(out->serial), d=wd_slot(depth->serial);
+    REQUIRE(c!=d && !g_wd_t[c].ser && !g_wd_t[d].ser);
+    g_wd_t[c]=(typeof(g_wd_t[c])){out->serial,4,4,4,6};
+    g_wd_t[d]=(typeof(g_wd_t[d])){depth->serial,4,4,4,6};
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"unallocated extended backing must retain depth");
+    REQUIRE(tex_resize(out,4,6,1) && tex_resize(depth,4,6,1));
+    CHECK(wd_depth_plane_ready(depth),"wide plane agrees with registered extent");
+    CHECK(single_color_without_depth(reader,triangle,NULL),"settled extended canvas can omit unused depth");
+    g_wd_t[d].rh=5;
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"mismatched canvas keeps depth");
+    g_wd_t[d].rh=6; S.vp[0][1]=1;
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"inset viewport keeps depth");
+    S.vp[0][1]=0; g_wd_gen++;
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"pending screen change keeps depth");
+    g_wd_t[c]=(typeof(g_wd_t[c])){0}; g_wd_t[d]=(typeof(g_wd_t[d])){0};
+    g_exec_next=next; g_wd=previous; g_wd_gen=gen;
+    REQUIRE(tex_resize(out,4,4,1) && tex_resize(depth,4,4,1));
+    finish();
     reader->sh[1]->color_outputs_only=0;
 }
 

@@ -24130,7 +24130,7 @@ static int depth_storage_disjoint(const tex_t *a, const tex_t *b) {
 static int single_color_without_depth(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (g_enc || !R.has_rt || !R.rt.depth || !g_exec_next || S.ds.dt || S.ds.dw || S.ds.st ||
         R.clear_d || R.clear_s || g_nlc || S.rast_discard || g_mtk.on || g_geo_program || g_fz.active || g_hoist_n ||
-        g_defer_replaying || g_defer_nact || g_fbc.forcing || g_wd > 0 || rs_on() || tbdr_on() || geo_run_active() ||
+        g_defer_replaying || g_defer_nact || g_fbc.forcing || rs_on() || tbdr_on() || geo_run_active() ||
         !pr || !pr->sh[0] || !pr->sh[1] || pr->sh[2] || pr->sh[3] || pr->sh[4] || pr->sh[0]->layer_out ||
         !pr->sh[1]->color_outputs_only || !pr->sh[1]->rf.color_known ||
         (dw ? (dw->ind || dw->tfc) : (!di || di->ind))) return 0;
