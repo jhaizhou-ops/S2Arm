@@ -1656,20 +1656,22 @@ static int xfb_prepare(nvn_gpu_cmd c, const void *rec) {
         d.size[i] = b->size; n++;
     }
     if (!n) { skip("transform_feedback_unbound", rec); return 0; }
+    // 同一组绑定的下一笔仍会写捕获区和计数器。登记可合并，池表版本仍须逐笔作废。
+    for (int i = 0; i < 4; i++)
+        if (d.buf[i] && !rp_post_gpu_write(rp_S.tf[i].addr, rp_S.tf[i].size)) nvn_unimpl("buf", "transform_feedback_write_registration", rec);
+    if (!rp_post_gpu_write(rp_S.tf_ctl, 32)) nvn_unimpl("buf", "transform_feedback_write_registration", rec);
     d.fresh = rp_S.tf_reset;
     if (g_xfb_on && g_xfb_c == c && g_xfb_seg == rp_seg_serial() && g_xfb_gen == rp_S.tf_gen &&
         d.ctr == g_xfb_d.ctr && d.ctr_off == g_xfb_d.ctr_off &&
         !memcmp(d.buf, g_xfb_d.buf, sizeof d.buf) && !memcmp(d.off, g_xfb_d.off, sizeof d.off)) return 1;
-    for (int i = 0; i < 4; i++)
-        if (d.buf[i] && !rp_post_gpu_write(rp_S.tf[i].addr, rp_S.tf[i].size)) nvn_unimpl("buf", "transform_feedback_write_registration", rec);
-    if (!rp_post_gpu_write(rp_S.tf_ctl, 32)) nvn_unimpl("buf", "transform_feedback_write_registration", rec);
     nvn_gpu_xfb_set(c, &d);
     g_xfb_on = 1; g_xfb_c = c; g_xfb_seg = rp_seg_serial(); g_xfb_gen = rp_S.tf_gen; g_xfb_d = d;
     return 1;
 }
 void rp_draw_log_arm(int lines) { g_log_left = lines; }
 static const char *image_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, uint32_t i, int stage, nvn_gpu_view *out, tex_t *snapout);
-static const char *image_tbuf_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, uint32_t i, int stage, nvn_gpu_view *out);
+struct image_write { uint64_t addr, bytes; };
+static const char *image_tbuf_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, uint32_t i, int stage, nvn_gpu_view *out, struct image_write *defer);
 // 图形阶段存储图像：这一笔解析出的登记快照（调用方持有；登记表会扩容换地址），画成后按写访问登记 GPU 写
 static tex_t g_gimg_snap[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 
@@ -3791,7 +3793,7 @@ afbc_draw_rebind:;
             continue;
         }
         if (e->src_kind == NVN_RB_IMG && e->cls == NVN_GPU_RES_IMAGE_TBUF) {   // 图形阶段 imageBuffer：缓冲视图（见 image_tbuf_resolve）
-            const char *why = image_tbuf_resolve(c, g_prog, st, i, st, &tv[st][i]);
+            const char *why = image_tbuf_resolve(c, g_prog, st, i, st, &tv[st][i], NULL);
             if (why) { skip(why, rec); goto draw_done; }
             continue;
         }
@@ -4725,7 +4727,7 @@ static nvn_hmap g_cpipe_bad = {.klen = 16};   // 建管线失败过的（计算�
 //   k_cs_rebind = 出库版声明与实绑不符，*pgp 已换成现编版（调用方从头重绑）；其余 = 跳过原因（调用方 skip）
 static const char k_cs_skipped[] = "", k_cs_rebind[] = "";
 static const char *compute_views(nvn_gpu_cmd c, const struct rp_prog **pgp, int st, int *lib_retry, nvn_gpu_view *tv, nvn_gpu_samp *ts,
-                                 tex_t *img_snap, const tex_t **images, const void *rec) {
+                                 tex_t *img_snap, const tex_t **images, struct image_write *writes, const void *rec) {
     const struct rp_prog *pg = *pgp;
     uint32_t arr_n = 0;   // 计算阶段数组的平铺起点（pi=0；g_aoff[0] 与 bind_stage_at 的 pi=0 对齐）
     for (uint32_t i = 0; i < pg->nent[0]; i++) { const nvn_gpu_layout_ent *e = &pg->ent[0][i];
@@ -4742,7 +4744,7 @@ static const char *compute_views(nvn_gpu_cmd c, const struct rp_prog **pgp, int 
             continue;
         }
         if (e->src_kind == NVN_RB_IMG && e->cls == NVN_GPU_RES_IMAGE_TBUF) {   // 计算 imageBuffer：缓冲视图（见 image_tbuf_resolve）；写过的对齐副本派发后拷回
-            const char *why = image_tbuf_resolve(c, pg, 0, i, st, &tv[i]);
+            const char *why = image_tbuf_resolve(c, pg, 0, i, st, &tv[i], writes ? &writes[i] : NULL);
             if (why) return why;
             continue;
         }
@@ -4891,7 +4893,7 @@ static int vac_dispatch(nvn_gpu_cmd c, const struct rp_prog *gp, const p_draw *d
     g_ntwb = 0;
     rp_view_pin_begin();
     { int no_retry = 1;   // 计算版不是出库件：没有现编版可退
-      const char *why = compute_views(c, &pg, 0, &no_retry, tv, ts, img_snap, images, rec);
+      const char *why = compute_views(c, &pg, 0, &no_retry, tv, ts, img_snap, images, NULL, rec);
       if (why) { if (why != k_cs_skipped) skip(why == k_cs_rebind ? "vertex_compute_rebind" : why, rec); goto done; } }
     rp_pass_flush(c);   // 派发在通道外
     {   // 索引缓冲纹理（着色器按 u32 读 ib_data[geometry_counts.w + 线程号 x]）：带索引的绑游戏索引（镜像偏移按纹素对齐往前取整，余数进 geometry_counts.w，
@@ -5121,7 +5123,11 @@ static const char *image_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi
 // 图像槽里的缓冲贴图（imageBuffer，布局类别 IMAGE_TBUF）：按槽句柄取登记的 BUFFER 贴图，按声明选视图格式（同 image_resolve 的 image_view_format：
 //   声明了格式就用声明的，Eden / Ryujinx 同样取着色器的显式格式），在池镜像上建存储纹素缓冲视图（texel_bind，不对齐时走对齐副本）。
 //   着色器会写的这一段登记 GPU 写（段完成后回写游戏内存，同可写存储缓冲）。成功返回 NULL，*out 为本笔临时视图（调用方释放）
-static const char *image_tbuf_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, uint32_t i, int stage, nvn_gpu_view *out) {
+static void image_tbuf_write(uint64_t addr, uint64_t bytes) {
+    if (rp_post_gpu_write_source) rp_post_gpu_write_source(addr, bytes, NVN_GPU_LAND_IMAGE);
+    else rp_post_gpu_write(addr, bytes);
+}
+static const char *image_tbuf_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, uint32_t i, int stage, nvn_gpu_view *out, struct image_write *defer) {
     static const char *const nm[2][6] = {
         {"compute_image_tbuf_shape", "compute_image_tbuf_unresolved", "compute_image_tbuf_texture_shape", "compute_image_tbuf_format_unsupported", "compute_image_tbuf_buffer_unresolved", "compute_image_tbuf_decl_type_mismatch"},
         {"graphics_image_tbuf_shape", "graphics_image_tbuf_unresolved", "graphics_image_tbuf_texture_shape", "graphics_image_tbuf_format_unsupported", "graphics_image_tbuf_buffer_unresolved", "graphics_image_tbuf_decl_type_mismatch"}};
@@ -5149,8 +5155,8 @@ static const char *image_tbuf_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, i
     if (why) return why;
     if (write) {
         const uint64_t addr = (uint64_t)(uintptr_t)t.mem;
-        if (rp_post_gpu_write_source) rp_post_gpu_write_source(addr, bytes, NVN_GPU_LAND_IMAGE);
-        else rp_post_gpu_write(addr, bytes);
+        if (defer) *defer = (struct image_write){addr, bytes};
+        else image_tbuf_write(addr, bytes);
     }
     return NULL;
 }
@@ -5235,7 +5241,8 @@ cs_rebind:
         const char *why = e->src_kind == NVN_RB_SBUFQ ? sbufq_snapshot(e, NVN_GPU_SH_CS, &uboa[i], &qn) : uboa_snapshot(e, NVN_GPU_SH_CS, &uboa[i]);
         if (why) { skip(why, rec); goto done; }
     }
-    { const char *why = compute_views(c, &pg, 5, &lib_retry, tv, ts, img_snap, images, rec);
+    struct image_write writes[RP_PROG_ENT_MAX];
+    { const char *why = compute_views(c, &pg, 5, &lib_retry, tv, ts, img_snap, images, writes, rec);
       if (why == k_cs_rebind) goto cs_rebind;
       if (why) { if (why != k_cs_skipped) skip(why, rec); goto done; } }
     if (afbc_before != afbc_generation()) {
@@ -5262,6 +5269,13 @@ cs_rebind:
           const char *why = gm_prepare(c, NVN_GPU_SH_CS, gm_wr);
           if (why) { skip(why, rec); goto done; }
       } }
+    // 池表取的是本笔派发之前的镜像。视图仍在切遍前解析，写登记用同一快照、放在同步之后，
+    // 否则这次拷贝会带上尚未执行的 imageBuffer 写的版本，下一次派发反而看不到它。
+    for (uint32_t i = 0; i < pg->nent[0]; i++) {
+        const nvn_gpu_layout_ent *e = &pg->ent[0][i];
+        if (e->src_kind == NVN_RB_IMG && e->cls == NVN_GPU_RES_IMAGE_TBUF && (e->access & NVN_GPU_ACC_W))
+            image_tbuf_write(writes[i].addr, writes[i].bytes);
+    }
     g_disp_ind = NULL; g_disp_ind_off = 0;
     { const uint64_t in0 = tm ? dt_now() : 0;
       int bad = dp->ind && ((dp->ind & 3) || !rp_buf_resolve(c, dp->ind, 12, &g_disp_ind, &g_disp_ind_off));

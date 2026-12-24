@@ -422,6 +422,7 @@ static int shadow_cvt(nvn_gpu_cmd c, int i, int back) {
     { static int said; if (!said) { said = 1; char m[200]; snprintf(m, sizeof m, "转换影子：颜色目标的视图格式在本设备上不能渲染，经半精度影子画（%u 分量 %ux%u，本局首次）", ch, w, h); nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", m); } }
     return 1;
 }
+#include "rp_gm_mix.inc"
 // 回影子的视图（当附件用）；开不了回 NULL（已记账）。cleared：这个槽开通道时整屏清除，不用先拷基底的内容。
 // kind 2 = 转换影子：影子是视图格式的半精度版本，基底与影子之间走 shadow_cvt
 static nvn_gpu_view shadow_attach(nvn_gpu_cmd c, int i, const tex_t *t, uint32_t bytes, int cleared, int kind) {
@@ -2104,7 +2105,7 @@ void rp_pass_reset(void) {
     memset(&P, 0, sizeof P); memset(g_shu, 0, sizeof g_shu); park_drop_all(); sel_drop(); g_fl_park = g_fl_area = g_fl_misc = g_fl_byres = -1;
     P.want_colors = 0xff; P.rs = 1.0f; P.ds_next_use = 1; g_rs_bound = 1.0f;   // 同 P 的初值：清零会把「下一笔用深度模板」变成「不用」
     for (int i = 0; i < 8; i++) { if (g_sh[i].v) nvn_gpu_view_release(g_sh[i].v); if (g_sh[i].g) nvn_gpu_tex_release(g_sh[i].g); }
-    memset(g_sh, 0, sizeof g_sh); memset(&g_cvt, 0, sizeof g_cvt);
+    memset(g_sh, 0, sizeof g_sh); memset(&g_cvt, 0, sizeof g_cvt); memset(&g_mix, 0, sizeof g_mix);
 }
 int rp_pass_is_open(void) { return P.open; }
 int rp_pass_draws(void) { return P.open ? P.ndraw : 0; }

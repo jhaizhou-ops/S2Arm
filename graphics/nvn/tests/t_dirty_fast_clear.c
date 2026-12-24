@@ -98,6 +98,10 @@ void nvn_gpu_buf_write(nvn_gpu_cmd c, nvn_gpu_buf b, uint64_t off, const void *s
     (void)c;
     if (b && src && off + bytes <= b->size) memcpy(b->mem + off, src, (size_t)bytes);
 }
+void nvn_gpu_copy_buf(nvn_gpu_cmd c, nvn_gpu_buf src, uint64_t soff, nvn_gpu_buf dst, uint64_t doff, uint64_t bytes) {   // 池表拷贝（rp_buf.c buf_resolve）：本夹具不用池表，走不到；照宿主内存拷
+    (void)c;
+    if (src && dst && soff + bytes <= src->size && doff + bytes <= dst->size) memcpy(dst->mem + doff, src->mem + soff, (size_t)bytes);
+}
 
 // 统计 rp_buf.c 对 nvn_dirty_page_armed 与 nvn_dirty_protect_armed 的真实调用
 static int wrap_dirty_page_armed(const void *span, const void *addr);
