@@ -405,7 +405,6 @@ static void ts_free(struct sub *s) { struct ts_segment *t = s->ts_head;
 }
 
 int nvn_gpu_readback_enabled(void) __attribute__((weak));
-uint64_t nvn_vk_dq_backlog_bytes(void) __attribute__((weak));   // 后端两级队列积压（没有两级队列的后端为 NULL）
 int nvn_gpu_readback_cmd_enabled(nvn_gpu_cmd c) __attribute__((weak));
 uint64_t nvn_gpu_readback_record(nvn_gpu_cmd c, nvn_gpu_readback_span *spans, uint32_t count) __attribute__((weak));
 void rp_buf_gpu_write_snapshot_diag(const struct rp_gpu_write_ref *, uint32_t, nvn_gpu_readback_span *, uint8_t *) __attribute__((weak));
@@ -1500,10 +1499,6 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
                 }
                 allow = 0;
             }
-            // 录制线程还积压着一大批没录的记录时不放行：放行后游戏立刻覆盖池内存，
-            //   录制线程随后同步 GMEM/镜像读到的已是下一帧的数据，本帧画面整帧闪白（卡顿期尤甚）。
-            //   积压只剩正常量级时照常放行，不动稳态重叠收益。
-            if (allow && nvn_vk_dq_backlog_bytes && nvn_vk_dq_backlog_bytes() > (4ull << 20)) allow = 0;
             if (allow) {
                 if (wait_failed(fence)) goto unsatisfied;
                 RP_TC("s2a.wait_skipped", 1); RP_TC("s2a.wait_skipped", 0);

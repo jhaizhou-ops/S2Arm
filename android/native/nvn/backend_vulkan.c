@@ -4004,7 +4004,6 @@ static _Atomic uint64_t g_asub_n, g_asub_fail_n;   // 读数：异步提交成�
 
 uint64_t nvn_vk_dbg_dq_async_submits(void);
 uint64_t nvn_vk_dbg_dq_async_submits(void) { return atomic_load_explicit(&g_asub_n, memory_order_relaxed); }   // 用例读：本会话异步提交成功的段数
-uint64_t nvn_vk_dq_backlog_bytes(void) { const uint64_t w = atomic_load_explicit(&g_dq_pub, memory_order_relaxed), r = atomic_load_explicit(&g_dq_rd, memory_order_acquire); return w > r ? w - r : 0; }   // 录制线程还没录的积压字节（回放层假等待的门槛用）
 
 static int asub_wait(struct vk_segment *s) {
     int st = atomic_load_explicit(&s->asub, memory_order_acquire);
