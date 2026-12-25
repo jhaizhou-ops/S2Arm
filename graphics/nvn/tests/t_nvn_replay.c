@@ -587,8 +587,10 @@ enum { GM_TEST_TABLE = 8192 * 32, GM_TEST_HEADER = GM_TEST_TABLE + 2048 };
 static void (*g_gm_late)(void);
 static uint64_t g_gm_upload_bytes, g_gm_copy_bytes;
 static int g_gm_test, g_gm_copies, g_gm_inherit, g_gm_writes, g_gm_arm_fail;
+static int g_image_arm;   // 图像池用例：替身按真实语义答「布防已落地」（GMEM 用例另按 g_gm_test 分支）
 int nvn_dirty_protect_armed(const void *addr, size_t len) {
     nvn_dirty_protect(addr, len);
+    if (g_image_arm) return 1;
     return g_gm_test && !g_gm_arm_fail && !g_block_unreliable && nvn_dirty_tracked(addr, len);
 }
 static int g_land_capture;
@@ -13658,6 +13660,9 @@ static void t_image_pool_cpu(void) {
 static const p_dispatch image_pool_dp = {.x = 1, .y = 1, .z = 1};
 static void image_pool_begin_at(tex_t *t, size_t off) {
     pass_fresh(); g_arena_used = 0; g_cresolve_rc = 0; g_pool_bind_n = 0;
+#ifdef S2A_GPU_LAND_TEST
+    g_image_arm = 1;
+#endif
     *t = mk_tex(6985, off, NVN_FORMAT_RGBA8, 8, 8, 1, NVN_TEXTURE_FLAGS_IMAGE);
     nvn_be_set_tex_pool_n(8); nvn_be_reg_tex(3, t, NULL); rp_S.tex_base = 0; rp_S.tex_pool_n = 8;
     memset(&g_cprog, 0, sizeof g_cprog); g_cprog.is_compute = 1; g_cprog.sh[0] = &g_fsh[0]; g_cprog.nent[0] = 1;
@@ -13669,6 +13674,9 @@ static void image_pool_begin_at(tex_t *t, size_t off) {
 static void image_pool_begin(tex_t *t) { image_pool_begin_at(t, 0); }
 static void image_pool_end(void) {
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+#ifdef S2A_GPU_LAND_TEST
+    g_image_arm = 0;
+#endif
     nvn_be_unreg_tex_range(0, 8); nvn_be_set_tex_pool_n(0); rp_S.tex_pool_n = 0;
     pass_fresh();
 }

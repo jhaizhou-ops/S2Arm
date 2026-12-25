@@ -28596,7 +28596,7 @@ void nvn_be_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_a
 #pragma clang attribute pop
 
 // Metal 原生回放已有 tex_upgrade；共用回放通过可选入口识别支持按需换底的后端。
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 35, "核对 Metal 兼容入口与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 36, "核对 Metal 兼容入口与新版 NVN GPU 契约");
 
 // 旧 Metal 路径仍直接调用 nvn_stex，不置 NVN_GPU_CAP_SPARSE_TEX。
 nvn_gpu_rc nvn_gpu_tex_sparse_info(const nvn_gpu_tex_desc *d, nvn_gpu_sparse_info *out) {
