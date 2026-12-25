@@ -268,12 +268,50 @@ static void test_present_period(void) {
     s2a_gpu_turbo_stop();
 }
 
+static void test_player_mode(void) {
+    world_reset();
+    atomic_store(&gate_on, 0);
+    s2a_gpu_turbo_set_player_mode(0);
+    atomic_store(&gpu_cur_khz, 300000);
+    atomic_store(&gpu_max_khz, 900000);
+    start_game();
+    CHECK(WAIT_UNTIL(s2a_gpu_turbo_test_ticks() >= 1));
+    run_fps(17.0, 20);
+    CHECK(atomic_load(&turbo_state) == 0 && atomic_load(&turbo_calls) == 0);
+    s2a_gpu_turbo_stop();
+
+    world_reset();
+    atomic_store(&gate_on, 0);
+    s2a_gpu_turbo_set_player_mode(1);
+    atomic_store(&gpu_cur_khz, 300000);
+    atomic_store(&gpu_max_khz, 900000);
+    start_game();
+    CHECK(WAIT_UNTIL(s2a_gpu_turbo_test_ticks() >= 1));
+    run_fps(17.0, 16);
+    CHECK(atomic_load(&turbo_state) == 1);
+    s2a_gpu_turbo_stop();
+
+    world_reset();
+    atomic_store(&gate_on, 1);
+    atomic_store(&prop_gpu, "");
+    s2a_gpu_turbo_set_player_mode(0);
+    start_game();
+    CHECK(WAIT_UNTIL(s2a_gpu_turbo_test_ticks() >= 1));
+    run_fps(17.0, 16);
+    CHECK(atomic_load(&turbo_state) == 0);
+    atomic_store(&prop_gpu, "1");
+    advance(SEC / 4);
+    CHECK(atomic_load(&turbo_state) == 1);
+    s2a_gpu_turbo_stop();
+}
+
 int main(void) {
     test_present_period();
     test_gpu_turbo();
     test_no_cpu_floor();
     test_lifecycle();
     test_debug_gate();
+  test_player_mode();
     test_frame_stats();
     test_freq_denied();
     CHECK(atomic_load(&unexpected_reads) == 0);

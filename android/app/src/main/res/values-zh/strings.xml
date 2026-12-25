@@ -91,6 +91,12 @@
         <item>FSR 锐化放大</item>
     </string-array>
     <string name="scaling_filter_note">锐利放大和 FSR 锐化放大会每帧多花一点显卡时间，帧率和能耗会略有影响。</string>
+    <string name="gpu_turbo_mode">GPU 锁频</string>
+    <string-array name="gpu_turbo_mode_labels">
+        <item>自动</item>
+        <item>关闭</item>
+    </string-array>
+    <string name="gpu_turbo_mode_note">帧率偏低时自动锁定 GPU 高频以稳帧；关闭后交由系统调频，可降低发热与耗电。</string>
     <string name="fps_overlay_description">游戏帧成功提交速率，每秒更新，不是屏幕刷新率；本 App 内存占用，每 5 秒更新；电池温度与系统发热档，每秒更新</string>
     <!-- 局内浮层那一行：逐字同 s2a_ui_text.h 的 S2A_UI_HUD_BRIEF，%llu / %s 写成 %1$s / %2$s（#528 第 15 项） -->
     <string name="fps_overlay_fps">%1$s 帧</string>

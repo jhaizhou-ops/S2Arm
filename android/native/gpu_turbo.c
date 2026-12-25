@@ -80,6 +80,7 @@ static pthread_cond_t cv;
 static int cv_ready, started, joining, exited, cv_clock;
 static pthread_t thr;
 static _Atomic int g_fg, g_surface, g_stop, g_kick;
+static _Atomic int g_player_mode = S2A_TURBO_AUTO;
 #ifdef S2A_GPU_TURBO_TEST
 static _Atomic uint64_t g_ticks, g_last_tick_ns;
 #endif
@@ -197,12 +198,17 @@ static int gpu_turbo_set(int on) {
     return e;
 }
 #endif
+void s2a_gpu_turbo_set_player_mode(int auto_mode) {
+    atomic_store(&g_player_mode, auto_mode ? S2A_TURBO_AUTO : S2A_TURBO_OFF);
+}
 static int read_gpu_mode(void) {
     char v[TURBO_PROP_MAX] = {0};
-    if (prop_get("debug.s2a.gputurbo", v) <= 0) return S2A_TURBO_AUTO;
+    if (prop_get("debug.s2a.gputurbo", v) > 0) {
     if (!strcmp(v, "0") || !strcmp(v, "off")) return S2A_TURBO_OFF;
     if (!strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "always")) return S2A_TURBO_ALWAYS;
     return S2A_TURBO_AUTO;
+    }
+  return atomic_load(&g_player_mode);
 }
 struct gq_src { uint64_t work, time, last_ns; uint32_t cur_khz, max_khz; int cur_gone, max_gone; };
 // 打不开是权限拒绝（SELinux：多数机型应用读不了 kgsl 频率）或文件不存在：本局再读也一样，*gone 置 1、记一行，之后不再读。
@@ -383,6 +389,7 @@ void s2a_gpu_turbo_test_reset(void) {
     atomic_store(&g_fg, 0); atomic_store(&g_surface, 0); atomic_store(&g_stop, 0);
     atomic_store(&g_kick, 0); atomic_store(&g_ticks, 0);
     atomic_store(&g_last_tick_ns, 0);
+  atomic_store(&g_player_mode, S2A_TURBO_AUTO);
     for (int i = 0; i < S2A_TURBO_NBUCKET; i++) atomic_store(&g_hist[i], 0);
     pthread_mutex_unlock(&mu);
 }

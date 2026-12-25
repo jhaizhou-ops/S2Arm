@@ -1092,6 +1092,22 @@ Java_org_s2arm_android_NativeBridge_configureScalingFilter(JNIEnv *env, jclass, 
 #endif
 }
 
+// 玩家「GPU 锁频」：宿主创建前设玩家偏好（"auto" = 按需自动锁频，"off" = 关闭，交给系统调频）。
+//   玩家入口，发布包也认（不走 s2a_debug_entries_open）；调试包显式设了 debug.s2a.gputurbo 时仍以调试属性为准。
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_configureGpuTurbo(JNIEnv *env, jclass, jstring mode) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    if (g_game_host) return EBUSY;
+    std::string value = jstring_or(env, mode, "");
+    if (value != "auto" && value != "off") return EINVAL;
+    s2a_gpu_turbo_set_player_mode(value == "auto" ? 1 : 0);
+    return 0;
+#else
+    (void)env; (void)mode;
+    return ENOSYS;
+#endif
+}
+
 // 金手指（同 iOS 金手指面板）：宿主创建前登记金手指宿主，设这款的私有目录 S2A_CHEATS_DIR（runtime/src/loader.c s2a_cheats_dir）。
 //   服务层 services/S2A.Services/Cheats.cs 的线程只在登记过的宿主上起；没登记就是空串、不起线程。玩家入口，发布包也认
 #ifdef S2A_ANDROID_GAME_RUNTIME

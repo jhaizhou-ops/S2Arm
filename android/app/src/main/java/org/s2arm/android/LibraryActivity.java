@@ -254,6 +254,32 @@ public final class LibraryActivity extends Activity {
         android.widget.TextView qualityNote = new android.widget.TextView(this);
         qualityNote.setText(R.string.scaling_filter_note); qualityNote.setTextColor(0xFFB0B0B0); qualityNote.setTextSize(12);
         appSection.addView(qualityNote);
+        // GPU 锁频（玩家开关，缺省自动）：自动（按需锁频）/ 关闭（交给系统调频，降低发热与耗电）。存 display/gpu_turbo_mode，
+        //   游戏进程开局时读（MainActivity → NativeBridge.configureGpuTurbo）
+        android.widget.LinearLayout turboRow = new android.widget.LinearLayout(this);
+        turboRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        TextView turboLabel = new TextView(this);
+        turboLabel.setText(R.string.gpu_turbo_mode); turboLabel.setTextColor(0xFFFFFFFF);
+        turboRow.addView(turboLabel);
+        android.widget.Spinner turbo = new android.widget.Spinner(this);
+        android.widget.ArrayAdapter<CharSequence> turboItems = android.widget.ArrayAdapter.createFromResource(this,
+            R.array.gpu_turbo_mode_labels, android.R.layout.simple_spinner_item);
+        turboItems.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        turbo.setAdapter(turboItems);
+        turbo.setSelection(GpuTurboMode.index(display.getString(GpuTurboMode.PREF, null)));
+        turbo.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int which, long id) {
+                String value = GpuTurboMode.value(which);
+                if (!value.equals(display.getString(GpuTurboMode.PREF, null)))
+                    display.edit().putString(GpuTurboMode.PREF, value).apply();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        turboRow.addView(turbo);
+        appSection.addView(turboRow);
+        android.widget.TextView turboNote = new android.widget.TextView(this);
+        turboNote.setText(R.string.gpu_turbo_mode_note); turboNote.setTextColor(0xFFB0B0B0); turboNote.setTextSize(12);
+        appSection.addView(turboNote);
         // App 界面语言（UiLanguageSettings，同 iOS「界面语言」）：七项，重开 App 后生效（下面那句常驻提示，选了再弹一次）
         Button uiLanguage = new Button(this);
         uiLanguage.setText(UiLanguageSettings.item(this));

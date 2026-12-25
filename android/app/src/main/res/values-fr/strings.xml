@@ -82,6 +82,12 @@
         <item>FSR</item>
     </string-array>
     <string name="scaling_filter_note">L\'agrandissement net et FSR ajoutent un peu de travail GPU à chaque image : la fréquence d\'images et l\'autonomie peuvent en être légèrement affectées.</string>
+    <string name="gpu_turbo_mode">Boost GPU</string>
+    <string-array name="gpu_turbo_mode_labels">
+        <item>Automatique</item>
+        <item>Désactivé</item>
+    </string-array>
+    <string name="gpu_turbo_mode_note">Verrouille automatiquement la fréquence du GPU lorsque la cadence d\'images baisse. Le désactiver laisse le système ajuster la fréquence pour réduire la chauffe et la consommation.</string>
     <string name="fps_overlay_description">Images du jeu soumises avec succès par seconde, pas la fréquence de rafraîchissement de l\'écran ; la mémoire de cette app, mise à jour toutes les 5 secondes ; la température de la batterie et le niveau de chauffe du système, mis à jour chaque seconde</string>
     <string name="fps_overlay_fps">%1$s FPS</string>
     <string name="fps_overlay_item_fps">FPS</string>
