@@ -133,6 +133,12 @@ static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_
 static _Atomic int g_nr;
 static uintptr_t g_pg, g_shift;
 static _Atomic uint64_t g_now = 1;
+// 页代号写者正在把新代号刷进各页的窗口：一次写入先拿 g_now 新号、再逐页写 gen（多页段/大段拷贝可跨几百到几千页），
+//   这期间取快照的读者若读到了新 g_now、却读到还没刷新的旧 gen，就会既漏拷该页又把戳推进到新号，之后永远查不出它变过
+//   （真机 OOT：GMEM 池表旧内容，偶发整帧过曝闪白）。写者全程计数，nvn_dirty_now() 等写者落完页代号再取快照。
+static _Atomic int g_writer_busy;
+static inline void dirty_writer_begin(void) { atomic_fetch_add_explicit(&g_writer_busy, 1, memory_order_seq_cst); }
+static inline void dirty_writer_end(void) { atomic_fetch_sub_explicit(&g_writer_busy, 1, memory_order_seq_cst); }
 static _Atomic uint64_t g_faults, g_preps;
 static _Atomic uint64_t g_adds_total;
 static _Atomic int g_live, g_live_peak;   // number of registered pools and peak (for the memory readout line)
@@ -580,9 +586,11 @@ static int unprotect_valve(range_t *r, uintptr_t first, uintptr_t last) {
         dirty_log *lg = atomic_load_explicit(&r->log, memory_order_acquire);
         if (lg) log_append(lg, begin, end);
     }
+    dirty_writer_begin();
     const uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
     for (uintptr_t k = lo; k <= hi; k++) atomic_store(&r->gen[k], g);
     last_max(r, g);
+    dirty_writer_end();
     if (mp(begin, end - begin, PROT_READ | PROT_WRITE, MP_FAULT)) {
         for (uintptr_t k = lo; k < first; k++) atomic_store(&r->state[k], PG_PROT);
         for (uintptr_t k = last + 1; k <= hi; k++) atomic_store(&r->state[k], PG_PROT);
@@ -632,9 +640,11 @@ next_run:
     // 写代号在变可写之前发布：mprotect 落地后别的线程写这页不再缺页，若代号等到之后才推，空窗里的写就在「代号没变」时已进内存——
     //   查询（nvn_dirty_since_span 不看 BUSY）说没写过，打包贴图后台哈希据此定 PH_OK、哈希收进了新字节，之后按哈希判「没变」不重传，GPU 一直是旧内容（无声坏图）。
     //   提前推只会让失败回退的这段多一次保守重传。
+    dirty_writer_begin();
     const uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
     for (uintptr_t k = first; k <= last; k++) atomic_store(&r->gen[k], g);
     last_max(r, g);
+    dirty_writer_end();
     if (cause == MP_FAULT || cause == MP_PROACTIVE) {
         atomic_fetch_add_explicit(&r->mp_faults, 1, memory_order_relaxed);
         const uintptr_t wlo = atomic_load_explicit(&r->widen_lo, memory_order_relaxed);
@@ -852,26 +862,36 @@ void *nvn_dirty_rw_alias(const void *addr, size_t len) {
 // 先按需把这份池的背板直接映射别名建出来（plat_backing_dirty_alias 只在客体 VA 与背板偏移一致时成功，失败照旧走缺页），
 // 写别名不碰 PTE 保护，写完由 nvn_dirty_rw_written 记精确范围的脏页日志 / 页代号；随后 protect_armed 看到页仍 PG_PROT，不再改保护。
 void *nvn_dirty_rw_alias_write(const void *addr, size_t len) {
-    if (!g_alias_map || !len) return (void *)addr;
     rw_write_alias_gen = 0;
+    if (!g_alias_map || !len) return (void *)addr;
     const uintptr_t a = (uintptr_t)addr;
     pthread_mutex_lock(&g_slot_mu);
     range_t *r = find_span(a, len);
-    if (r && !r->alias && !r->alias_tried && !atomic_load(&r->aliases)) (void)rw_alias_ready(r);
+    if (r && !r->alias && !r->alias_tried && !atomic_load(&r->aliases)) {
+        (void)rw_alias_ready(r);
+        // rw_alias_ready 首次建别名时会放锁扫 VMA / 做映射：期间槽可能被注销并复用，必须重新查一次再取地址。
+        r = find_span(a, len);
+    }
     void *p = r && r->alias ? (uint8_t *)r->alias->ptr + (a - r->base) : (void *)addr;
+    if (p != (void *)addr) {
+        // 持 g_slot_mu 期间就借住别名：释放锁之后别的线程才能注销池并在 collect_alias 里拆映射。
+        rw_write_alias_pin = 1;
+        atomic_fetch_add_explicit(&g_alias_users, 1, memory_order_acq_rel);
+    }
     pthread_mutex_unlock(&g_slot_mu);
-    if (p != (void *)addr) { rw_write_alias_pin = 1; atomic_fetch_add_explicit(&g_alias_users, 1, memory_order_acq_rel); }   // 拷贝期间别让池销毁把别名拆掉
     return p;
 }
 static uint64_t rw_written_one(range_t *r, uintptr_t lo, uintptr_t hi) {
     dirty_log *lg = atomic_load(&r->log);
     if (lg) log_append(lg, lo, hi);
+    dirty_writer_begin();
     uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
     for (uintptr_t k = (lo - r->base) >> g_shift; k <= (hi - 1 - r->base) >> g_shift; k++) {
         uint64_t old = atomic_load(&r->gen[k]);
         while (old < g && !atomic_compare_exchange_weak(&r->gen[k], &old, g)) {}
     }
     last_max(r, g);
+    dirty_writer_end();
     return g;
 }
 void nvn_dirty_rw_written(const void *addr, size_t len) {
@@ -1626,10 +1646,12 @@ int nvn_dirty_replace_range(const void *mem, size_t size) {
     uintptr_t np = (r->end - r->base) >> g_shift;
     // 换底后内容可能整体变了：把整段标记为“在新代际上写过”，这样任何换底前取的 stamp
     // 比较都会得到“脏”，缓存必须重新上传。归零会让人误判成“从没写过”（测试抓到的正是这点）。
+    dirty_writer_begin();
     const uint64_t newg = atomic_fetch_add(&g_now, 1) + 1;
     { dirty_log *lg = atomic_load_explicit(&r->log, memory_order_acquire); if (lg) atomic_store_explicit(&lg->bad, 1, memory_order_release); }   // 换底不走解保护，日志里没有这次「整段变了」：作废
     for (uintptr_t k = 0; k < np; k++) { atomic_store(&r->state[k], PG_NONE); atomic_store(&r->gen[k], newg); }
     last_max(r, newg);
+    dirty_writer_end();
     atomic_store_explicit(&r->mp_faults, 0, memory_order_relaxed);
     atomic_store_explicit(&r->rearm_seen_faults, 0, memory_order_relaxed);
     atomic_store_explicit(&r->rearm_clean, 0u, memory_order_relaxed);
@@ -1956,7 +1978,14 @@ int nvn_dirty_protect_armed(const void *addr, size_t len) {
 void nvn_dirty_protect(const void *addr, size_t len) {
     (void)nvn_dirty_protect_armed(addr, len);
 }
-uint64_t nvn_dirty_now(void) { return atomic_load(&g_now); }
+uint64_t nvn_dirty_now(void) {
+    for (;;) {
+        if (atomic_load_explicit(&g_writer_busy, memory_order_seq_cst)) { sched_yield(); continue; }
+        const uint64_t d = atomic_load_explicit(&g_now, memory_order_seq_cst);
+        if (!atomic_load_explicit(&g_writer_busy, memory_order_seq_cst)) return d;
+        sched_yield();
+    }
+}
 int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_t stamp) {
     if (!len) return 0;
     range_t *r = (range_t *)span; uintptr_t a0 = (uintptr_t)addr;   // the kept handle still holds the span (a slot reused by another pool over the same memory is as good): no scan

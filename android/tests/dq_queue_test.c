@@ -51,7 +51,7 @@
 
 // ---- 平台桩 ----
 static _Atomic int g_flag_dedup = 1;
-static _Atomic int g_flag_dq = 1, g_flag_spin = 200, g_flag_poll = 0, g_flag_wake_kb = 0;
+static _Atomic int g_flag_dq = 1, g_flag_spin = 200, g_flag_poll = 0, g_flag_wake_kb = 0, g_flag_drain_spin = 0;
 uint32_t g_nvn_diag = NVN_DIAG_GPUTIME;
 static _Atomic int g_red_logs, g_drain_slow;   // g_drain_slow：「清空等了超过 1 秒」的自报次数。只计数不判红：它按墙钟报，机器被饿住时没有缺陷也会报；清空真卡死由看门狗收场（M14 负控证明），清空完成后的条数 / 哈希才是对错判据
 static int batch_default = -1;
@@ -63,6 +63,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     }
     if (!strcmp(name, "nvk_dq")) return atomic_load(&g_flag_dq);
     if (!strcmp(name, "nvk_dq_spin")) return atomic_load(&g_flag_spin);
+    if (!strcmp(name, "nvk_dq_drain_spin")) return atomic_load(&g_flag_drain_spin);
     if (!strcmp(name, "nvk_dq_poll_us")) return atomic_load(&g_flag_poll);
     if (!strcmp(name, "nvk_dq_wake_kb")) {
         const int value = atomic_load(&g_flag_wake_kb);
@@ -470,6 +471,7 @@ static uint64_t trickle_cpu_ns(int ms) {   // 稀疏的单生产者（每约 20 
 }
 static void *drainer_main(void *arg) { const uint64_t t0 = now_ns(); vkDeviceWaitIdle(NULL); *(uint64_t *)arg = now_ns() - t0; return NULL; }   // 清空一次，量它等了多久
 static void run_idle_window(void) {
+    phase("C9 录制线程进条件变量前的自旋预算");
     const int budgets[] = {200, 7, 0};
     CHECK(atomic_load(&g_dq_opt) == 1, "C9: optimized recorder enabled");
     for (unsigned i = 0; i < sizeof budgets / sizeof budgets[0]; ++i) {
@@ -494,10 +496,15 @@ static void run_drain_window(void) {
     while (!atomic_load(&g_c8_blocked)) sched_yield();
 
     // Keep one record outstanding until the drainer enters its first real wait.
+    // 清空先让步多少次由独立开关 nvk_dq_drain_spin 定（缺省 0）：这里显式设 2000 再验它真先让这么多次。
+    atomic_store(&g_flag_drain_spin, 2000);
+    dq_tune();
     observe_drain = 1;
     first_wait_yields = -1;
     drain_yields = 0;
     vkQueueSubmit(NULL, 0, NULL, VK_NULL_HANDLE);
+    atomic_store(&g_flag_drain_spin, 0);
+    dq_tune();
     CHECK(first_wait_yields == 2000, "C10: pending record, yields before cond_wait=%d", first_wait_yields);
     CHECK(atomic_load(&g_executed[7]) == 1, "C10: submit returned with the record incomplete");
     printf("C10 pending record: yields before cond_wait=%d\n", first_wait_yields);
@@ -542,20 +549,25 @@ static void run_call_wake(void) {
 static void run_default_wake(void) {
     phase("C11 缺省唤醒与显式批量唤醒");
     for (int missing = 0; missing <= 1; ++missing) {
-        set_wait(0, 0, 32);
-        if (missing) {
+        if (!missing) {
+            set_wait(0, 0, 0);   // 显式 0：每发布一条就叫醒，阈值的单位是字节不是 KB
+        } else {
+            // 缺省（flag=-1 走生产默认值 64 KB）：提交 64 次让 dq_poll 重读开关，跟上 set_wait 同一条路。
             atomic_store(&g_flag_wake_kb, -1);
-            for (int i = 0; i < 64; ++i) vkQueueSubmit(NULL, 0, NULL, VK_NULL_HANDLE);
+            for (int i = 0; i < 64; i++) vkQueueSubmit(NULL, 0, NULL, VK_NULL_HANDLE);
+            CHECK((long)(atomic_load(&g_dq_wake_bytes) >> 10) == 64,
+                  "C11: 缺省唤醒阈值不是 64 KB：%llu", (unsigned long long)(atomic_load(&g_dq_wake_bytes) >> 10));
         }
         reset_sinks();
         uint64_t start = now_ns();
         while (!atomic_load(&g_dq_sleeping) && now_ns() - start < 500000000ull) usleep(200);
         CHECK(atomic_load(&g_dq_sleeping), "C11: recorder must be asleep before draw");
         uint64_t wakes = nvn_vk_dbg_dq_stat(DQS_WAKE);
-        issue_draws(0, 1);
+        issue_draws(0, 1);   // 一条 48 字节记录：不到 64 KB 缺省线
         int consumed = wait_executed(0, 1, 200) >= 0;
         unsigned long long threshold = atomic_load(&g_dq_wake_bytes);
-        CHECK(consumed == missing && (nvn_vk_dbg_dq_stat(DQS_WAKE) > wakes) == missing,
+        // 显式 0 时每条叫醒并立刻被录；缺省 64 KB 时不到线不叫醒，等清空才执行。
+        CHECK(consumed == !missing && (nvn_vk_dbg_dq_stat(DQS_WAKE) > wakes) == !missing,
               "C11: missing=%d threshold=%llu bytes consumed before drain=%d", missing, threshold, consumed);
         vkDeviceWaitIdle(NULL);
         CHECK(g_cnt[0] == 1, "C11: single draw executed exactly once");

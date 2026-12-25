@@ -14,7 +14,7 @@
 #     M7 按批叫时过线也不叫                → C6b（不清空，过线的那一批没人叫醒）
 #     M8 定时醒不定时（睡到被叫醒）        → C6c（谁也不叫，积压没被定时醒取走）
 #     M9 定时醒的退避不封顶                → C6d（空闲很久后再来一条，等了几百毫秒）
-#     M10 不认 nvk_dq_spin（恒自旋 200）    → C6e（稀疏生产者下录制线程 CPU 没降）
+#     M10 不认 nvk_dq_spin（恒自旋 200）    → C9（录制线程进条件变量前的让步次数不认预算）
 #     M11 按批叫失效（每条都叫）            → C6b（积压不到阈值就被叫醒了）
 #   环满 / 清空的叫醒路径、等待分布读数另有六种变异（C6f / C6g / C7）：
 #     M12 不记睡着期间第一条记录的发布时刻   → C7a（40 轮里记不到样本）
@@ -156,7 +156,7 @@ neg M8 '【红】C6c：' 'C6' 0 C6
 mutate M9 'if (wait_us < DQ_POLL_MAX_US) wait_us *= 2;' 'wait_us *= 2;   /* M9：退避不封顶 */'
 neg M9 '【红】C6d：' 'C6' 0 C6
 mutate M10 'const int spin = atomic_load_explicit(&g_dq_spin, memory_order_relaxed);' 'const int spin = 200;   /* M10：不认 nvk_dq_spin */'
-neg M10 '【红】C6e：' 'C6' 0 C6
+neg M10 '【红】C9:' 'C9' 0 C9
 mutate M11 "$anchor_wake" '(void)wb; (void)rd; dq_wake();   /* M11：按批叫失效，每条都叫 */'
 neg M11 '【红】C6b：' 'C6' 0 C6
 # ---- 环满 / 清空的叫醒路径、等待分布读数：六种变异（C6f / C6g / C7）

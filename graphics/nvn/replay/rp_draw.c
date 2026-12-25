@@ -21,6 +21,7 @@
 #pragma weak rp_fence_done
 #pragma weak nvn_dirty_since
 #pragma weak nvn_dirty_span
+#pragma weak nvn_dirty_page_gens
 #pragma weak nvn_dirty_log_open
 #pragma weak nvn_dirty_log_read
 #pragma weak rp_tex_ensure_storage

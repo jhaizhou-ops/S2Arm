@@ -8,7 +8,7 @@
 enum {
     GM_ENTRIES = 1 << 13, GM_WORDS = 8, GM_TABLE = GM_ENTRIES * GM_WORDS * 4,
     GM_LOG = GM_TABLE + GM_ENTRIES / 8, GM_LOG_BYTES = GM_ENTRIES / 8,
-    GM_HEADER = GM_LOG + GM_LOG_BYTES, GM_PIECE_MAX = 32 << 20, GM_SLOTS = 4, GM_SLOTS_MAX = 8
+    GM_HEADER = GM_LOG + GM_LOG_BYTES, GM_PIECE_MAX = 32 << 20, GM_SLOTS = 4, GM_SLOTS_MAX = 16
 };
 struct gm_piece {
     struct rp_pool_range r;
@@ -71,7 +71,6 @@ static int gm_order(const void *a, const void *b) {
 static int gm_same(const struct rp_pool_range *a, const struct rp_pool_range *b) {
     return a->guest == b->guest && a->cpu == b->cpu && a->bytes == b->bytes;
 }
-
 // 按实际地址复用热度，不跨池复用数据。大池切开，避免一次标量读取拖进数百 MiB。
 // 向量读取最宽 16 字节，只能在自然边界切分；表放不下就增大粒度重算，禁止截断。
 // 热数据合在一块共享缓冲里、按一个存储缓冲绑定交给着色器：总量上限就是设备的两条硬上限（描述符范围 maxStorageBufferRange、单次分配
@@ -300,10 +299,11 @@ static int gm_dirty_runs(uint64_t a, uint64_t size, uint64_t ps, gm_dirty_fn dir
     }
     return nr;
 }
-struct gm_dirty_ctx { uint64_t stamp; };
+struct gm_dirty_ctx { uint64_t stamp, wmark; };
 static int gm_page_dirty(uint64_t lo, uint64_t n, const void *ctx) {
     const struct gm_dirty_ctx *x = ctx;
-    return nvn_dirty_since((const void *)(uintptr_t)lo, (size_t)n, x->stamp);
+    return nvn_dirty_since((const void *)(uintptr_t)lo, (size_t)n, x->stamp) ||
+           (x->wmark && rp_write_touched(x->wmark, lo, n));
 }
 
 // 把游戏内存 [lo, hi)（在片 v 内）安全取快照，录成对本片表内偏移的有序更新。
@@ -322,28 +322,29 @@ static const char *gm_copy_run(nvn_gpu_cmd c, struct gm_slot *s, const struct gm
     return NULL;
 }
 
-// 脏页追加日志读面（nvn_dirty_log_read）：把一片范围内的解防事件收成连续段，最多 max 段；超过退整片（over=1）。
-struct gm_log_runs { uint64_t a, end, *lo, *hi; int nr, max, over; };
-static void gm_log_run_cb(void *ud, uintptr_t sa, uintptr_t sb) {
-    struct gm_log_runs *x = ud;
-    if (x->over) return;
-    uint64_t ea = (uint64_t)sa, eb = (uint64_t)sb;
-    if (eb <= x->a || ea >= x->end) return;
-    if (ea < x->a) ea = x->a;
-    if (eb > x->end) eb = x->end;
-    if (x->nr && ea <= x->hi[x->nr - 1] && eb >= x->lo[x->nr - 1]) { if (eb > x->hi[x->nr - 1]) x->hi[x->nr - 1] = eb; return; }
-    if (x->nr >= x->max) { x->over = 1; return; }
-    x->lo[x->nr] = ea; x->hi[x->nr] = eb; x->nr++;
+// 一次取整片各页写代号（不按页走区间树）。取不到就退整片。
+static int gm_dirty_runs_batch(uint64_t a, uint64_t size, uint64_t stamp, uint64_t *rlo, uint64_t *rhi, int max) {
+    const size_t ps = nvn_dirty_page_size();
+    if (!ps || (ps & (ps - 1)) || !size || !nvn_dirty_page_gens) return -1;
+    const uint64_t end = a + size, pa = a & ~(uint64_t)(ps - 1);
+    const uint64_t n = (end - pa + ps - 1) / ps;
+    if (n > (uint64_t)GM_PIECE_MAX / ps + 2) return -1;
+    static uint64_t *gens; static size_t gens_cap;
+    if (n > gens_cap) { uint64_t *ng = realloc(gens, (size_t)n * sizeof *ng); if (!ng) return -1; gens = ng; gens_cap = (size_t)n; }
+    const long got = nvn_dirty_page_gens(NULL, (const void *)(uintptr_t)a, (size_t)size, gens, (size_t)n);
+    if (got != (long)n) return -1;
+    int nr = 0, on = 0; uint64_t run_lo = 0;
+    for (uint64_t k = 0; k < n; k++) {
+        const uint64_t pg = pa + k * ps, lo = pg < a ? a : pg, hi = pg + ps > end ? end : pg + ps;
+        const int d = gens[k] > stamp;
+        if (d && !on) { run_lo = lo; on = 1; }
+        if (on && (!d || hi == end)) {
+            if (nr == max) return -1;
+            rlo[nr] = run_lo; rhi[nr] = d ? hi : lo; nr++; on = 0;
+        }
+    }
+    return nr;
 }
-// 给本片起一条日志游标：之后才追加的事件才算脏；调用点：整片拷贝前（布防前）或逐页兜底前。
-static void gm_log_arm(struct gm_piece *v, uint64_t a, size_t size) {
-    if (!nvn_dirty_span || !nvn_dirty_log_open) { v->log_ok = 0; return; }
-    if (!v->log_span) v->log_span = nvn_dirty_span((const void *)(uintptr_t)a, size);
-    uint64_t id, cur;
-    if (v->log_span && nvn_dirty_log_open(v->log_span, &id, &cur)) { v->log_id = id; v->log_cur = cur; v->log_ok = 1; }
-    else v->log_ok = 0;
-}
-
 static uint64_t gm_last_sync_ns;
 static const char *gm_sync(nvn_gpu_cmd c, struct gm_slot *s, int first) {
     const int tm = rp_tm();
@@ -393,46 +394,21 @@ static const char *gm_sync(nvn_gpu_cmd c, struct gm_slot *s, int first) {
             int full = pf || v->unarmed || mapping != v->mapping || unrel;
             if (full) { gms[GMS_F_FIRST] += pf; gms[GMS_F_UNARMED] += v->unarmed != 0 && !pf; gms[GMS_F_MAP] += mapping != v->mapping && !pf; gms[GMS_F_UNREL] += unrel && !pf; }
             if (!full) {
-                // 优先读脏页追加日志（每片一条游标）：只处理解防事件，不逐页查写代号（真机 1.5 MB 片每笔扫 384 页，
-                // 每帧上百次同步约 100 万页查代号，占回放线程 20+ 毫秒）。日志不可用 / 环绕 / 回放自写本片时退回逐页。
-                int log_done = 0;
-                if (v->log_ok && nvn_dirty_log_read) {
-                    rp_perf_add(RP_PERF_GMS_LOG_N, 1);
-                    gms[GMS_LOG]++;
-                    const uint64_t lg0 = tm ? dt_now() : 0;
-                    struct gm_log_runs lx = {.a = a, .end = a + size, .lo = rlo, .hi = rhi, .max = GM_RUNS};
-                    uint64_t cur = v->log_cur;
-                    if (nvn_dirty_log_read(v->log_span, v->log_id, &cur, gm_log_run_cb, &lx)) {
-                        v->log_cur = cur;
-                        if (lx.over) { full = 1; nr = 0; }
-                        else { nr = lx.nr; log_done = 1; }
-                    } else {
-                        v->log_ok = 0; v->log_span = NULL;   // 日志作废 / 环绕：本次退回逐页，布防前重起游标
-                    }
-                    if (tm) rp_perf_add(RP_PERF_GMS_LOGREAD_NS, dt_now() - lg0);
-                }
-                // 回放自己在 CPU 上写的页（rp_write_note）已经由 nvn_dirty_note_write 记进同一份脏页日志 / 页代号，
-                // 不再靠 WL_N 写区间环兜底（环满会把整片都判成写过，真机每帧白拷 34MB / 2.76ms）。
-                if (!full && !log_done) {
-                    gms[GMS_PAGE]++;
-                    const uint64_t ps = nvn_dirty_page_size();
-                    if (ps) rp_perf_add(RP_PERF_GMS_PAGES, (uint64_t)1 + ((a & (ps - 1)) + size - 1) / ps);
-                    const uint64_t sc0 = tm ? dt_now() : 0;
-                    const struct gm_dirty_ctx x = {v->dirty};
-                    nr = gm_dirty_runs(a, size, ps, gm_page_dirty, &x, rlo, rhi, GM_RUNS);
-                    if (tm) rp_perf_add(RP_PERF_GMS_SCAN_NS, dt_now() - sc0);
-                    if (nr > 0) rp_perf_add(RP_PERF_GMS_RUNS, (uint64_t)nr);
-                    if (nr < 0) { full = 1; nr = 0; }
-                }
+                // 按页写代号批量核对（nvn_dirty_page_gens）：一次取整片各页代号，不再按页走区间树。
+                // 不用脏页追加日志做 GMEM 同步：日志事件在缺页路径里先于实际写入发布，回放线程先读到事件会把
+                // 尚未写入的旧字节拷进 GMEM 缓冲并推进游标；真机 OOT 实测约每 0.5 秒整帧闪白。
+                const uint64_t sc0 = tm ? dt_now() : 0;
+                nr = gm_dirty_runs_batch(a, size, v->dirty, rlo, rhi, GM_RUNS);
+                if (nr < 0) { const struct gm_dirty_ctx x = {v->dirty, v->wmark}; nr = gm_dirty_runs(a, size, nvn_dirty_page_size(), gm_page_dirty, &x, rlo, rhi, GM_RUNS); }
+                if (nr < 0) { full = 1; nr = 0; }
+                if (tm) rp_perf_add(RP_PERF_GMS_SCAN_NS, dt_now() - sc0);
+                if (nr > 0) rp_perf_add(RP_PERF_GMS_RUNS, (uint64_t)nr);
                 if (!full && !nr) {
                     if (cpu_gen != s->cpu_gen || gen != s->buf_gen) { gms[GMS_OLD]++; gms[GMS_OLD_B] += size; }
-                    if (!v->log_ok) gm_log_arm(v, a, (size_t)size);
                     v->dirty = dirty; v->wmark = wmark; v->mapping = mapping;
                     continue;   // 本片一页没变：保护仍在，不重新布防
                 }
             }
-            // 整片 / 首次 / 刚退回逐页：布防前起一条日志游标（之后写入必进日志；布防前的事件会重读一次，只多拷不漏）。
-            if ((full || !v->log_ok) && nvn_dirty_span && nvn_dirty_log_open) gm_log_arm(v, a, (size_t)size);
             // 只有重新保护过的页才保证后续写入推进脏页代号。未跟踪、并发解保护或缺少钩子时，
             // 下一笔仍需取新快照，不能因为没有脏页就复用这一片。布防总按整片。
             const uint64_t pr0 = tm ? dt_now() : 0;
@@ -454,15 +430,10 @@ static const char *gm_sync(nvn_gpu_cmd c, struct gm_slot *s, int first) {
             else for (int k = 0; k < nr; k++) { gms[GMS_RUN]++; gms[GMS_RUN_B] += rhi[k] - rlo[k]; }
             for (int k = 0; k < nr; k++) {
                 const uint64_t cp0 = tm ? dt_now() : 0;
-                const char *why = NULL;
-                if (first) {
-                    // 新槽在本次提交里还没交给任何绘制 / 派发读过（gm_current 还没换到它），直接写宿主映射即可；
-                    // 原先按有序 GPU 更新录一段再在注入前结束通道，一帧多出几十笔拷贝与切遍。
-                    const size_t n = (size_t)(rhi[k] - rlo[k]);
-                    uint8_t *dst = nvn_gpu_buf_cpu(s->buf) + v->offset + (rlo[k] - a);
-                    const void *srcp = (const void *)(uintptr_t)rlo[k];
-                    if (!(v->log_span ? (memcpy(dst, srcp, n), 1) : rp_cpu_peek(srcp, dst, n))) why = "pool_map_cpu_unreadable";
-                } else why = gm_copy_run(c, s, v, rlo[k], rhi[k], &flushed);
+                // 新槽上继承来的片在本次提交里已经录了一条「上一槽 → 新槽」的 GPU 拷贝（gm_inherit）；
+                // 这里若直接写宿主映射，写发生在提交前，会被随后才执行的 GPU 拷贝盖回去（真机 OOT：
+                // 池表热片偶发回退旧内容，画面整帧闪白）。必须仍按命令顺序录成排在那次拷贝之后的更新。
+                const char *why = gm_copy_run(c, s, v, rlo[k], rhi[k], &flushed);
                 if (tm) rp_perf_add(RP_PERF_GMS_COPY_NS, dt_now() - cp0);
                 if (why) GMS_RET(why);
             }
@@ -619,10 +590,13 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
     if (gm_current && gm_current->sub == sub && gm_current->epoch == epoch) {
         rp_perf_add(RP_PERF_GM_FAST_N, 1);
         const char *why = gm_sync(c, gm_current, 0);
-        if (why) return why;
-        if (writes) why = gm_arm_writeback(gm_current, sub);
-        if (tm) rp_perf_add(RP_PERF_GM_PREP_NS, dt_now() - t0);
-        return why;
+        if (!why) {
+            if (writes) why = gm_arm_writeback(gm_current, sub);
+            if (tm) rp_perf_add(RP_PERF_GM_PREP_NS, dt_now() - t0);
+            return why;
+        }
+        if (strcmp(why, "pool_map_range_retired") != 0) { return why; }
+        // 池表在同步途中换了代：下面按最新池范围重建，不再整笔跳过（跳过全屏计算 / 合成会让整帧只剩底色）。
     }
 
     struct gm_slot *const prev = gm_current;
@@ -635,12 +609,13 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
         if (f && nvn_gpu_ok(nvn_gpu_fence_wait(f, 5000000000ull, NULL))) s = gm_take(prev);
     }
     if (!s) s = gm_grow();   // 全被本次提交占着：加槽
-    if (!s) return "pool_map_in_flight";
+    if (!s) { return "pool_map_in_flight"; }
     if (tm) rp_perf_add(RP_PERF_GM_TAKE_NS, dt_now() - tk0);
     rp_perf_add(RP_PERF_GM_NEW_N, 1);
     gms[GMS_NEWSLOT]++;
     const nvn_gpu_buf old_buf = s->buf;
     const int old_count = s->count;
+    int buf_rebuilt = 0;
     const uint64_t al0 = tm ? dt_now() : 0;
     if (!s->pieces) s->pieces = calloc(GM_ENTRIES, sizeof *s->pieces);
     if (!gm_history) gm_history = calloc(GM_ENTRIES, sizeof *gm_history);
@@ -654,47 +629,69 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
         self_n = old_count;
     }
     if (tm) rp_perf_add(RP_PERF_GM_ALLOC_NS, dt_now() - al0);
-    const uint64_t rg0 = tm ? dt_now() : 0;
-    int n = rp_pool_ranges(ranges, GM_ENTRIES-1, &s->epoch);
-    if (tm) rp_perf_add(RP_PERF_GM_RANGES_NS, dt_now() - rg0);
-    const uint64_t pl0 = tm ? dt_now() : 0;
-    s->plan_prev = self_n > 0 ? gm_self : (gm_history && gm_count > 0 ? gm_history : NULL);
-    s->plan_prev_n = self_n > 0 ? self_n : gm_count;
-    int ok = n >= 0 && gm_plan(s, ranges, n, gm_budget(caps));
-    if (tm) rp_perf_add(RP_PERF_GM_PLAN_NS, dt_now() - pl0);
-    if (!ok) return n < 0 ? "pool_map_snapshot" : "pool_map_size_or_alignment";
-    if (!s->hot) s->hot = calloc(GM_ENTRIES, sizeof *s->hot);
-    if (!s->hot) return "pool_map_alloc";
-    { uint32_t np = s->count, nh = 0;
-      for (int k = 1; k <= s->count; k++) if (s->pieces[k].offset) s->hot[nh++] = (uint16_t)k;
-      s->nhot = (int)nh;
-      rp_perf_add(RP_PERF_GM_PIECES, np); rp_perf_add(RP_PERF_GM_HOT, nh); }
-    const uint64_t bf0 = tm ? dt_now() : 0;
-    if (s->capacity < s->used) {
-        if (s->buf) nvn_gpu_buf_release(s->buf, NULL, NULL);
-        s->buf = NULL; s->capacity = 0;
-        nvn_gpu_err err = {0};
-        if (!nvn_gpu_ok(nvn_gpu_buf_create(s->used, NVN_GPU_MEM_SHARED, NULL, &s->buf, &err))) return "pool_map_gpu_alloc";
-        s->capacity = s->used;
+    int force_full = 0;
+    for (int attempt = 0; ; attempt++) {
+        const uint64_t rg0 = tm ? dt_now() : 0;
+        int n = rp_pool_ranges(ranges, GM_ENTRIES-1, &s->epoch);
+        if (tm) rp_perf_add(RP_PERF_GM_RANGES_NS, dt_now() - rg0);
+        if (n < 0) {   // 另一线程正在改池表：重拍，别跳过这笔绘制 / 派发
+            if (attempt < 12) continue;
+            return "pool_map_snapshot";
+        }
+        const uint64_t pl0 = tm ? dt_now() : 0;
+        s->plan_prev = self_n > 0 ? gm_self : (gm_history && gm_count > 0 ? gm_history : NULL);
+        s->plan_prev_n = self_n > 0 ? self_n : gm_count;
+        int ok = gm_plan(s, ranges, n, gm_budget(caps));
+        if (tm) rp_perf_add(RP_PERF_GM_PLAN_NS, dt_now() - pl0);
+        if (!ok) { return "pool_map_size_or_alignment"; }
+        if (!s->hot) s->hot = calloc(GM_ENTRIES, sizeof *s->hot);
+        if (!s->hot) return "pool_map_alloc";
+        { uint32_t np = s->count, nh = 0;
+          for (int k = 1; k <= s->count; k++) if (s->pieces[k].offset) s->hot[nh++] = (uint16_t)k;
+          s->nhot = (int)nh;
+          rp_perf_add(RP_PERF_GM_PIECES, np); rp_perf_add(RP_PERF_GM_HOT, nh); }
+        const uint64_t bf0 = tm ? dt_now() : 0;
+        if (s->capacity < s->used) {
+            if (s->buf) nvn_gpu_buf_release(s->buf, NULL, NULL);
+            s->buf = NULL; s->capacity = 0;
+            nvn_gpu_err err = {0};
+            if (!nvn_gpu_ok(nvn_gpu_buf_create(s->used, NVN_GPU_MEM_SHARED, NULL, &s->buf, &err))) return "pool_map_gpu_alloc";
+            s->capacity = s->used;
+            buf_rebuilt = 1;
+        }
+        uint8_t *cpu = nvn_gpu_buf_cpu(s->buf);
+        if (!cpu) return "pool_map_not_shared";
+        if (tm) rp_perf_add(RP_PERF_GM_ALLOC_NS, dt_now() - bf0);
+        const uint64_t tb0 = tm ? dt_now() : 0;
+        gm_table(s, (uint32_t *)cpu);
+        if (tm) rp_perf_add(RP_PERF_GM_TABLE_NS, dt_now() - tb0);
+        // 即使中途失败，之前已录的有序拷贝也可能引用本缓冲，必须等它们的栅栏。
+        s->sub = sub; s->fence = rp_sub_fence();
+        const uint64_t ti0 = tm ? dt_now() : 0;
+        // 旧缓冲指针不能只按值比较：释放后新建的句柄可能恰好复用同一地址，此时缓冲内容已是空的。
+        const int same_buf = old_buf && s->buf == old_buf && !buf_rebuilt;
+        int self_used = 0;
+        if (!force_full) {
+            if (same_buf && self_n > 0) self_used = gm_inherit_self(s, gm_self, self_n) > 0;
+            if (self_used) gms[GMS_REUSE]++;
+            if (prev && prev != s) gm_inherit(c, s, prev, 0);
+            else if (s == prev && same_buf) gm_inherit(c, s, prev, 1);
+        }
+        // 重试时同槽己录过旧布局的拷贝：本轮所有热片整片从游戏内存重取（排在旧拷贝之后，覆盖它们）。
+        if (force_full) for (int k = 1; k <= s->count; k++) s->pieces[k].inherit = 0;
+        const char *why = gm_sync(c, s, 1);
+        if (tm) { const uint64_t n_ = dt_now(), d_ = n_ - ti0; rp_perf_add(RP_PERF_GM_INHERIT_NS, d_ > gm_last_sync_ns ? d_ - gm_last_sync_ns : 0); }
+        if (why) {
+            if (!strcmp(why, "pool_map_range_retired") && attempt < 12) { force_full = 1; continue; }
+            return why;
+        }
+        const uint64_t ep2 = rp_pool_mirror_epoch(NULL, 0);
+        if (s->epoch != ep2) {
+            if (attempt < 12) { force_full = 1; continue; }
+            return "pool_map_range_retired";
+        }
+        break;
     }
-    uint8_t *cpu = nvn_gpu_buf_cpu(s->buf);
-    if (!cpu) return "pool_map_not_shared";
-    if (tm) rp_perf_add(RP_PERF_GM_ALLOC_NS, dt_now() - bf0);
-    const uint64_t tb0 = tm ? dt_now() : 0;
-    gm_table(s, (uint32_t *)cpu);
-    if (tm) rp_perf_add(RP_PERF_GM_TABLE_NS, dt_now() - tb0);
-    // 即使中途失败，之前已录的有序拷贝也可能引用本缓冲，必须等它们的栅栏。
-    s->sub = sub; s->fence = rp_sub_fence();
-    const uint64_t ti0 = tm ? dt_now() : 0;
-    int self_used = 0;
-    if (old_buf && s->buf == old_buf && self_n > 0) self_used = gm_inherit_self(s, gm_self, self_n) > 0;
-    if (self_used) gms[GMS_REUSE]++;
-    if (prev && prev != s) gm_inherit(c, s, prev, 0);
-    else if (s == prev && old_buf != NULL && s->buf == old_buf) gm_inherit(c, s, prev, 1);
-    const char *why = gm_sync(c, s, 1);
-    if (tm) { const uint64_t n_ = dt_now(), d_ = n_ - ti0; rp_perf_add(RP_PERF_GM_INHERIT_NS, d_ > gm_last_sync_ns ? d_ - gm_last_sync_ns : 0); }
-    if (why) return why;
-    if (s->epoch != rp_pool_mirror_epoch(NULL, 0)) return "pool_map_range_retired";
     memcpy(gm_history+1, s->pieces+1, (size_t)s->count * sizeof *s->pieces);
     if (writes) {
         const char *why = gm_arm_writeback(s, sub);

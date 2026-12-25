@@ -28,8 +28,9 @@ BARRIER = 'if (P.open && P.sw_pend && ' + MASK + ') P.sw_split = 1;'
 CUT = 'if (P.open && P.sw_split) { rp_perf_add(RP_PERF_P_CUT_BAR, 1); rp_pass_end(c); }'
 RESET = 'P.ndraw = 0; P.sw_pend = P.sw_split = 0;'
 NOTE = 'if (note & RP_NOTE_SHADER_WRITE) P.sw_pend = 1;'
-KINDS = '(e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_GMEM || e->src_kind == NVN_RB_GMEML || e->src_kind == NVN_RB_SBUFQ)'
+KINDS = '(e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_SBUFQ)'
 WACC = '(e->access & NVN_GPU_ACC_W) && ' + KINDS
+GMEM_W = '(e->access & NVN_GPU_ACC_W) && e->src_reg != 0'
 CALL = '(prog_shader_writes(g_prog) ? RP_NOTE_SHADER_WRITE : 0)'
 
 
@@ -59,7 +60,7 @@ mutations = [
      't_shader_write_barrier_split img=0 W b08 R：通道 1（期望 2）'),
     ('新通道开头不清写标记（拆过的通道里没有写，下一次屏障又拆）', PASS, [(RESET, 'P.ndraw = 0;')],
      't_shader_write_barrier_split img=0 W b01 R b01 R：通道 3（期望 2）'),
-    ('读也算着色器写（不看写访问位）', DRAW, [(WACC, KINDS)],
+    ('读也算着色器写（不看写访问位）', DRAW, [(GMEM_W, 'e->src_reg != 0'), (WACC, KINDS)],
      't_shader_write_barrier_split img=0 R b21 R：通道 2（期望 1）'),
     ('存储缓冲的写不算', DRAW, [(KINDS, KINDS.replace('e->src_kind == NVN_RB_SBUFP || ', ''))],
      't_shader_write_barrier_split img=0 W b21 R：通道 1（期望 2）'),
@@ -86,7 +87,8 @@ store_mutations = [
      'if (pg->read_mask_ready && pg->sbo_ordered) {', 'if (pg->read_mask_ready) {', 'overflow'),
     ('片元写混入前光栅写位', DRAW, 'if (pre) prew |= bit;', 'if (writes) prew |= bit;', 'mask-prew'),
     ('槽位写掩码只保留最后一个', DRAW, 'if (pre) prew |= bit;', 'if (pre) prew = bit;', 'mask-prew'),
-    ('丢地址不明的前光栅写', DRAW, '} else if (pre) p->sbo_wany = 1;', '}', 'unknown-write'),
+    ('丢地址不明的前光栅写', DRAW, '} else if (pre) { p->sbo_wany = 1;', '} else if (pre) { p->sbo_wany = 0;', 'unknown-write'),
+    ('池表只读写访问也当成着色器写', DRAW, 'if (e->src_kind == NVN_RB_GMEM) return (e->access & NVN_GPU_ACC_W) && e->src_reg != 0;', 'if (e->src_kind == NVN_RB_GMEM) return (e->access & NVN_GPU_ACC_W) != 0;', 'shader-writes-gmem-readonly'),
     ('已发布程序不记着色器写', DRAW, 'if (pg->read_mask_ready) return pg->shader_writes;',
      'if (pg->read_mask_ready) return 0;', 'shader-writes'),
     ('绘制访问表满时略掉写', DRAW, 'if (g_sbo_n == SBO_MAX) { if (w) g_sbo_wany = 1; return; }',

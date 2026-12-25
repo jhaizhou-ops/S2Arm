@@ -77,7 +77,7 @@ def structure(src):
         i = cpu.find(k)
         if arm < 0 or i < 0 or i < arm: errs.append(f"{k} 不在布防之后")
     pm = re.search(r"static const char \*gm_prepare\(.*?\n}\n", src, re.S)
-    if not pm or not re.search(r"gm_inherit\(c, s, prev, [^;]*\);\n    const char \*why = gm_sync\(c, s, 1\);", pm.group(0)): errs.append("gm_prepare 没在首次同步前继承上一槽")
+    if not pm or "gm_inherit(c, s, prev," not in pm.group(0) or pm.group(0).index("gm_inherit(c, s, prev,") > pm.group(0).index("gm_sync(c, s, 1)"): errs.append("gm_prepare 没在首次同步前继承上一槽")
     return errs
 
 src = HDR.read_text()

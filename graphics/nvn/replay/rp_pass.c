@@ -1241,8 +1241,7 @@ void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
         if (P.area_on && (!known || !pass_area_contains(sc.x, sc.y, (uint32_t)sc.w, (uint32_t)sc.h))) {
             P.area_cut = 1;
             g_rl_why = 'A';
-            g_rl_why = 'A';
-          rp_pass_end(c);
+            rp_pass_end(c);
         }
         return;
     }

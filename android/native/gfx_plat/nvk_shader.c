@@ -5194,7 +5194,7 @@ static struct entry *build_compute(const uint8_t *bytes, size_t len, const struc
                 memset(le, 0, sizeof *le); le->set = (uint8_t)b->set; le->binding = (uint16_t)b->binding; le->count = 1;
                 le->cls = NVN_GPU_RES_SSBO; le->access = sg->writable ? NVN_GPU_ACC_RW : NVN_GPU_ACC_R;
                 if (sg->mapping == NVK_STORAGE_GMEM) {
-                    le->src_kind = NVN_RB_GMEM; le->access = NVN_GPU_ACC_RW; ok = 1;
+                    le->src_kind = NVN_RB_GMEM; le->access = NVN_GPU_ACC_RW; le->src_reg = sg->writable ? 1 : 0; ok = 1;
                 } else if (sg->mapping == NVK_STORAGE_GMEM_LOG) {
                     le->src_kind = NVN_RB_GMEML; le->access = NVN_GPU_ACC_RW; ok = 1;
                 } else if (sg->mapping == NVK_STORAGE_NVN && !sg->offset) {

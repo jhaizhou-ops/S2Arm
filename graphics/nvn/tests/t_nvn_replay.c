@@ -10316,15 +10316,25 @@ static void t_pass_store_facts(void) {
         const unsigned kinds[] = {NVN_RB_GMEM, NVN_RB_GMEML, NVN_RB_IMG, NVN_RB_IMGU, NVN_RB_IMGA, NVN_RB_SBUFQ, NVN_RB_UBOP};
         for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; i++) {
             for (int st = 0; st < 2; st++) for (int w = 0; w < 2; w++) {
-                pg.ent[st][0] = store_binding(kinds[i], 0, w ? NVN_GPU_ACC_W : NVN_GPU_ACC_R);
+                // GMEM 的 src_reg 承载编译器 rw 事实：1 = 真写游戏内存；0 = 只读池表（访问位图原子不算写游戏内存）。
+                // GMEML 是完成回调用的写日志位图，不按绘制先后拆通道，恒不算着色器写。
+                const unsigned reg = kinds[i] == NVN_RB_GMEM && w ? 1u : 0u;
+                pg.ent[st][0] = store_binding(kinds[i], reg, w ? NVN_GPU_ACC_W : NVN_GPU_ACC_R);
                 pg.nent[st] = 1;
                 if (ready) rp_prog_read_mask_update(&pg);
-                const int writes = i < 6 && w;
+                const int writes = ((i >= 2 && i <= 5) || kinds[i] == NVN_RB_GMEM) && w;
                 store_check(rp_test_pass_store_order(&pg, 0, NULL, NULL) == writes, "shader-writes");
                 store_check(rec->sbo_n == 0 && rec->sbo_wany == (writes && st == 0), "unknown-write");
                 pg.nent[st] = 0;
             }
         }
+        // GMEM 带写访问位但 src_reg=0：只是池表访问位图原子，不闹通道拆写 / 地址不明写。
+        pg.ent[0][0] = store_binding(NVN_RB_GMEM, 0, NVN_GPU_ACC_W);
+        pg.nent[0] = 1;
+        if (ready) rp_prog_read_mask_update(&pg);
+        store_check(rp_test_pass_store_order(&pg, 0, NULL, NULL) == 0, "shader-writes-gmem-readonly");
+        store_check(rec->sbo_n == 0 && !rec->sbo_wany, "unknown-write-gmem-readonly");
+        pg.nent[0] = 0;
     }
     memset(rp_S.ssbo, 0, sizeof rp_S.ssbo);
     pass_fresh();
