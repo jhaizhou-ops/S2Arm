@@ -11640,8 +11640,8 @@
   "en": "This game isn't supported yet. Click \"Report a problem\" and send it to us, and we'll add support."
  },
  {
-  "source": "苹果的登录服务器拒收了这次登录请求（回了「服务暂不可用」，还没到核对账号密码那一步），不是这台电脑的网络、Apple ID 或密码的问题，换网络、换 DNS 也没用。多半是苹果又调整了对第三方签名工具的规则：把 S2Arm 更新到最新版后再登录；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",
-  "en": "Apple's sign-in server refused this sign-in request (it answered \"service unavailable\" before checking your account). This is not a problem with this computer's network, your Apple ID or your password, and switching networks or DNS will not help. Apple most likely changed its rules for third-party signing tools: update S2Arm to the latest version and sign in again. If the latest version still shows this, click \"Report a problem\" and send it to us. Your phone, installed apps and saves were not touched."
+  "source": "不用改密码，也别反复重输。隔 10 分钟以上再登录。手机、已装的 App 和存档都没动；隔一段时间仍这样，点「故障报修」发给我们。",
+  "en": "No need to change your password, and don't keep re-entering it. Wait at least 10 minutes, then sign in again. Your phone, installed apps and saves are untouched. If it still happens after a while, click \"Report a problem\" and send it to us."
  },
  {
   "source": "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们，或者换一个只在一个团队里的 Apple ID。手机、已装的 App 和存档都没动。",
