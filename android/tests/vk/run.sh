@@ -338,7 +338,8 @@ fi
 
 # Descriptor indexing capability handshake: use real NDK 29 Vulkan core types,
 # a real device and validation; test wrappers only remove advertised capabilities.
-if [ "$mode" = "--descriptor-indexing" ]; then
+# 默认档也跑（12-26 接线）：11-16 加进来时只有 --descriptor-indexing 单独入口、没人调，12-18 起红了 8 天门禁不知道。
+if [ "$mode" = "--descriptor-indexing" ] || [ -z "$mode" ]; then
     out="$repo/build/vk-descriptor-indexing"; mkdir -p "$out"
     cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror \
         -Wno-misleading-indentation -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 \
@@ -356,7 +357,7 @@ if [ "$mode" = "--descriptor-indexing" ]; then
         echo "【红】descriptor indexing: rc=$rc or Vulkan validation error" >&2
         exit 1
     fi
-    exit 0
+    [ -z "$mode" ] || exit 0
 fi
 
 # Pool-table contract fixture shares this validated Vulkan container entry.
