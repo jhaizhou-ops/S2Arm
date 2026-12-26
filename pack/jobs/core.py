@@ -1377,7 +1377,6 @@ class Context:
         env["PATH"] = os.pathsep.join(dict.fromkeys(paths))
         return _hdd_env(self, env)
 
-
     def reap(self, process, out):
         try:
             left = reap_session(process.pid)
@@ -1441,7 +1440,7 @@ class Context:
     def stop(self):
         self.cancelled = True
         try:
-            _hdd_module(self).request_cancel(self.private)
+            _hdd_module(self).request_cancel(_hdd_cancel(self))
         except (OSError, AttributeError, ImportError):
             pass
 
@@ -1674,17 +1673,34 @@ def _hdd_module(ctx):
     return mod
 
 
+def _hdd_cancel(ctx):
+    return Path(ctx.private) / "hdd-mode" / (str(getattr(ctx, "task", "job")) + ".cancel")
+
+
 def _hdd_env(ctx, env):
-    # 外接机械盘模式默认关；打开时由 pack/hdd_mode.py 在清掉外部 S2A_* 之后写入本库参数
-    # 单测常用 Context.env(假对象)。没有 library 就当模式关
+    # 机械盘限流（pack/hdd_mode.py）：本作业第一次要子进程环境时判一次库卷是不是转盘，是转盘就写入限流参数、作业日志写一行结论
+    # 单测常用 Context.env(假对象)。没有 library 就当不是转盘
     library = getattr(ctx, "library", None)
     private = getattr(ctx, "private", None)
     if not library or not private:
         return env
     hdd_mode = _hdd_module(ctx)
+    cancel = _hdd_cancel(ctx)
     if not getattr(ctx, "cancelled", False):
-        hdd_mode.clear_cancel(private)
-    return hdd_mode.apply_env(library, private, env)
+        hdd_mode.clear_cancel(cancel)
+    verdict = getattr(ctx, "hdd_verdict", None)
+    first = verdict is None
+    if first:
+        try:
+            verdict = hdd_mode.rotational(library)
+        except Exception as error:   # 限流只是优化：判定出什么错都不能让作业失败，按不限流走、日志写原因
+            verdict = (False, f"判定出错：{type(error).__name__}")   # 非玩家句（作业日志）
+        ctx.hdd_verdict = verdict
+    env = hdd_mode.apply_env(library, cancel, env, verdict)
+    line = hdd_mode.verdict_line(verdict, env) if first else ""
+    if line:
+        print(line, file=sys.stderr)
+    return env
 
 
 # ---- Journal readers and the job control plane (J10 / #186) ---------------------------------------------------------------------------------

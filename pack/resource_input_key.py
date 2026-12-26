@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from progress import Ticker   # 出包进度（tools/progress.py，不进阶段键）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    import hdd_mode   # 外接机械盘模式：默认关，打开后才改散文件路数并给读盘记账
+    import hdd_mode   # 机械盘限流：作业判定库卷是转盘时才改散文件路数并给读盘记账
 except ImportError:   # 单测假仓库只拷了本文件：模式不存在，调度与改前相同
     class hdd_mode:
         charge = staticmethod(lambda *a, **k: 0)
