@@ -772,7 +772,7 @@ namespace S2A.DirectCompiler
                 fields.Add("array=" + descriptor.ArrayLength);
             }
             string key = allocator.RequestKey;
-            fields.Add("key=" + (string.IsNullOrEmpty(key) ? "-" : key.Length > HandleDetailKeyChars ? key.Substring(0, HandleDetailKeyChars) : key));
+            fields.Add("req=" + (string.IsNullOrEmpty(key) ? "-" : key.Length > HandleDetailKeyChars ? key.Substring(0, HandleDetailKeyChars) : key));
             return fields;
         }
 

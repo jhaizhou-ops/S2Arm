@@ -1503,7 +1503,7 @@ static void src_diag(const char *when, int slot, int stage, const uint8_t key[8]
             for (uint32_t i = 0x30; i < scan; i++) if (p8[i]) { first_nz = i; break; }
         }
     }
-    LOG("source %s: slot=%d stage=%d key=%016llx keyok=%d addr=0x%llx ncode=%u mapped=%d "
+    LOG("source %s: slot=%d stage=%d shader=%016llx keyok=%d addr=0x%llx ncode=%u mapped=%d "
         "hmagic=0x%08x cmagic=0x%08x ins_zero=%d ins=%016llx %016llx %016llx %016llx "
         "scan={nz=%u first_nz=0x%x hdr=%08x %08x %08x %08x}",
         when, slot, stage, (unsigned long long)key0, key_ok, (unsigned long long)(uintptr_t)data, ncode,

@@ -86,8 +86,8 @@ class ExactNameAllowTests(unittest.TestCase):
     期望手写：放行项原样留下；真 prod.keys / title.keys 行、密钥原值、别的密钥名照旧抹掉"""
     def test_allowed_exact_names_kept(self):
         kept = [
-            "[pass] F3600 K 10728 st5 key=1cdff916cd3c5dab nb=8",                    # nvn_mtl.m PD("K %llu st%d key=%s nb=%d")
-            "[s2a] direct attempt finish: held=1 normal=0 key=0100A00019DE0000-9f2c",  # selection.c
+            "[pass] F3600 K 10728 st5 key=1cdff916cd3c5dab nb=8",                    # 改名前的 nvn_mtl.m「K … key=」（现写 shader=）
+            "[s2a] direct attempt finish: held=1 normal=0 key=0100A00019DE0000-9f2c",  # 改名前的 selection.c（现写 impl=）
             '        "binaryUUID" : "6C1E8F2A-1B3C-4D5E-8F9A-0B1C2D3E4F5A",',          # MetricKit 崩溃报告
             '{"binaryUUID":"6C1E8F2A-1B3C-4D5E-8F9A-0B1C2D3E4F5A","offsetIntoBinaryTextSegment":4812}',
         ]

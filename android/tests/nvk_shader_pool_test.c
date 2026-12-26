@@ -2237,11 +2237,11 @@ static int request_id_in_captured(char *out, size_t n) {
     memcpy(out, p, (size_t)(e - p)); out[e - p] = 0;
     return 1;
 }
-// 与真机日志同形的拒收消息：「<阶段>: texture handle from cbuf slot <槽> is not implemented (handle=<字>, …) [kind=image word=<字> key=…]」
+// 与真机日志同形的拒收消息：「<阶段>: texture handle from cbuf slot <槽> is not implemented (handle=<字>, …) [kind=image word=<字> req=…]」
 static const char *img_reject_error_cbuf(const char *stage, unsigned cbuf, unsigned word) {
     static char b[640];
     snprintf(b, sizeof b, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"%s: texture handle from cbuf slot %u is not implemented"
-             " (handle=%u, arrayLength=1, count=1, request=%064d) [kind=image word=%u key=0123456789abcdef0123456789abcdef]\"}", stage, cbuf, word, 0, word);
+             " (handle=%u, arrayLength=1, count=1, request=%064d) [kind=image word=%u req=0123456789abcdef0123456789abcdef]\"}", stage, cbuf, word, 0, word);
     return b;
 }
 static const char *img_reject_error(const char *stage, unsigned word) { return img_reject_error_cbuf(stage, 2, word); }   // c2：驱动句柄表
@@ -2415,7 +2415,7 @@ static void graphics_reject_context_test(void) {
                   (unsigned long long)nvn_unimpl_count("shader", img_counters[k]));
         char rid[64] = "", keyeq[96];
         CHECK(request_id_in_captured(rid, sizeof rid) && !strcmp(rid, want_key), "%s: requestId is the stage keys in hex (%s vs %s)", L, rid, want_key);
-        snprintf(keyeq, sizeof keyeq, "key=%s", want_key);
+        snprintf(keyeq, sizeof keyeq, "shader=%s", want_key);
         CHECK(count_substr(reject_lines, "texture_pool_reject_program reason=cbuf_handle_unsupported stages=2") == 1 && count_substr(reject_lines, "image_fact_reject") == 1 &&
               count_substr(reject_lines, keyeq) == 2, "%s: one program line and one image line, both with the program key: %s", L, reject_lines);
         CHECK(strstr(reject_lines, cases[i].reason) && strstr(reject_lines, cases[i].at) && strstr(reject_lines, cases[i].tail), "%s: image line says why: %s", L, reject_lines);
@@ -2436,7 +2436,7 @@ static void graphics_reject_context_test(void) {
             for (unsigned k = 0; k < sizeof img_counters / sizeof img_counters[0]; k++)
                 CHECK(nvn_unimpl_count("shader", img_counters[k]) == (k == 5 ? 1u : 0u), "%s: counter %s = %llu", L, img_counters[k],
                       (unsigned long long)nvn_unimpl_count("shader", img_counters[k]));
-            char at[128]; snprintf(at, sizeof at, "reason=cbuf_other stage=fs cbuf=%u slot=-1 word=%u key=%s", other[i].cbuf, other[i].word, want_key);
+            char at[128]; snprintf(at, sizeof at, "reason=cbuf_other stage=fs cbuf=%u slot=-1 word=%u shader=%s", other[i].cbuf, other[i].word, want_key);
             CHECK(count_substr(reject_lines, "image_fact_reject") == 1 && strstr(reject_lines, at) && !strstr(reject_lines, "handle=") &&
                   !strstr(reject_lines, "texture=") && !strstr(reject_lines, "format="),
                   "%s: the image line names the cbuf slot and reads no c2 record: %s", L, reject_lines);
@@ -2448,7 +2448,7 @@ static void graphics_reject_context_test(void) {
     CHECK(rp_shader_resolve(&q, &p) != 0 && !strstr(reject_lines, "format="), "an unregistered texture has no format to print: %s", reject_lines);
     // 反例：拒收不是 image 句柄 → 只有程序键那行，没有 image 行、没有 image 计数
     rp_shader_reset(); fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"fs: texture handle from cbuf slot 2 is not implemented"
-                                       " (handle=90, arrayLength=1, count=1, request=0) [kind=texture word=90 word2=257 type=3 cbuf=2/0 key=0123456789abcdef0123456789abcdef]\"}";
+                                       " (handle=90, arrayLength=1, count=1, request=0) [kind=texture word=90 word2=257 type=3 cbuf=2/0 req=0123456789abcdef0123456789abcdef]\"}";
     reject_log_reset();
     CHECK(rp_shader_resolve(&q, &p) != 0 && count_substr(reject_lines, "texture_pool_reject_program reason=cbuf_handle_unsupported") == 1 && !strstr(reject_lines, "image_fact_reject"),
           "a texture-kind rejection prints only the program line: %s", reject_lines);
@@ -2457,7 +2457,7 @@ static void graphics_reject_context_test(void) {
     // 拒收消息里没有程序键的类别（译码器未接的指令）：照样补出程序键，对得上请求
     rp_shader_reset(); fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"TRANSLATION_DIAGNOSTIC\",\"message\":\"Shader instruction Sam is not implemented. (stage fs)\"}";
     reject_log_reset();
-    { char key2[96]; snprintf(key2, sizeof key2, "reason=TRANSLATION_DIAGNOSTIC stages=2 key=%s", want_key);
+    { char key2[96]; snprintf(key2, sizeof key2, "reason=TRANSLATION_DIAGNOSTIC stages=2 shader=%s", want_key);
       CHECK(rp_shader_resolve(&q, &p) != 0 && strstr(reject_lines, key2) && !strstr(reject_lines, "image_fact_reject"), "a rejection whose message carries no key still prints the program key: %s", reject_lines); }
     // 没被拒：不打这两类日志、不记这五个计数
     fake_compile_error = NULL; fake_gs_success = 1; fake_gs_result_mode = 1; rp_shader_reset(); reject_log_reset();
@@ -5067,7 +5067,7 @@ int main(int argc, char **argv) {
         {
             size_t n = (size_t)snprintf(edge_msg, sizeof edge_msg,
                 "fs: texture handle from cbuf slot 65538 is not implemented (handle=809517146, arrayLength=1, count=1, request=%064d)"
-                " [kind=texture word=90 word2=257 type=3 cbuf=2/0 key=", 0);
+                " [kind=texture word=90 word2=257 type=3 cbuf=2/0 req=", 0);
             memset(edge_msg + n, 'k', 244 - n); edge_msg[244] = ']'; edge_msg[245] = 0;
             CHECK(strlen(edge_msg) == 245, "boundary message is exactly 245 characters: %zu", strlen(edge_msg));
             snprintf(edge, sizeof edge, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"%s\"}", edge_msg);
@@ -5085,7 +5085,7 @@ int main(int argc, char **argv) {
                 " (handle=809517146, arrayLength=1, count=1, request=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)"
                 " [kind=texture word=90 word2=257 type=3 cbuf=2/0]\"}",
             "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"fs: texture handle from cbuf slot 4 is not implemented (offset outside 64 KiB)"
-                " [kind=texture handle=-2147483648 word=0 word2=0 type=8 count=1 array=1 key=0123456789abcdef0123456789abcdef0123456789abcdef]\"}",
+                " [kind=texture handle=-2147483648 word=0 word2=0 type=8 count=1 array=1 req=0123456789abcdef0123456789abcdef0123456789abcdef]\"}",
             edge,
             long_gs, long_fact, long_u,
             "invalid error"};
