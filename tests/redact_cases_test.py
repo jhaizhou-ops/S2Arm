@@ -28,6 +28,18 @@ def load_cases(path=CASES):
     return rows
 
 
+class ControlCharTests(unittest.TestCase):
+    """收尾那步只换控制字符：小于 32 的除 \n \t 外、以及 127 → U+FFFD，其余原样（含 \r：Windows 日志的 CRLF 本来就换）。
+    期望按这条规格逐字写，不跑被测实现；0–255 每个字符各成一行，夹在普通字中间"""
+
+    def test_each_char_0_255(self):
+        for code in range(256):
+            ch = chr(code)
+            want = '\ufffd' if (code < 32 and ch not in '\n\t') or code == 127 else ch
+            with self.subTest(code=code):
+                self.assertEqual(redact.redact_text(f'ab{ch}cd', key_values=[], people=False), f'ab{want}cd')
+
+
 class PathReasonTests(unittest.TestCase):
     """路径脱敏保留系统错误原因（11-09 旷野之息 Mac 出包「拷字体失败」前 7 行 cp 报错整行变成 [PRIVATE_PATH]，看不出是没权限还是别的）。
     期望手写：路径换成占位，末尾「: <系统错误原文>」原样保留；不在原文表里的冒号尾巴照旧算路径的一部分（免得漏出名字）"""

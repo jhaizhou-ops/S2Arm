@@ -234,7 +234,7 @@ class DiagUploadTests(JobCase):
                 f"[2026-12-26T13:27:30.002Z INFO  plume_core] logging in {email}\n"
                 "[2026-12-26T13:27:37.003Z ERROR plumeimpactor::screen::windows::login_window] S2A_LOGIN_FAILED two_factor=false "
                 "Authentication SRP error -29004: possible environment mismatch.\n")
-        (self.c.logs / "impactor-gui.log").write_text(old * 2000 + tail, encoding="utf-8")   # 约 420 KB：比收的尾部长，开头那段不该进包
+        (self.c.logs / "impactor-gui.log").write_bytes((old * 2000 + tail).encode())   # 约 420 KB：比收的尾部长，开头那段不该进包；按字节写（真日志是 LF，Windows 文本模式会换成 CRLF）
         for url, want in (("https://ani.sidestore.io", "anisette-v3-url: https://ani.sidestore.io"), (None, "anisette-v3-url: 无")):
             (plume / "PlumeImpactor").mkdir(exist_ok=True)
             f = plume / "PlumeImpactor" / "anisette-v3-url"

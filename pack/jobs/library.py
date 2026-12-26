@@ -3788,6 +3788,18 @@ def diagnostics(c):
                 return said[len(key) + 1:]
         return redact(value)
 
+    def listing(directory_fd):
+        """[(名字, 状态)]：Windows 列目录一次拿全大小时间（winproc.listdir_info），不逐个打开；别的系统 stat 不跟链接"""
+        if os.name == "nt":
+            return winproc.listdir_info(directory_fd)
+        found = []
+        for name in os.listdir(directory_fd):
+            try:
+                found.append((name, os.stat(name, dir_fd=directory_fd, follow_symlinks=False)))
+            except FileNotFoundError:
+                continue   # 列到 stat 之间被删（作业收尾清理）：当没有
+        return found
+
     def probe(args):
         try:
             result = subprocess.run(args, env=c.env(), capture_output=True, text=True, timeout=10)
@@ -3861,33 +3873,29 @@ def diagnostics(c):
                     return len(zlib.compress(data, 6))   # 同 ZIP_DEFLATED 缺省级别：估压缩后大小
 
                 def write_file(parent_fd, name, member, job=False):
-                    # #917：在跑的作业（含这次导出自己）一直原子替换自己的任务记录，查名字到打开之间换了一份（inode 变）很常见；
-                    #   原先整包报「发生变化，请重试」不生成，重试照样撞上。改为重查名字再开，三次都在换就跳过这一份、记进 manifest changed
-                    for _ in range(3):
-                        c.check()
+                    # 先开句柄（不跟链接）再在句柄上判是不是普通文件、取大小：只打开一次（Windows 每次打开都过杀毒扫描），
+                    #   也没有「查名字到打开之间被换掉」的窗口（#917：在跑的作业原子替换自己的任务记录——开到哪份收哪份，都是完整的）
+                    c.check()
+                    try:
+                        if os.name == "nt":
+                            source_file = winproc.open_file(name, parent_fd)
+                        else:
+                            file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                            source_file = os.fdopen(file_fd, "rb")
+                    except FileNotFoundError:
+                        return   # 列目录后被删（作业收尾清理）：没有可收的
+                    except OSError:
+                        # 开不了：是链接 / 目录这类不收的就跳过（原先先查再开，这类不报错），真是普通文件开不了才照旧报
                         try:
                             info = winproc.stat_at(name, parent_fd) if os.name == "nt" else os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
                         except FileNotFoundError:
-                            return   # 列目录后被删（作业收尾清理）：没有可收的
+                            return
                         if not stat.S_ISREG(info.st_mode):
                             return
-                        try:
-                            if os.name == "nt":
-                                source_file = winproc.open_file(name, parent_fd)
-                            else:
-                                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
-                                source_file = os.fdopen(file_fd, "rb")
-                        except FileNotFoundError:
-                            return
-                        held = contextlib.ExitStack()
-                        source = held.enter_context(source_file)
-                        opened = winproc.file_info(source) if os.name == "nt" else os.fstat(source.fileno())
-                        if (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino):
-                            break
-                        held.close()
-                    else:
-                        changed.append(member)
-                        return
+                        raise
+                    held = contextlib.ExitStack()
+                    source = held.enter_context(source_file)
+                    opened = winproc.file_info(source) if os.name == "nt" else os.fstat(source.fileno())
                     with held:
                         if not stat.S_ISREG(opened.st_mode):
                             return
@@ -3960,7 +3968,7 @@ def diagnostics(c):
 
                 step = "读日志与任务记录"
                 truncated = []
-                changed = []   # 导出期间一直在换、跳过的（#917）
+                changed = []   # 列到打开之间被换掉、跳过的目录（#917；文件先开再判，不会进这里）
                 budget_skipped = []   # 整包预算放不下、跳过的成员（DIAGNOSTIC_ZIP_BUDGET）
                 time_skipped = []   # 打包时间用完、跳过或只收了前一段的成员
                 time_step = []   # 时间用完时正收到哪一步
@@ -3996,12 +4004,8 @@ def diagnostics(c):
                 job_writes = []   # 选进来的任务记录（新的在前）：日志之后才写（DIAG_LOG_TIER）
                 if roots["jobs"] is not None:
                     records = []
-                    for name in (winproc.listdir(roots["jobs"]) if os.name == "nt" else os.listdir(roots["jobs"])):
+                    for name, info in listing(roots["jobs"]):
                         if name.endswith(".json") and not name.endswith(".request.json"):
-                            try:
-                                info = winproc.stat_at(name, roots["jobs"]) if os.name == "nt" else os.stat(name, dir_fd=roots["jobs"], follow_symlinks=False)
-                            except OSError:
-                                continue
                             records.append((info.st_mtime, name))
                     records.sort(reverse=True)
                     job_total = len(records)
@@ -4036,9 +4040,7 @@ def diagnostics(c):
                 session_tasks = {one["task"].lower() for one in sessions}
 
                 def logs(directory_fd, relative="", owner=None):
-                    found = []   # 新的在前：时间 / 整包预算不够时丢的是旧的
-                    for name in sorted(winproc.listdir(directory_fd) if os.name == "nt" else os.listdir(directory_fd)):
-                        found.append((name, winproc.stat_at(name, directory_fd) if os.name == "nt" else os.stat(name, dir_fd=directory_fd, follow_symlinks=False)))
+                    found = sorted(listing(directory_fd))   # 新的在前：时间 / 整包预算不够时丢的是旧的
                     for name, info in sorted(found, key=lambda x: -x[1].st_mtime):
                         c.check()
                         member = relative + name
@@ -4049,6 +4051,8 @@ def diagnostics(c):
                             skipped_logs[0] += 1
                             continue
                         if stat.S_ISDIR(info.st_mode):
+                            if os.name == "nt":   # 列目录拿不到卷号 / 文件号：子目录（少）单独查一次，下面比对列到打开之间换没换
+                                info = winproc.stat_at(name, directory_fd)
                             child = winproc.open_dir_nofollow(name, directory_fd) if os.name == "nt" else os.open(name, flags, dir_fd=directory_fd)
                             try:
                                 opened = child.info if os.name == "nt" else os.fstat(child)

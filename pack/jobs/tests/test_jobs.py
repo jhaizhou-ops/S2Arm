@@ -3981,17 +3981,20 @@ class JobsTests(unittest.TestCase):
             self.assertEqual(cut, [dict(file="jobs/oversized.txt", bytes=(4 << 20) + 1, kept=4 << 20, omitted=1)])
             self.assertIn("jobs/oversized.txt", z.namelist())   # 收进来了（脱敏后的文本长度不等于原字节数，截多少看 manifest）
         oversized.unlink()
-        # #917：导出期间一直被替换的文件（查名字与打开时 inode 总不同）：重试三次后跳过、manifest changed 记一笔，其余照收
-        busy = self.c.logs / "jobs/busy.json"; busy.write_text("{}")
-        real_stat = os.stat
-        def flipping(path, *a, **k):
-            r = real_stat(path, *a, **k)
-            return os.stat_result((r[0], r[1] + 1, *tuple(r)[2:])) if path == "busy.json" else r
-        with um.patch.object(library.os, "stat", flipping):
+        # #917：导出期间一直被原子替换的任务记录（在跑的作业每次进度都整份换掉自己的记录）：先开句柄再判，开到哪份收哪份、都是完整的——
+        #   每次打开它之前都换成新的一份 → 包里有它、内容是换上去的那份完整 JSON，manifest changed 空，原先「查名字到打开之间换了」的跳过不再发生
+        busy = self.c.logs / "jobs/busy.json"; busy.write_text(json.dumps(dict(seq=0)))
+        real_open, swaps = os.open, []
+        def replacing(path, *a, **k):
+            if path == "busy.json":
+                swaps.append(1); tmp = busy.with_name(".busy.tmp"); tmp.write_text(json.dumps(dict(seq=len(swaps)))); os.replace(tmp, busy)
+            return real_open(path, *a, **k)
+        with um.patch.object(library.os, "open", replacing):
             library.diagnostics(self.c)
         with zipfile.ZipFile(destination) as z:
             m = json.loads(z.read("manifest.json"))
-            self.assertEqual(m["changed"], ["jobs/busy.txt"]); self.assertNotIn("jobs/busy.txt", z.namelist())
+            self.assertEqual(m["changed"], []); self.assertGreaterEqual(len(swaps), 1)
+            self.assertEqual(json.loads(z.read("jobs/busy.txt")), dict(seq=len(swaps)))
         busy.unlink()
         # #917：指定路径的上一级还不存在：建好照常写出
         nested = destination.parent / "还没建的" / "子目录" / "包.zip"
