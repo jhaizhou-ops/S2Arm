@@ -52,6 +52,7 @@ if grep -qE 'Validation Error|VUID-' "$out/run.log"; then cat "$out/run.log"; ex
 grep -E '^fatal-valve ' "$out/run.log"
 
 # 负对照：预热不查名单
+echo '【负对照开始】'
 old='    if (fm_li >= 0 && fm_warm) {'
 [ "$(grep -cF "$old" "$repo/android/native/nvn/backend_vulkan.c")" = 1 ] || { echo '【红】负对照锚点不唯一' >&2; exit 1; }
 mkdir -p "$out/negctl"
@@ -68,3 +69,4 @@ if [ "$rc" = 0 ] || ! grep -q '^fatal-valve ③ 预热建 A 期望 UNSUPPORTED' 
     exit 1
 fi
 echo "fatal-valve 负对照（预热不查名单）：红在 ③，rc=${rc}"
+echo '【负对照结束】'
