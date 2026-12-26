@@ -201,12 +201,17 @@ extern const char *nvk_shader_cs_lib_note(const uint8_t key[8]) __attribute__((w
 extern void s2a_fatal_note(const char *text) __attribute__((weak));   // 本线程现场注记（runtime/src/crash_android_fatal.inc；只编后端的宿主夹具没有这个符号）
 extern void s2a_fatal_note_blob(const void *p, size_t n) __attribute__((weak));   // 注记附件：本线程致命时把交给驱动的 SPIR-V 跟在致命行后写进会话日志（同上）
 extern void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute) __attribute__((weak));
+#if !defined(__APPLE__)
+// Mach-O 的弱引用也要链接时找得到定义（ELF 找不到就是空指针）；这个符号只在安卓 / 鸿蒙运行时里，macOS 上只编后端的单测夹具链不过，故苹果侧不引用
 extern void s2a_log_text(const char *line) __attribute__((weak));   // 宿主日志一行（runtime logcap.c）：玩家包里普通 nvn_plat_log 行进不了宿主日志 / 诊断包
+#endif
 // 驱动建管线必崩的安全阀（nvn_vk_fatal_mark.h）：标记文件跟管线缓存同目录，plc_open 时打开
 static struct nvk_fm g_fm = NVK_FM_INIT;
 static void fm_log(int red, const char *line) {
     if (red) nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);
+#if !defined(__APPLE__)
     else if (s2a_log_text) s2a_log_text(line);
+#endif
     else nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
 }
 static uint64_t key8_u64(const uint8_t k[8]) { uint64_t v = 0; for (unsigned i = 0; i < 8; ++i) v = (v << 8) | k[i]; return v; }
