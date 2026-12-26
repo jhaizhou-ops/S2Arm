@@ -41,11 +41,13 @@ def default_developer_dir():
     return p if p and os.path.isdir(p) else None
 
 
+_ENGINE_TOOLS = str(Path(__file__).resolve().parents[2] / "tools")   # 导入时解析一次：每次脱敏都要先调 engine_tools，Windows 上 resolve 每次一个系统调用
+
+
 def engine_tools():
     """引擎树的 tools/ 放进导入路径：作业层只在引擎树的 pack/jobs 里（源码树、两端发版的引擎快照同一布局），tools/ 在往上两级"""
-    tools = str(Path(__file__).resolve().parents[2] / "tools")
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
+    if _ENGINE_TOOLS not in sys.path:
+        sys.path.insert(0, _ENGINE_TOOLS)
 
 
 _PKG_SRCS = None

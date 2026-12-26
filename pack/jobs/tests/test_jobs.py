@@ -3237,6 +3237,35 @@ class JobsTests(unittest.TestCase):
         self.assertEqual(want - names, set(), sorted(skipped)[:12])
         self.assertEqual(want & skipped, set())
 
+    def test_diagnostics_manifest_timing(self):
+        """下一份超时的诊断自己说清慢在哪：manifest.timing 记列目录 / 脱敏 / 写包三段累计毫秒、总毫秒、最慢 5 份文件（成员名 + 毫秒 + 原字节）。
+        造 7 份日志，大小各不同（1000·(i+1)+i 字节），其中一份文件名带邮箱。期望（手写）：三段与总数都是 ≥0 的整数、三段之和 ≤ 总数；
+        最慢正好 5 份、按毫秒从大到小；每份的成员名在包里、字节数是造的那 7 个大小之一且对得上那份；整段 timing 里没有原邮箱"""
+        import zipfile
+        sizes = {}
+        for i in range(7):
+            name = "me@example.com.log" if i == 3 else f"part{i}.log"
+            body = ("line %d\n" % i).encode() * ((1000 * (i + 1) + i) // 7)
+            body += b"x" * (1000 * (i + 1) + i - len(body)); (self.c.logs / name).write_bytes(body); sizes[name] = len(body)
+        destination = self.root / "diag-timing.zip"; self.c.r.update(path=str(destination)); self.c.r.pop("gameId", None)
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); t = json.loads(archive.read("manifest.json"))["timing"]
+        for k in ("totalMs", "listMs", "redactMs", "writeMs"):
+            self.assertIsInstance(t[k], int, k); self.assertGreaterEqual(t[k], 0, k)
+        self.assertLessEqual(t["listMs"] + t["redactMs"] + t["writeMs"], t["totalMs"])
+        slow = t["slowest"]
+        self.assertEqual(len(slow), 5)
+        self.assertEqual([x["ms"] for x in slow], sorted((x["ms"] for x in slow), reverse=True))
+        public = {"logs/" + n.replace("me@example.com", "[EMAIL]"): b for n, b in sizes.items()}
+        for x in slow:
+            self.assertGreaterEqual(x["ms"], 0)
+            self.assertIn(x["file"], names)
+            if x["file"] in public:
+                self.assertEqual(x["bytes"], public[x["file"]], x)
+        self.assertNotIn("me@example.com", json.dumps(t, ensure_ascii=False))
+        self.assertIn("logs/[EMAIL].log", names)
+
     def test_diagnostics_selected_game_only_its_own_sessions(self):
         """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
         造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。
@@ -3981,17 +4010,20 @@ class JobsTests(unittest.TestCase):
             self.assertEqual(cut, [dict(file="jobs/oversized.txt", bytes=(4 << 20) + 1, kept=4 << 20, omitted=1)])
             self.assertIn("jobs/oversized.txt", z.namelist())   # 收进来了（脱敏后的文本长度不等于原字节数，截多少看 manifest）
         oversized.unlink()
-        # #917：导出期间一直被替换的文件（查名字与打开时 inode 总不同）：重试三次后跳过、manifest changed 记一笔，其余照收
-        busy = self.c.logs / "jobs/busy.json"; busy.write_text("{}")
-        real_stat = os.stat
-        def flipping(path, *a, **k):
-            r = real_stat(path, *a, **k)
-            return os.stat_result((r[0], r[1] + 1, *tuple(r)[2:])) if path == "busy.json" else r
-        with um.patch.object(library.os, "stat", flipping):
+        # #917：导出期间一直被原子替换的任务记录（在跑的作业每次进度都整份换掉自己的记录）：先开句柄再判，开到哪份收哪份、都是完整的——
+        #   每次打开它之前都换成新的一份 → 包里有它、内容是换上去的那份完整 JSON，manifest changed 空，原先「查名字到打开之间换了」的跳过不再发生
+        busy = self.c.logs / "jobs/busy.json"; busy.write_text(json.dumps(dict(seq=0)))
+        real_open, swaps = os.open, []
+        def replacing(path, *a, **k):
+            if path == "busy.json":
+                swaps.append(1); tmp = busy.with_name(".busy.tmp"); tmp.write_text(json.dumps(dict(seq=len(swaps)))); os.replace(tmp, busy)
+            return real_open(path, *a, **k)
+        with um.patch.object(library.os, "open", replacing):
             library.diagnostics(self.c)
         with zipfile.ZipFile(destination) as z:
             m = json.loads(z.read("manifest.json"))
-            self.assertEqual(m["changed"], ["jobs/busy.txt"]); self.assertNotIn("jobs/busy.txt", z.namelist())
+            self.assertEqual(m["changed"], []); self.assertGreaterEqual(len(swaps), 1)
+            self.assertEqual(json.loads(z.read("jobs/busy.txt")), dict(seq=len(swaps)))
         busy.unlink()
         # #917：指定路径的上一级还不存在：建好照常写出
         nested = destination.parent / "还没建的" / "子目录" / "包.zip"

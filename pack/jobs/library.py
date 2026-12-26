@@ -3754,8 +3754,16 @@ def diagnostics(c):
     import plistlib
     import subprocess
 
+    # 分段计时（写进 manifest.timing）：下一份超时的诊断自己说清慢在哪一段、哪几份文件，不用再复现。
+    #   三段互不重叠：列目录（listing）、脱敏（redact）、写包（write_file 里除脱敏外的打开 / 读 / 压缩）；总数从进来算到写 manifest 前
+    started, timing, slowest = time.perf_counter(), dict(list=0.0, redact=0.0, write=0.0), []
+
     def redact(value):
-        return c.redact(value, limit=None, people=True)
+        t = time.perf_counter()
+        try:
+            return c.redact(value, limit=None, people=True)
+        finally:
+            timing["redact"] += time.perf_counter() - t
 
     task_prefix = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -3787,6 +3795,25 @@ def diagnostics(c):
             if said.startswith(key + "="):
                 return said[len(key) + 1:]
         return redact(value)
+
+    def listing(directory_fd):
+        """[(名字, 状态)]：Windows 列目录一次拿全大小时间（winproc.listdir_info），不逐个打开；别的系统 stat 不跟链接"""
+        t = time.perf_counter()
+        try:
+            return list_entries(directory_fd)
+        finally:
+            timing["list"] += time.perf_counter() - t
+
+    def list_entries(directory_fd):
+        if os.name == "nt":
+            return winproc.listdir_info(directory_fd)
+        found = []
+        for name in os.listdir(directory_fd):
+            try:
+                found.append((name, os.stat(name, dir_fd=directory_fd, follow_symlinks=False)))
+            except FileNotFoundError:
+                continue   # 列到 stat 之间被删（作业收尾清理）：当没有
+        return found
 
     def probe(args):
         try:
@@ -3861,33 +3888,39 @@ def diagnostics(c):
                     return len(zlib.compress(data, 6))   # 同 ZIP_DEFLATED 缺省级别：估压缩后大小
 
                 def write_file(parent_fd, name, member, job=False):
-                    # #917：在跑的作业（含这次导出自己）一直原子替换自己的任务记录，查名字到打开之间换了一份（inode 变）很常见；
-                    #   原先整包报「发生变化，请重试」不生成，重试照样撞上。改为重查名字再开，三次都在换就跳过这一份、记进 manifest changed
-                    for _ in range(3):
-                        c.check()
+                    t, redacted = time.perf_counter(), timing["redact"]
+                    try:
+                        written = collect_file(parent_fd, name, member, job)
+                    finally:
+                        spent = time.perf_counter() - t
+                        timing["write"] += spent - (timing["redact"] - redacted)
+                    if written:   # 最慢 5 份：成员名（已脱敏）、这份花的毫秒（含脱敏）、原字节
+                        slowest.append((spent, *written)); slowest.sort(key=lambda x: -x[0]); del slowest[5:]
+
+                def collect_file(parent_fd, name, member, job):
+                    # 先开句柄（不跟链接）再在句柄上判是不是普通文件、取大小：只打开一次（Windows 每次打开都过杀毒扫描），
+                    #   也没有「查名字到打开之间被换掉」的窗口（#917：在跑的作业原子替换自己的任务记录——开到哪份收哪份，都是完整的）
+                    c.check()
+                    try:
+                        if os.name == "nt":
+                            source_file = winproc.open_file(name, parent_fd)
+                        else:
+                            file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                            source_file = os.fdopen(file_fd, "rb")
+                    except FileNotFoundError:
+                        return   # 列目录后被删（作业收尾清理）：没有可收的
+                    except OSError:
+                        # 开不了：是链接 / 目录这类不收的就跳过（原先先查再开，这类不报错），真是普通文件开不了才照旧报
                         try:
                             info = winproc.stat_at(name, parent_fd) if os.name == "nt" else os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
                         except FileNotFoundError:
-                            return   # 列目录后被删（作业收尾清理）：没有可收的
+                            return
                         if not stat.S_ISREG(info.st_mode):
                             return
-                        try:
-                            if os.name == "nt":
-                                source_file = winproc.open_file(name, parent_fd)
-                            else:
-                                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
-                                source_file = os.fdopen(file_fd, "rb")
-                        except FileNotFoundError:
-                            return
-                        held = contextlib.ExitStack()
-                        source = held.enter_context(source_file)
-                        opened = winproc.file_info(source) if os.name == "nt" else os.fstat(source.fileno())
-                        if (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino):
-                            break
-                        held.close()
-                    else:
-                        changed.append(member)
-                        return
+                        raise
+                    held = contextlib.ExitStack()
+                    source = held.enter_context(source_file)
+                    opened = winproc.file_info(source) if os.name == "nt" else os.fstat(source.fileno())
                     with held:
                         if not stat.S_ISREG(opened.st_mode):
                             return
@@ -3920,7 +3953,7 @@ def diagnostics(c):
                             except ValueError:
                                 text = redact(text)
                             archive.writestr(public_member, text)
-                            return
+                            return public_member, opened.st_size
                         # 日志：逐块脱敏、流式写进 zip（整份可达上百 MB，不整份进内存）。块在换行处切开，脱敏规则不会碰到半行
                         chunks = diagnostic_log_chunks(source, opened.st_size)
                         with archive.open(public_member, "w", force_zip64=True) as out:
@@ -3944,6 +3977,7 @@ def diagnostics(c):
                                 out.write(redact(carry.decode(errors="replace")).encode())
                         if omitted:
                             truncated.append(dict(file=public_member, bytes=opened.st_size, kept=kept, omitted=omitted))
+                        return public_member, opened.st_size
 
                 step = "收 Impactor 登录记录"
                 # Impactor 窗口里登录 Apple ID 的记录（logs/impactor-gui.log，0004 补丁写）+ 数据目录里改服务器的 anisette-v3-url：
@@ -3960,7 +3994,7 @@ def diagnostics(c):
 
                 step = "读日志与任务记录"
                 truncated = []
-                changed = []   # 导出期间一直在换、跳过的（#917）
+                changed = []   # 列到打开之间被换掉、跳过的目录（#917；文件先开再判，不会进这里）
                 budget_skipped = []   # 整包预算放不下、跳过的成员（DIAGNOSTIC_ZIP_BUDGET）
                 time_skipped = []   # 打包时间用完、跳过或只收了前一段的成员
                 time_step = []   # 时间用完时正收到哪一步
@@ -3996,12 +4030,8 @@ def diagnostics(c):
                 job_writes = []   # 选进来的任务记录（新的在前）：日志之后才写（DIAG_LOG_TIER）
                 if roots["jobs"] is not None:
                     records = []
-                    for name in (winproc.listdir(roots["jobs"]) if os.name == "nt" else os.listdir(roots["jobs"])):
+                    for name, info in listing(roots["jobs"]):
                         if name.endswith(".json") and not name.endswith(".request.json"):
-                            try:
-                                info = winproc.stat_at(name, roots["jobs"]) if os.name == "nt" else os.stat(name, dir_fd=roots["jobs"], follow_symlinks=False)
-                            except OSError:
-                                continue
                             records.append((info.st_mtime, name))
                     records.sort(reverse=True)
                     job_total = len(records)
@@ -4036,9 +4066,7 @@ def diagnostics(c):
                 session_tasks = {one["task"].lower() for one in sessions}
 
                 def logs(directory_fd, relative="", owner=None):
-                    found = []   # 新的在前：时间 / 整包预算不够时丢的是旧的
-                    for name in sorted(winproc.listdir(directory_fd) if os.name == "nt" else os.listdir(directory_fd)):
-                        found.append((name, winproc.stat_at(name, directory_fd) if os.name == "nt" else os.stat(name, dir_fd=directory_fd, follow_symlinks=False)))
+                    found = sorted(listing(directory_fd))   # 新的在前：时间 / 整包预算不够时丢的是旧的
                     for name, info in sorted(found, key=lambda x: -x[1].st_mtime):
                         c.check()
                         member = relative + name
@@ -4049,6 +4077,8 @@ def diagnostics(c):
                             skipped_logs[0] += 1
                             continue
                         if stat.S_ISDIR(info.st_mode):
+                            if os.name == "nt":   # 列目录拿不到卷号 / 文件号：子目录（少）单独查一次，下面比对列到打开之间换没换
+                                info = winproc.stat_at(name, directory_fd)
                             child = winproc.open_dir_nofollow(name, directory_fd) if os.name == "nt" else os.open(name, flags, dir_fd=directory_fd)
                             try:
                                 opened = child.info if os.name == "nt" else os.fstat(child)
@@ -4319,6 +4349,10 @@ def diagnostics(c):
                 if selected and not any(one["log"] for one in sessions):
                     manifest["gameSessions"]["note"] = "无本款日志"  # 非玩家句
                 manifest["jobs"] = dict(total=job_total, included=included, limit=DIAG_JOBS, failedLimit=DIAG_FAILED, packGamesLimit=DIAG_PACK_GAMES, omittedLogs=skipped_logs[0])   # 任务记录共几个、收了几个（含没结束的）、省掉的任务日志数
+                ms = lambda x: max(0, int(x * 1000))   # 各段向下取整、总数向上取整：三段之和不会因取整超过总数
+                manifest["timing"] = dict(totalMs=-int(-(time.perf_counter() - started) * 1000 // 1), listMs=ms(timing["list"]),
+                                          redactMs=ms(timing["redact"]), writeMs=ms(timing["write"]),
+                                          slowest=[dict(file=f, ms=ms(x), bytes=b) for x, f, b in slowest])
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             # 身份在写完、落盘后再取（仍握着句柄，防调包不变）：exFAT / FAT 上新文件写入数据分到存储后 inode 号会变，
             #   建文件时取的身份必然对不上（诊断包存到 exFAT 盘上一律报「临时文件在导出期间发生变化」）
