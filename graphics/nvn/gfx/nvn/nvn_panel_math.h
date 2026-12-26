@@ -91,17 +91,20 @@ static inline int nvn_panel_full_source(int w, int h, int actual_w, int actual_h
 // only a single change in this leading vector and an identical remainder.
 // The source and the replacement must describe the same canvas expansion.
 static inline int nvn_panel_extent_only(const void *src, const void *dst, size_t bytes,
-                                        unsigned h, unsigned grown) {
-    if (!src || !dst || bytes < 16 || !h || grown <= h) return 0;
+                                        unsigned extent, unsigned grown, int wider) {
+    if (!src || !dst || bytes < 16 || !extent || grown <= extent) return 0;
     float a[4], b[4];
     memcpy(a,src,sizeof a); memcpy(b,dst,sizeof b);
     unsigned i = a[0] >= 1 ? 0 : 2, j = i^2u;
-    float w = a[i], y = a[i+1], height = b[i+1];
-    if (!(w >= 16 && w <= 16384 && y >= 8 && y <= 16384 && height > y && height <= 16384) ||
-        w != b[i] || w != floorf(w) || y != floorf(y) || height != floorf(height) ||
-        !nvn_panel_full_source((int)w,(int)y,(int)w,(int)height,h,grown)) return 0;
-    if (!(fabsf(w*a[j]-1) < .0001f && fabsf(w*b[j]-1) < .0001f &&
-          fabsf(y*a[j+1]-1) < .0001f && fabsf(height*b[j+1]-1) < .0001f)) return 0;
+    unsigned axis = wider ? i : i+1;
+    float w = a[i], h = a[i+1], after = b[axis];
+    if (!(w >= 16 && w <= 16384 && h >= 180 && h <= 16384 &&
+          after > a[axis] && after <= 16384) ||
+        a[axis^1u] != b[axis^1u] || w != floorf(w) || h != floorf(h) || after != floorf(after) ||
+        (int)w*9 != (int)h*16 ||
+        fabs((double)after*extent - (double)grown*a[axis]) > extent) return 0;
+    if (!(fabsf(w*a[j]-1) < .0001f && fabsf(b[i]*b[j]-1) < .0001f &&
+          fabsf(h*a[j+1]-1) < .0001f && fabsf(b[i+1]*b[j+1]-1) < .0001f)) return 0;
     return bytes == 16 || !memcmp((const uint8_t *)src+16,(const uint8_t *)dst+16,bytes-16);
 }
 
