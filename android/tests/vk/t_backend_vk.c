@@ -13288,19 +13288,6 @@ int main(int argc, char **argv) {
         return g_fail ? 1 : 0;
     }
 #endif
-    if (argc > 2 && !strcmp(argv[2], "--index-only")) {
-        g_desc.host_device = &g_dev;
-        g_desc.app_label = "index-test";
-        if (!open_backend()) return 1;
-        t31_vertex_format_caps();
-        c36_40(argv[1]);
-        nvn_gpu_err e;
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C36–C40 close：%d %s", e.rc.code, e.why);
-        c977_divisor_guard_cases(argv[1]);
-        s2a_vk_device_destroy(&g_dev, 1);
-        printf("C36–C40 index failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
     if (argc > 2 && !strcmp(argv[2], "--high-binding")) {   // 只跑绑定号 ≥ 256 的布局用例（默认档里也跑）；给红 / 绿取证用
         memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "high-binding-test";
         t_high_binding(argv[1]);
@@ -13321,21 +13308,6 @@ int main(int argc, char **argv) {
         CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C59w close %s", e.why);
         CHECK(!s2a_vk_device_destroy(&g_dev, 1), "C59w destroy");
         printf("C59w alias sync failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--compute-warm-core")) {
-        g_desc.host_device = &g_dev;
-        g_desc.app_label = "compute-warm-test";
-        g_bcdec_prewarm_off = 1;   // 同默认档 C44–C55 组：BC 解码预热不许进 C55 的计数窗口
-        if (!open_backend()) {
-            s2a_vk_device_destroy(&g_dev, 1);
-            return 1;
-        }
-        c55_compute(argv[1]);
-        nvn_gpu_err e = {0};
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C55 close %s", e.why);
-        CHECK(!s2a_vk_device_destroy(&g_dev, 1), "C55 destroy");
-        printf("C55 compute warm failures=%d\n", g_fail);
         return g_fail ? 1 : 0;
     }
 #ifdef S2A_LAND_READBACK_TEST
@@ -13404,31 +13376,6 @@ int main(int argc, char **argv) {
         nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "GPU deswizzle close %s", e.why);
         printf("GPU_DESWIZZLE failures=%d\n", g_fail);
         s2a_vk_device_destroy(&g_dev, 1); return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--ds-upload-only")) {   // 只跑 C1581K（默认档里也跑）；给红 / 绿 / 负控取证用
-        memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        c1581k_ds_upload(argv[1]);
-        printf("C1581K failures=%d\n", g_fail);
-        s2a_vk_device_destroy(&g_dev, 1);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--stencil8-only")) {   // 只跑 C1581O（默认档里也跑）；给红 / 绿 / 负控取证用
-        memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        if (!open_backend()) return 1;
-        c1581o_stencil8(argv[1]);
-        nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C1581O close %s", e.why);
-        printf("C1581O failures=%d\n", g_fail);
-        s2a_vk_device_destroy(&g_dev, 1);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--c63-same-view")) {   // 只跑 C63c（默认档里也跑）；给「红在被修的那一处」取证用
-        memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        if (!open_backend()) return 1;
-        c63c_desc_array_same_view(argv[1]);
-        nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C63c close %s", e.why);
-        printf("C63SAMEVIEW failures=%d\n", g_fail);
-        s2a_vk_device_destroy(&g_dev, 1);
-        return g_fail ? 1 : 0;
     }
     if (getenv("S2A_TEST_PLC_ONLY") && argc > 1) {   // 开发时只跑 C89（run.sh 不设这个变量）
         memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
@@ -13578,24 +13525,6 @@ int main(int argc, char **argv) {
         s2a_vk_device_destroy(&g_dev, 1);
         return g_fail ? 1 : 0;
     }
-    if (argc > 2 && !strcmp(argv[2], "--clear-att-only")) {
-        if (!open_backend()) return 1;
-        t11b_clear_att_image_outside(argv[1]);
-        nvn_gpu_err ce = {0};
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &ce)), "clear_att_image close：%s", ce.why);
-        s2a_vk_device_destroy(&g_dev, 1);
-        printf("CLEAR_ATT failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--host-size-only")) {
-        if (!open_backend()) return 1;
-        t_host_size_storage();
-        nvn_gpu_err ce = {0};
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &ce)), "host_w/h close：%s", ce.why);
-        s2a_vk_device_destroy(&g_dev, 1);
-        printf("HOST_SIZE failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
     if (argc > 2 && !strcmp(argv[2], "--sampler-minmax-only")) {
         if (!open_backend()) return 1;
         c976r_reduction(argv[1]);
@@ -13653,7 +13582,10 @@ int main(int argc, char **argv) {
     CHECK(caps.max_sets > 0 && caps.max_buf_bytes > 0, "caps 限值没有填");
     CHECK(caps.caps_id[0] | caps.caps_id[1] | caps.caps_id[15], "caps_id 全 0");
     CHECK(nvn_gpu_format_caps(0x1) != 0, "format_caps 对 R8 无能力位");   // NVN_FORMAT_R8
-    if (argc > 2 && !strcmp(argv[2], "--gs-compiler")) t_gs_compiler_pixels(argv[1]);
+    // argv[1] 始终是通用着色器目录（前面的共用段要用）；编译器链产物另给 argv[3]
+    if (argc > 2 && !strcmp(argv[2], "--gs-compiler")) {
+        if (argc > 3) t_gs_compiler_pixels(argv[3]); else CHECK(0, "--gs-compiler 要第三个参数：编译器链产物目录");
+    }
     else { t_gs_pixels(argv[1]); t_gs_tstrip_pixels(argv[1]); }
     { nvn_gpu_err eg; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &eg)), "GS fixture close: %d %s", eg.rc.code, eg.why); }
     if (argc > 2 && (!strcmp(argv[2], "--gs-only") || !strcmp(argv[2], "--gs-compiler"))) {

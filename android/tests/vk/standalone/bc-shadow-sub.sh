@@ -110,6 +110,7 @@ for mutation in default-off restore-whole-size drop-batch-copy-soff drop-readbac
     cp "$repo/android/native/nvn/backend_vulkan_bc_batch.inc" "$mdir/backend_vulkan_bc_batch.inc"
     python3 - "$mdir" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 mdir = Path(sys.argv[1])
 mut = sys.argv[2]
@@ -132,7 +133,7 @@ elif mut == "drop-readback-soff":
 elif mut == "skip-free-return":
     old = 'bc_shsub_free(t->bc_soff, t->bc_slen, t->bc_sblk);'
     new = '(void)bc_shsub_free;'
-assert s.count(old) == 1, mut
+need(s, old, mut)
 p.write_text(s.replace(old, new))
 PYM
     compile -I "$mdir"

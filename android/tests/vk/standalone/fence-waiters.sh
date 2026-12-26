@@ -10,6 +10,7 @@ for d in android/tests/vkhost build/c883-ndk graphics/nvn graphics/nvn/replay gr
 for case in base threshold minimum failure device stop; do
     python3 - "$case" > "$out/fence_subject.inc" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 s = Path("android/native/nvn/backend_vulkan.c").read_text()
 cases = {
@@ -21,9 +22,10 @@ cases = {
 }
 if sys.argv[1] != "base":
     old, new = cases[sys.argv[1]]
-    assert s.count(old) == 1
+    need(s, old, 'fence-waiters.sh')
     s = s.replace(old, new)
     if sys.argv[1] == "stop":
+        need(s, "if (g.closing || g.stop) {", 'fence-waiters.sh stop')
         s = s.replace("if (g.closing || g.stop) {", "if (g.closing) {")
 print(s)
 PY

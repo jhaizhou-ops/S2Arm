@@ -78,9 +78,10 @@ trap 'rm -rf "$mut_dir"' EXIT
 # 负对照 1：撤掉 seg_give_cmd 预重置，预期 on dq=1 精确拦截
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_dir/m1.c" <<'PY'
 import pathlib, sys
+from mutate import need
 src = pathlib.Path(sys.argv[1]).read_text()
 needle = "if (reuse_cmd && g_seg_cmd_prereset) {"
-assert needle in src, "missing m1 anchor"
+need(src, needle, "missing m1 anchor")
 pathlib.Path(sys.argv[2]).write_text(src.replace(needle, "if (0 && reuse_cmd && g_seg_cmd_prereset) {", 1))
 PY
 build_bin "$mut_dir/m1.c" "$mut_dir/test_m1"
@@ -99,9 +100,10 @@ echo "【负对照结束】seg-cmd-prereset M1 被精准拦截（rc=${rc1}）"
 # 负对照 2：撤掉 finish_cmd(executed=1) raw_retire 直调销毁，预期 on dq=1 零 drain 断言拦截
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_dir/m2.c" <<'PY'
 import pathlib, sys
+from mutate import need
 src = pathlib.Path(sys.argv[1]).read_text()
 needle = "const int raw_retire = executed && g_seg_cmd_prereset;"
-assert needle in src, "missing m2 anchor"
+need(src, needle, "missing m2 anchor")
 pathlib.Path(sys.argv[2]).write_text(src.replace(needle, "const int raw_retire = 0;", 1))
 PY
 build_bin "$mut_dir/m2.c" "$mut_dir/test_m2"

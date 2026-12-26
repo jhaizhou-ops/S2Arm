@@ -72,6 +72,7 @@ for mutant in writeback omit-uncertain lib-only no-retired no-direct; do
     cp "$backend/backend_vulkan.c" "$backend/backend_vulkan_device_lost.inc" "$copy/"
     python3 - "$copy" "$mutant" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 root, mutant = Path(sys.argv[1]), sys.argv[2]
@@ -100,7 +101,7 @@ else:   # 改前口径：只记出包预编库程序，整局现编时报告点�
     old = "    if (p == c->loss_last_pipe || c->loss_programs_truncated) return;"
     new = "    if (!p->lib_stages || p == c->loss_last_pipe || c->loss_programs_truncated) return;"
 text = source.read_text()
-assert text.count(old) == 1, (mutant, old)
+need(text, old, (mutant, old))
 source.write_text(text.replace(old, new))
 PYM
     build "$out/$mutant-test" "$copy"
