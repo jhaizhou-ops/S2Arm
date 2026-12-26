@@ -92,6 +92,7 @@ int nvn_vk_pipe_demand_cold_kick(const nvn_gpu_pipe_desc *, const uint8_t[32], c
 int nvn_vk_cold_guard_auto(nvn_gpu_cmd, nvn_gpu_cmd, nvn_gpu_pipe, nvn_gpu_pipe,
                            const nvn_gpu_draw_args *, const struct nvn_gpu_cold_domain *) __attribute__((weak));
 int nvn_vk_cold_guard_draw(nvn_gpu_cmd, const nvn_gpu_draw_args *) __attribute__((weak));
+void nvn_vk_noatt_draw_note(const nvn_gpu_pipe_desc *) __attribute__((weak));   // 后端：无附件开不了通道的这一笔，记下着色器与状态（只后端 nvk 有）
 uint32_t nvn_vk_vattr_scaled_ok_mask(void) __attribute__((weak));
 int nvn_vattr_must_cpu_decode(uint32_t fmt) __attribute__((weak));
 int nvn_vattr_cpu_decode(uint32_t fmt, const uint8_t *src, float out[4]) __attribute__((weak));
@@ -4163,6 +4164,11 @@ compared_textures:
         cold_active = cold_prepare(c, &recipe, &direct);
     }
     if (!rp_pass_begin(c)) {
+        if (rp_pass_last_fail_noext && nvn_vk_noatt_draw_note && rp_pass_last_fail_noext()) {   // 无附件、拿不到尺寸被跳过的一笔：着色器键 + 管线状态进日志，SPIR-V 点名取回
+            const nvn_gpu_pipe_desc nd = replay_pipe_desc(&rp_S, g_prog, rt, prim, quads, zattr, zstream, &vp.decoded, clip_neg1,
+                                                          color_write_mask, 0, 0, g_layer_cur, 1, rec);
+            nvn_vk_noatt_draw_note(&nd);
+        }
         if (sparse0 != sparse_epoch()) sparse_skip(0); else skip("pass_begin_failed", rec);
         goto draw_done;
     }

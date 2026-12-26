@@ -1273,6 +1273,7 @@ static void pass_land_full(nvn_gpu_cmd c, nvn_gpu_pass_desc *d, int color,
     else { d->depth.load = NVN_GPU_LOAD_LOAD; d->stencil.load = NVN_GPU_LOAD_LOAD; }
     rp_dirty_all();
 }
+static int g_pass_fail_noext;   // 最近一次 rp_pass_begin 因「无附件、拿不到尺寸」开不了（#3545 首帧黑屏：要那一笔的着色器与状态）
 // RM-24：开通道失败（rp_draw 报 pass_begin_failed）时是哪个附件的视图没取到。前 6 次各打一行红字，只在失败路径上走。
 static void pass_fail_note(const char *what, int slot, int kind, const tex_t *t) {
     static int said; if (said >= 6) return; said++;
@@ -1541,6 +1542,7 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
             P.na_from_rt = 1;
         } else if (!noatt_extent(&d.w, &d.h)) {   // 会话里还没开过任何目标、也没视口 / 裁剪：拿不到「整张目标」。红行带计数（首次之后每到 2 的幂再报一次）
             rp_view_pin_end();
+            g_pass_fail_noext = 1;   // rp_draw 据此把这一笔的着色器与状态交给后端记下（rp_pass_last_fail_noext）
             const uint64_t n = nvn_unimpl("pass", "no_attachment_no_extent", NULL);
             if (n > 1 && !(n & (n - 1))) { char b[200]; snprintf(b, sizeof b, "无附件绘制没有视口 / 裁剪、会话里也没开过目标，拿不到尺寸：累计丢了 %llu 笔", (unsigned long long)n); nvn_plat_log(NVN_PLAT_LOG_RED, "pass", b); }
             return 0;
@@ -1741,7 +1743,8 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
     if (!(mf ? g_fl_state_keep : nvn_plat_flag("nvk_state_keep", 1))) rp_dirty_all();   // 旧行为：通道边界 = 状态边界，已发给后端的管线 / 动态状态 / 绑定全部重发
     return 1;
 }
-int rp_pass_begin(nvn_gpu_cmd c) { P.ds_draw_open = 1; const int r = pass_begin_colors(c, P.want_colors, P.want_layered, 0); P.ds_draw_open = 0; return r; }
+int rp_pass_last_fail_noext(void) { return g_pass_fail_noext; }
+int rp_pass_begin(nvn_gpu_cmd c) { g_pass_fail_noext = 0; P.ds_draw_open = 1; const int r = pass_begin_colors(c, P.want_colors, P.want_layered, 0); P.ds_draw_open = 0; return r; }
 // 绘制前调（rp_pass_prepare_draw 之前）：这一笔的程序写不写层号。开着的通道分层与否和它不同就收掉重开
 // （同 iOS nvn_mtl.m draw：g_pass.layered != g_rp_layered 时 rp_end）。不写层号的绘制不进分层通道：
 // 分层通道里没写层号的图元一律落第 0 层，结果相同，但只为写层号的程序付多层帧缓冲的代价。

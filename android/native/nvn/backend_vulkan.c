@@ -89,6 +89,7 @@ void nvn_vk_pd_non_replay_submit(void) {
 #include "nvn_vk_pipe_diag.h"     // 计算管线现建慢行的文本（带阶段键与出库标记）
 #include "nvn_vk_spv_dump.h"      // 诊断：按程序键导出交给驱动的 SPIR-V（nvk_spv_dump，缺省关）
 #include "nvn_vk_pipe_note.h"     // 建图形管线致命注记里的管线状态摘要
+#include "nvn_vk_fatal_mark.h"    // 驱动建管线必崩的安全阀 + 出事着色器取回（标记文件在缓存目录）
 #include "nvn_vk_driver_cache.h"   // 驱动管线缓存的落盘文件层（见「驱动管线缓存」一节）
 #include "nvn_vk_gfx_warm.h"
 #include "nvn_fmt_info.h"
@@ -199,7 +200,37 @@ extern uint32_t nvn_tex_level_gobs(const nvn_texdesc *, unsigned) __attribute__(
 extern const char *nvk_shader_cs_lib_note(const uint8_t key[8]) __attribute__((weak));   // 计算阶段键没走出包预编库的原因（诊断，gfx_plat/nvk_shader.c；苹果侧没有这个符号）
 extern void s2a_fatal_note(const char *text) __attribute__((weak));   // 本线程现场注记（runtime/src/crash_android_fatal.inc；只编后端的宿主夹具没有这个符号）
 extern void s2a_fatal_note_blob(const void *p, size_t n) __attribute__((weak));   // 注记附件：本线程致命时把交给驱动的 SPIR-V 跟在致命行后写进会话日志（同上）
-extern void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute) __attribute__((weak));   // 最近绑定的管线环（runtime/src/crash_android_fatal.inc）：任何线程的致命行尾带 recent=
+extern void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute) __attribute__((weak));
+#if !defined(__APPLE__)
+// Mach-O 的弱引用也要链接时找得到定义（ELF 找不到就是空指针）；这个符号只在安卓 / 鸿蒙运行时里，macOS 上只编后端的单测夹具链不过，故苹果侧不引用
+extern void s2a_log_text(const char *line) __attribute__((weak));   // 宿主日志一行（runtime logcap.c）：玩家包里普通 nvn_plat_log 行进不了宿主日志 / 诊断包
+#endif
+// 驱动建管线必崩的安全阀（nvn_vk_fatal_mark.h）：标记文件跟管线缓存同目录，plc_open 时打开
+static struct nvk_fm g_fm = NVK_FM_INIT;
+static void fm_log(int red, const char *line) {
+    if (red) nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);
+#if !defined(__APPLE__)
+    else if (s2a_log_text) s2a_log_text(line);
+#endif
+    else nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+}
+static uint64_t key8_u64(const uint8_t k[8]) { uint64_t v = 0; for (unsigned i = 0; i < 8; ++i) v = (v << 8) | k[i]; return v; }
+// 运行时致命处理（runtime/src/crash_android_fatal.inc）在信号处理里弱引用调：本线程正在建管线就记下崩的槽
+void s2a_vk_fatal_mark(void);
+void s2a_vk_fatal_mark(void) { nvk_fm_crash(&g_fm); }
+// 诊断注入（只在调试构建：正式构建带 -DNDEBUG，pack/targets/android/package.py 核过；开关 nvk_fatal_inject=N 也只有调试入口开着才读得到）：
+//   名单还空时，本局第 N 次预热建管线在驱动调用前照驱动崩法读空指针，模拟「建这一对时驱动崩」，走真实的致命处理与标记。
+//   名单不空就不再注入：下一局看名单那一对被跳过、别的照建。
+static void fm_inject(void) {
+#ifndef NDEBUG
+    static _Atomic unsigned n_warm;
+    const int at = nvn_plat_flag("nvk_fatal_inject", 0);
+    if (at <= 0 || g_fm.f.nlist) return;
+    if (atomic_fetch_add(&n_warm, 1u) + 1u != (unsigned)at) return;
+    nvk_fm_logf(fm_log, 1, "诊断注入：第 %d 次预热建管线，模拟驱动崩溃", at);
+    *(volatile uint32_t *)(uintptr_t)0x1c8 = 0;
+#endif
+}   // 最近绑定的管线环（runtime/src/crash_android_fatal.inc）：任何线程的致命行尾带 recent=
 extern int nvn_gob_switch2 __attribute__((weak));
 static struct {
     VkDescriptorSetLayout dsl;
@@ -4297,6 +4328,12 @@ static void plc_open(const char *dir) {
     g_plc_miss_log = nvn_plat_flag("nvk_pipe_miss_log", 0);
     __atomic_store_n(&g_plc_miss_logged, 0, __ATOMIC_RELAXED);
     memcpy(g_plc_uuid, g.dev->properties.pipelineCacheUUID, sizeof g_plc_uuid);
+    {   // 安全阀标记放缓存目录旁的 <dir>.valve/，不看缓存开关（缓存关着驱动照样会崩）
+        struct nvk_fm_drv drv = {.vendor = g.dev->properties.vendorID, .device = g.dev->properties.deviceID,
+                                 .version = g.dev->properties.driverVersion};
+        memcpy(drv.uuid, g.dev->properties.pipelineCacheUUID, sizeof drv.uuid);
+        nvk_fm_open(&g_fm, dir, &drv, fm_log);
+    }
     if (g.dynrender || g.gpl_eds) {
         // 动态渲染 / EDS：按 (dynrender, gpl_eds, gpl_stage_sets) 独立隔离管线缓存域（eds-v3 与旧 blob 干净隔离），防止开关切换串用缓存。
         const char *tag = (g.dynrender && g.gpl_eds)
@@ -8026,6 +8063,10 @@ static nvn_gpu_rc shader_modules_create(const struct nvn_gpu_shader_s *sh, VkSha
                                          struct shader_modules *m, nvn_gpu_err *err) {
     const int plain = m != &sh->modules;
     nvk_spv_dump(sh->src_key, sh->stage, plain ? "plain" : "base", ci.pCode, ci.codeSize);
+    if (!plain && nvk_fm_cap_take(&g_fm, key8_u64(sh->src_key))) {   // 安全阀 / 无附件绘制点名的程序：最终 SPIR-V 进宿主日志（每把键只取一次）
+        static const char *const lab[] = {"vs", "fs", "gs", "tcs", "tes", "cs"};
+        nvk_fm_spv_dump(fm_log, (unsigned)sh->stage < 6 ? lab[sh->stage] : "sh", key8_u64(sh->src_key), ci.pCode, ci.codeSize);
+    }
     VkShaderModule mod = VK_NULL_HANDLE;
     VkResult vr = vkCreateShaderModule(g.d, &ci, NULL, &mod);
     if (vr != VK_SUCCESS)
@@ -9688,6 +9729,7 @@ static nvn_gpu_rc late_depth_module(struct nvn_gpu_shader_s *sh, struct nvn_vk_b
 #include "backend_vulkan_gpl.inc"
 
 // 驱动编译现场注记（crash_android_fatal.inc s2a_fatal_note）：驱动在建管线时崩（#2464 高通 libllvm-qgl.so），致命行带出各阶段程序键
+static _Thread_local char t_pipe_note[640];   // 本线程最近一次建管线注记的原文（安全阀标记里存一份，下一局记名单时打出来）
 static void pipe_fatal_note(const char *kind, const nvn_gpu_stage_desc *st, unsigned n, const nvn_gpu_pipe_desc *d) {
     static const char *const names[5] = {"vs", "fs", "gs", "tcs", "tes"};
     char b[640]; int o = snprintf(b, sizeof b, "%s", kind);   // 640 = crash_android_fatal.inc 的 S2A_FATAL_NOTE_LEN
@@ -9704,6 +9746,7 @@ static void pipe_fatal_note(const char *kind, const nvn_gpu_stage_desc *st, unsi
                  atomic_load_explicit(&g_pipe_feedback, memory_order_relaxed) == NVK_PIPE_FEEDBACK_ON && (n > 1 || compute_feedback_safe()));
     // 图形管线再带管线状态摘要（nvn_vk_pipe_note.h）：Mali 族建图形管线崩的着色器本身分不出来，要比崩 / 不崩两边交给驱动的状态
     if (d && o > 0 && (size_t)o + 1 < sizeof b) { b[o++] = ' '; nvk_pipe_state_note(b + o, sizeof b - (size_t)o, d); }
+    memcpy(t_pipe_note, b, sizeof t_pipe_note);
     if (s2a_fatal_note) s2a_fatal_note(b);
 }
 // 程序键 8 字节按日志里的写法（逐字节十六进制，同 pipe_fatal_note）拼成一个 64 位数
@@ -9711,6 +9754,26 @@ static uint64_t sh_key64(const struct nvn_gpu_shader_s *sh) {
     uint64_t v = 0;
     if (sh) for (unsigned k = 0; k < sizeof sh->src_key; ++k) v = (v << 8) | sh->src_key[k];
     return v;
+}
+// 回放层：这一笔无附件、拿不到尺寸，通道开不了被跳过（#3545 首帧黑屏，no_attachment_no_extent）。每局前 4 个不同的程序对各打一行
+//   （程序键 + 管线状态摘要），并把两把键记进安全阀的「待取回」：哪一局装载到就把最终 SPIR-V 写进宿主日志。
+void nvn_vk_noatt_draw_note(const nvn_gpu_pipe_desc *d);
+void nvn_vk_noatt_draw_note(const nvn_gpu_pipe_desc *d) {
+    static _Atomic uint64_t seen[4][2];
+    static _Atomic unsigned nseen;
+    if (!d) return;
+    const uint64_t vs = sh_key64(d->st[NVN_GPU_SH_VS].sh), fs = sh_key64(d->st[NVN_GPU_SH_FS].sh);
+    const unsigned n = atomic_load(&nseen);
+    for (unsigned i = 0; i < n && i < 4; ++i) if (atomic_load(&seen[i][0]) == vs && atomic_load(&seen[i][1]) == fs) return;
+    const unsigned k = atomic_fetch_add(&nseen, 1u);
+    if (k >= 4) return;
+    atomic_store(&seen[k][0], vs); atomic_store(&seen[k][1], fs);
+    char st[480];
+    nvk_pipe_state_note(st, sizeof st, d);
+    nvk_fm_logf(fm_log, 1, "无附件绘制拿不到尺寸被跳过：vs=%016llx fs=%016llx %s（两把键记进待取回，装载到就把 SPIR-V 写进日志）",
+                (unsigned long long)vs, (unsigned long long)fs, st);
+    nvk_fm_cap_add(&g_fm, vs);
+    nvk_fm_cap_add(&g_fm, fs);
 }
 // 真换管线时记进最近绑定的管线环（Mali 甲族：GPU 执行期出错、驱动在别的线程崩，建管线时的 doing= 带不出来）
 static void pipe_ring_note(const nvn_gpu_stage_desc *st, int compute) {
@@ -10131,6 +10194,16 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     const uint64_t t_build0 = now_ns();   // 长帧行：建成才记（note_sync_pipeline）
     *out = NULL;
     if (compile_required) *compile_required = 0;
+    // 安全阀（nvn_vk_fatal_mark.h）：上一局建这一对时驱动原生崩溃、记进了本驱动名单 → 预热不建（绘制路径照建，建成 / 失败在下面打一行）
+    const int fm_warm = t_warm_scope || canon != PIPE_RUNTIME;
+    const uint64_t fm_vs = sh_key64(d->st[NVN_GPU_SH_VS].sh), fm_fs = sh_key64(d->st[NVN_GPU_SH_FS].sh);
+    const int fm_li = nvk_fm_listed(&g_fm, fm_vs, fm_fs);
+    if (fm_li >= 0 && fm_warm) {
+        if (nvk_fm_once(&g_fm.hit_logged[fm_li]))
+            nvk_fm_logf(fm_log, 1, "建管线安全阀：预热跳过名单里的 vs=%016llx fs=%016llx（上一局建它时驱动原生崩溃）",
+                        (unsigned long long)fm_vs, (unsigned long long)fm_fs);
+        return fail(err, NVN_GPU_E_UNSUPPORTED, "建管线安全阀：名单里的程序对，预热不建");
+    }
     const nvn_gpu_pipe_desc *requested = d;
     nvn_gpu_pipe_desc normalized;
     if (!pipe_msaa_normalize(d, &normalized)) return fail(err, NVN_GPU_E_UNSUPPORTED, "msaa_pipeline_samples: 附件格式没有共同支持的采样数");
@@ -10486,6 +10559,8 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     if (want_feedback) gp.pNext = &feedback_info;
     const uint64_t pl_t0 = now_ns();   // 驱动编译管线是同步的：超过 3 毫秒就打一行（走路/进新场景时会集中出现）
     pipe_fatal_note("pipe", d->st, 5, d);   // GPL 链接与普通建管线都在驱动里编着色器
+    const int fm_slot = nvk_fm_begin(&g_fm, fm_warm ? NVK_FM_WARM : NVK_FM_DRAW, fm_vs, fm_fs, t_pipe_note);
+    if (fm_warm && fm_slot >= 0) fm_inject();
     const char *create_op = "vkCreateGraphicsPipelines";
     int create_error = NVN_GPU_E_COMPILE;
     VkResult gvr = VK_SUCCESS;
@@ -10577,6 +10652,10 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
             first_use_slow_note(d, w1 - w0, c1 - c0, others, canon_others, want_feedback ? &feedback : NULL);
     }
     if (s2a_fatal_note) s2a_fatal_note(NULL);
+    nvk_fm_end(&g_fm, fm_slot);
+    if (fm_li >= 0 && nvk_fm_once(&g_fm.draw_logged[fm_li]))   // 名单里的对在绘制路径按真实状态整管线建：建成 / 失败都要进诊断
+        nvk_fm_logf(fm_log, 1, "建管线安全阀：绘制路径整管线建名单里的 vs=%016llx fs=%016llx：%s（%s %d）",
+                    (unsigned long long)fm_vs, (unsigned long long)fm_fs, gvr == VK_SUCCESS ? "建成" : "失败", pipe_vk_res_name(gvr), (int)gvr);
     const uint64_t wall_ns = now_ns() - pl_t0;
     if (cache_probe && gvr == VK_PIPELINE_COMPILE_REQUIRED) {
         if (compile_required) *compile_required = 1;
@@ -10729,6 +10808,15 @@ nvn_gpu_rc nvn_gpu_vk_gpl_warm_parts(const nvn_gpu_pipe_desc *d, unsigned part_m
     if (!d->st[NVN_GPU_SH_VS].sh) want &= ~NVN_GPU_GPL_WARM_PRE;
     if (!d->st[NVN_GPU_SH_FS].sh) want &= ~NVN_GPU_GPL_WARM_FS;
     if (!want) goto done;
+    const uint64_t fm_vs = sh_key64(d->st[NVN_GPU_SH_VS].sh), fm_fs = sh_key64(d->st[NVN_GPU_SH_FS].sh);
+    const int fm_li = nvk_fm_listed(&g_fm, fm_vs, fm_fs);
+    if (fm_li >= 0) {   // 安全阀：名单里的对预热不建（同 pipe_build_flagged）
+        if (nvk_fm_once(&g_fm.hit_logged[fm_li]))
+            nvk_fm_logf(fm_log, 1, "建管线安全阀：预热跳过名单里的 vs=%016llx fs=%016llx（上一局建它时驱动原生崩溃）",
+                        (unsigned long long)fm_vs, (unsigned long long)fm_fs);
+        result = fail(err, NVN_GPU_E_UNSUPPORTED, "建管线安全阀：名单里的程序对，预热不建");
+        goto done;
+    }
 
     for (int st = 0; st < 5; st++) {
         if (!d->st[st].sh) continue;
@@ -10813,6 +10901,9 @@ nvn_gpu_rc nvn_gpu_vk_gpl_warm_parts(const nvn_gpu_pipe_desc *d, unsigned part_m
     dummy_ri.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
 
     int compiled_any = 0;
+    pipe_fatal_note("gplwarm", d->st, 5, d);   // 预热建子库也在驱动里编着色器：致命行带出是哪一对
+    const int fm_slot = nvk_fm_begin(&g_fm, NVK_FM_WARM, fm_vs, fm_fs, t_pipe_note);
+    if (fm_slot >= 0) fm_inject();
     if (want & NVN_GPU_GPL_WARM_PRE) {
         struct gpl_ref ref = {0};
         int missed = 0;
@@ -10839,6 +10930,8 @@ nvn_gpu_rc nvn_gpu_vk_gpl_warm_parts(const nvn_gpu_pipe_desc *d, unsigned part_m
     }
     if (compiled_any) plc_created();
 cleanup:
+    if (s2a_fatal_note) s2a_fatal_note(NULL);
+    nvk_fm_end(&g_fm, fm_slot);
     if (destroy_pre && pre_layout) vkDestroyPipelineLayout(g.d, pre_layout, NULL);
     if (destroy_fs && fs_layout)   vkDestroyPipelineLayout(g.d, fs_layout, NULL);
 done:
