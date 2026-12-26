@@ -4132,7 +4132,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
                             for (int r = 0; r < 8 && r < ndbk; r++) {
                                 int best = r; for (int k = r + 1; k < ndbk; k++) if (dbk[k].ns > dbk[best].ns) best = k;
                                 if (best != r) { __typeof__(dbk[0]) t = dbk[r]; dbk[r] = dbk[best]; dbk[best] = t; }
-                                o += (size_t)snprintf(l2 + o, sizeof l2 - o, "%s#%d spv=%016llx key=%016llx %ux%ux%u%s%s%s%s pre=%u：%u次 %.1fms(均%.2f/最大%.2f)",
+                                o += (size_t)snprintf(l2 + o, sizeof l2 - o, "%s#%d spv=%016llx shader=%016llx %ux%ux%u%s%s%s%s pre=%u：%u次 %.1fms(均%.2f/最大%.2f)",
                                     r ? "；" : "", r + 1, (unsigned long long)dbk[r].digest, (unsigned long long)dbk[r].src_key,
                                     dbk[r].x, dbk[r].y, dbk[r].z,
                                     dbk[r].ind ? "[ind]" : "", dbk[r].dirty ? "[dirty]" : "", dbk[r].half ? "[half]" : "", dbk[r].xfer_bar ? "[bar]" : "",
@@ -11110,7 +11110,7 @@ int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, const uint8_t identity[32
             uint64_t stable_hash = 0;
             int warm_state = nvk_pipe_warm_miss_key ? nvk_pipe_warm_miss_key(d, identity, &stable_hash) : -1;
             s2a_sha256_hex(identity, program_key);
-            plc_logf(NVN_PLAT_LOG_INFO, "PSO 首用未命中 program_key=%s pipe_hash=%016llx VkResult=%d warm_record=%d warm_built=%d",
+            plc_logf(NVN_PLAT_LOG_INFO, "PSO 首用未命中 program=%s pipe_hash=%016llx VkResult=%d warm_record=%d warm_built=%d",
                      program_key, (unsigned long long)stable_hash, (int)VK_PIPELINE_COMPILE_REQUIRED,
                      warm_state < 0 ? -1 : warm_state > 0, warm_state < 0 ? -1 : warm_state == 2);
         }

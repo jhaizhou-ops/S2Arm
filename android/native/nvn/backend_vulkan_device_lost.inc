@@ -211,7 +211,7 @@ static void device_loss_report(struct nvn_gpu_vk *vk, const struct vk_segment *t
         key[16] = '\0';
         if (row->lib) s2a_sha256_hex(row->digest, digest);
         snprintf(line, sizeof line,
-                 "device-lost candidate role=%s signal=%llu program=%u stage=%s key=%s origin=%s spirv_sha256=%s",
+                 "device-lost candidate role=%s signal=%llu program=%u stage=%s shader=%s origin=%s spirv_sha256=%s",
                  roles[snap.items[i].role], (unsigned long long)row->signal, row->program, stages[row->stage], key,
                  row->lib ? "lib" : "live", digest);
         nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);

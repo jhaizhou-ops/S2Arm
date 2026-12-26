@@ -1718,9 +1718,9 @@ internal static unsafe class Program
                       error.Message.Contains("handle=") && error.Message.Contains("arrayLength=") &&
                       error.Message.Contains("count=") && error.Message.Contains("request=" + reqSha),
                     "runtime handle reports its actual upstream cbuf limitation with shape and request sha: " + error.Message);
-                // #999：请求的 requestId 经 Compile → 分配器 → 被拒消息，原样出现在末尾「[kind=… key=…]」里（真实翻译器、真实请求）；
+                // #999：请求的 requestId 经 Compile → 分配器 → 被拒消息，原样出现在末尾「[kind=… req=…]」里（真实翻译器、真实请求）；
                 //   #1488 的基础消息已带 handle= / arrayLength= / count= / request=<sha>，现场不再重复写这三项
-                Check(error.Message.Contains(" [kind=texture word=0 word2=0 type=4 key=runtime-pool]") && error.Message.EndsWith("]") &&
+                Check(error.Message.Contains(" [kind=texture word=0 word2=0 type=4 req=runtime-pool]") && error.Message.EndsWith("]") &&
                       !error.Message.Contains("] [") && error.Message.IndexOf(" [kind=", StringComparison.Ordinal) > error.Message.IndexOf("request=" + reqSha + ")", StringComparison.Ordinal),
                     "the request's requestId reaches the reject message through the real compile path, after the shape facts: " + error.Message);
                 Check(error.Message.Length <= 245, "the real-path reject message stays inside the host's 245-char limit (" + error.Message.Length + ")");
@@ -3644,8 +3644,8 @@ internal static unsafe class Program
                 }
             }
             Check(UboShape("texture", "texture", 1, 18, 0x3FFF, 1, false) == "bound 15/65532/-1", "c18 last word of a 64 KiB UBO is bound");
-            // 被拒消息尾巴（#999）：「 [kind=<绑定种类> handle=<HandleIndex 原值> word=<字偏移> count=<绑定个数> array=<数组长度> key=<程序键，没有写 ->]」；
-            //   用例不给程序键，所以是 key=-；期望值手算：普通句柄 word = handle；count / array 就是 UboShape 传进去的两个数
+            // 被拒消息尾巴（#999）：「 [kind=<绑定种类> handle=<HandleIndex 原值> word=<字偏移> count=<绑定个数> array=<数组长度> req=<程序键，没有写 ->]」；
+            //   用例不给程序键，所以是 req=-；期望值手算：普通句柄 word = handle；count / array 就是 UboShape 传进去的两个数
             Check(UboShape("texture", "buffer-texture", 1, 4, 256, 1, false) == "bound 1/1024/-1",
                 "user-UBO buffer-texture handle binds to uboSlot/uboOffset without a combined slot");
             // 分离的贴图 / 采样器句柄在两个用户 UBO 里（如文明六 c15/c16：cbufSlot=0x11000F=1114127，handle=0x10030000 等）：
@@ -3660,11 +3660,11 @@ internal static unsafe class Program
                     "separate user-UBO c15/c16 buffer-texture handle binds to uboSlot 12 / uboOffset 0");
             }
             foreach (var (what, shape, tail, outcome) in new[] {
-                ("image", "image", "[kind=image handle=256 word=256 count=1 array=1 key=-]", UboShape("image", "image", 1, 4, 256, 1, false)),
-                ("separate", "separate", "[kind=texture handle=256 word=256 count=1 array=1 key=-]", UboShape("texture", "texture", 1, 4, 256, 1, true)),
-                ("array count mismatch", "array", "[kind=texture handle=0 word=0 count=2 array=4 key=-]", UboShape("texture", "texture", 2, 4, 0, 4, false)),
-                ("offset past 64 KiB", "offset outside 64 KiB", "[kind=texture handle=16384 word=16384 count=1 array=1 key=-]", UboShape("texture", "texture", 1, 4, 0x4000, 1, false)),
-                ("array past 64 KiB", "offset outside 64 KiB", "[kind=texture handle=16382 word=16382 count=4 array=4 key=-]", UboShape("texture", "texture", 4, 4, 0x3FFE, 4, false)) })
+                ("image", "image", "[kind=image handle=256 word=256 count=1 array=1 req=-]", UboShape("image", "image", 1, 4, 256, 1, false)),
+                ("separate", "separate", "[kind=texture handle=256 word=256 count=1 array=1 req=-]", UboShape("texture", "texture", 1, 4, 256, 1, true)),
+                ("array count mismatch", "array", "[kind=texture handle=0 word=0 count=2 array=4 req=-]", UboShape("texture", "texture", 2, 4, 0, 4, false)),
+                ("offset past 64 KiB", "offset outside 64 KiB", "[kind=texture handle=16384 word=16384 count=1 array=1 req=-]", UboShape("texture", "texture", 1, 4, 0x4000, 1, false)),
+                ("array past 64 KiB", "offset outside 64 KiB", "[kind=texture handle=16382 word=16382 count=4 array=4 req=-]", UboShape("texture", "texture", 4, 4, 0x3FFE, 4, false)) })
                 Check(outcome == "UNSUPPORTED_PROGRAM fs: texture handle from cbuf slot 4 is not implemented (" + shape + ") " + tail,
                     "user-UBO " + what + " handle stays unsupported: " + outcome);
             // BindlessToArray 的用户 UBO 句柄数组（火纹角色 / 战斗着色器）：count 与描述符数组长度一致时放行，回放按 uboOffset + 8k 逐项读
@@ -3681,12 +3681,12 @@ internal static unsafe class Program
                 //   现场只补 kind / word（没给程序键，所以 key 是 -）
                 Check(r.StartsWith("UNSUPPORTED_PROGRAM fs: texture handle from cbuf slot 2 is not implemented (handle=" + handle +
                                    ", arrayLength=" + len + ", count=" + count + ", request=") &&
-                      r.EndsWith(") [kind=image word=" + handle + " key=-]"),
+                      r.EndsWith(") [kind=image word=" + handle + " req=-]"),
                     "c2 image word " + what + " stays unsupported: " + r);
             }
             string c19 = UboShape("texture", "texture", 1, 19, 256, 1, false);
             Check(c19.StartsWith("UNSUPPORTED_PROGRAM fs: texture handle from cbuf slot 19 is not implemented (handle=256, arrayLength=1, count=1, request=") &&
-                  c19.EndsWith(") [kind=texture word=256 key=-]"),
+                  c19.EndsWith(") [kind=texture word=256 req=-]"),
                 "cbuf 19 is outside the user UBO range: " + c19);
             // #999 被拒现场：字段按重要性排序（kind、handle、word…、cbuf、count、array、key），放不下从最后一项起整项丢；
             //   程序键原样带出（≤ 48 个字符，超出的截掉）；分离 / 带类型的句柄按 UnpackOffsets 拆字偏移与类型，槽号带高 16 位时拆两个常量缓冲号；
@@ -3697,7 +3697,7 @@ internal static unsafe class Program
             //   用户 UBO 那一处（#1488 没有补过）：基础消息短，什么都放得下，键放最后
             string withKey = UboShape("texture", "texture", 1, 4, 0x4000, 1, false, Hex48);
             Check(withKey == "UNSUPPORTED_PROGRAM fs: texture handle from cbuf slot 4 is not implemented (offset outside 64 KiB) " +
-                             "[kind=texture handle=16384 word=16384 count=1 array=1 key=" + Hex48 + "]",
+                             "[kind=texture handle=16384 word=16384 count=1 array=1 req=" + Hex48 + "]",
                 "user-UBO reject message carries the 48-char program key verbatim, last: " + withKey);
             string longKey = UboShape("texture", "texture", 1, 4, 0x4000, 1, false, Hex48 + "ZZZZZZZZ" + new string('Y', 71));
             Check(longKey == withKey && !longKey.Contains("Z"), "program key longer than 48 chars is cut to its first 48: " + longKey);
@@ -3712,14 +3712,14 @@ internal static unsafe class Program
                   packed.EndsWith(") [kind=texture word=90 word2=257 type=3 cbuf=2/0]"),
                 "packed separate-constant-sampler handle is decoded into words, type and both cbufs; the 48-char key no longer fits and is dropped whole: " + packed);
             string packedShortKey = UboShape("texture", "texture", 1, 65538, 809517146, 1, false, "abc");
-            Check(packedShortKey.EndsWith(") [kind=texture word=90 word2=257 type=3 cbuf=2/0 key=abc]"),
+            Check(packedShortKey.EndsWith(") [kind=texture word=90 word2=257 type=3 cbuf=2/0 req=abc]"),
                 "a key that fits is kept, after the decoded fields: " + packedShortKey);
-            //   边界：这条的基础消息 175 个字符 + 现场 " [kind=texture word=90 word2=257 type=3 cbuf=2/0" 48 个 + " key=" 5 个 + 键 + "]"，键 16 个字符时正好 245；17 个字符就是 246，整项丢
+            //   边界：这条的基础消息 175 个字符 + 现场 " [kind=texture word=90 word2=257 type=3 cbuf=2/0" 48 个 + " req=" 5 个 + 键 + "]"，键 16 个字符时正好 245；17 个字符就是 246，整项丢
             string packedEdge = UboShape("texture", "texture", 1, 65538, 809517146, 1, false, new string('e', 16));
-            Check(packedEdge.Length - "UNSUPPORTED_PROGRAM ".Length == 245 && packedEdge.EndsWith(" cbuf=2/0 key=" + new string('e', 16) + "]"),
+            Check(packedEdge.Length - "UNSUPPORTED_PROGRAM ".Length == 245 && packedEdge.EndsWith(" cbuf=2/0 req=" + new string('e', 16) + "]"),
                 "a tail that ends exactly at 245 characters is kept: " + packedEdge.Length + " " + packedEdge);
             string packedOver = UboShape("texture", "texture", 1, 65538, 809517146, 1, false, new string('e', 17));
-            Check(packedOver.EndsWith(" cbuf=2/0]") && !packedOver.Contains("key="),
+            Check(packedOver.EndsWith(" cbuf=2/0]") && !packedOver.Contains("req="),
                 "one character more and the key is dropped whole, not cut: " + packedOver);
             // 最坏情形：槽号 / 句柄取 int 极值、个数 / 数组长度取合同上限 1048576、键 127 个字符（两处消息出口都有）。
             //   整条 ≤ 245、前缀不动；有 key 就是完整的 48 个字符收尾（不截半项），一项都放不下就没有尾巴
@@ -3732,7 +3732,7 @@ internal static unsafe class Program
                 UboShape("texture", "texture", 1048576, 0x7FFF0002, 0x3040405A, 1048576, false, new string('K', 127)) };
             foreach (string w in worst)
                 Check(w.StartsWith("UNSUPPORTED_PROGRAM ") && w.Length - "UNSUPPORTED_PROGRAM ".Length <= 245 && w.Contains(" is not implemented (") &&
-                      (w.Contains(" key=") ? w.EndsWith(" key=" + new string('K', 48) + "]") : (w.EndsWith(")") || w.EndsWith("]"))),
+                      (w.Contains(" req=") ? w.EndsWith(" req=" + new string('K', 48) + "]") : (w.EndsWith(")") || w.EndsWith("]"))),
                     "worst-case reject message stays inside the host's 245-char limit (" + (w.Length - "UNSUPPORTED_PROGRAM ".Length) + "): " + w);
             // Facts alone do not implement separate binding; the production resolver must still refuse it.
             var separateAllocator = new DirectAllocator(matrixProfile);
@@ -3960,7 +3960,7 @@ internal static unsafe class Program
             }
             DirectStage fsStage3 = prog3.StageOf("fs");
             string Tail3(int word, int sampler, int count = 1, int array = 0) => " [kind=texture handle=" + Const3(word, sampler) + " word=" + word +
-                " word2=" + sampler + " type=3 cbuf=2/0 count=" + count + " array=" + (array > 0 ? array : count) + " key=const-sampler]";
+                " word2=" + sampler + " type=3 cbuf=2/0 count=" + count + " array=" + (array > 0 ? array : count) + " req=const-sampler]";
             string Bound3(int word, int sampler, out DirectBinding b) =>
                 Resolve3(fa3, fsStage3, "fs", ShaderStage.Fragment, Const3(word, sampler), slots3, 1, out b);
             string resolved3 = Bound3(90, 257, out DirectBinding bound3);
@@ -4045,7 +4045,7 @@ internal static unsafe class Program
             //   sha 随请求内容变，所以前后两段分开比，不写死 sha
             Check(noFact3.StartsWith("UNSUPPORTED_PROGRAM fs: texture handle from cbuf slot 65538 is not implemented (handle=" + Const3(96, 257) +
                                      ", arrayLength=1, count=1, request=", StringComparison.Ordinal) &&
-                  noFact3.EndsWith(") [kind=texture word=96 word2=257 type=3 cbuf=2/0 key=const-sampler]", StringComparison.Ordinal) &&
+                  noFact3.EndsWith(") [kind=texture word=96 word2=257 type=3 cbuf=2/0 req=const-sampler]", StringComparison.Ordinal) &&
                   !noFact3.Contains("constant sampler", StringComparison.Ordinal) &&
                   boundNo3.Slot == -1 && boundNo3.ConstSampler == -1,
                 "a type-3 handle without a same-word fact keeps the generic rejection: " + noFact3);
@@ -4199,7 +4199,7 @@ internal static unsafe class Program
                 // 解析口：取到事实后编成 uboSlot / uboOffset + constSampler；不填 slot / samp_slot
                 DirectStage fsStage4 = prog4.StageOf("fs");
                 string Tail4(int word, int sampler, int cbuf, int count = 1, int array = 0) => " [kind=texture handle=" + Const3(word, sampler) + " word=" + word + " word2=" + sampler +
-                    " type=3 cbuf=" + cbuf + "/0 count=" + count + " array=" + (array > 0 ? array : count) + " key=const-sampler]";
+                    " type=3 cbuf=" + cbuf + "/0 count=" + count + " array=" + (array > 0 ? array : count) + " req=const-sampler]";
                 string Bound4(int word, int sampler, int cbuf, out DirectBinding b) =>
                     Resolve3(fa4, fsStage4, "fs", ShaderStage.Fragment, Const3(word, sampler), Slots4(cbuf), 1, out b);
                 foreach (var (what, word, sampler, cbuf, ubo, off) in new[] {
@@ -4251,7 +4251,7 @@ internal static unsafe class Program
                 string csNoFact4 = Resolve3(fcs4, csStage4, "cs", ShaderStage.Compute, Const3(41, 260), Slots4(5), 1, out DirectBinding bCsNo4);
                 Check(csNoFact4.StartsWith("UNSUPPORTED_PROGRAM cs: texture handle from cbuf slot 65541 is not implemented (handle=" + Const3(41, 260) +
                                            ", arrayLength=1, count=1, request=", StringComparison.Ordinal) &&
-                      csNoFact4.EndsWith(") [kind=texture word=41 word2=260 type=3 cbuf=5/0 key=const-sampler]", StringComparison.Ordinal) &&
+                      csNoFact4.EndsWith(") [kind=texture word=41 word2=260 type=3 cbuf=5/0 req=const-sampler]", StringComparison.Ordinal) &&
                       !csNoFact4.Contains("constant sampler", StringComparison.Ordinal) && bCsNo4.Slot == -1 && bCsNo4.UboSlot == -1 && bCsNo4.ConstSampler == -1,
                     "a compute-stage type-3 UBO handle without a same-word fact keeps the generic rejection: " + csNoFact4);
                 foreach (var (what, word) in new[] { ("no same-word fact", 41), ("the same-word fact is a texel buffer", 44), ("the same-word fact is separate", 48) })
@@ -4259,7 +4259,7 @@ internal static unsafe class Program
                     string n4 = Bound4(word, 260, 5, out DirectBinding bNo4);
                     Check(n4.StartsWith("UNSUPPORTED_PROGRAM fs: texture handle from cbuf slot 65541 is not implemented (handle=" + Const3(word, 260) +
                                         ", arrayLength=1, count=1, request=", StringComparison.Ordinal) &&
-                          n4.EndsWith(") [kind=texture word=" + word + " word2=260 type=3 cbuf=5/0 key=const-sampler]", StringComparison.Ordinal) &&
+                          n4.EndsWith(") [kind=texture word=" + word + " word2=260 type=3 cbuf=5/0 req=const-sampler]", StringComparison.Ordinal) &&
                           !n4.Contains("constant sampler", StringComparison.Ordinal) && bNo4.Slot == -1 && bNo4.UboSlot == -1 && bNo4.ConstSampler == -1,
                         "a type-3 UBO handle with " + what + " keeps the generic rejection: " + n4);
                 }

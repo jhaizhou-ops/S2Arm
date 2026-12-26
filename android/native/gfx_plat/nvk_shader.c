@@ -3363,7 +3363,7 @@ static void sep_reject_context(const struct work_snap *s, const char *reason, co
     if (lines >= REJECT_LINES_MAX) return;
     lines++;
     char line[400];
-    int n = snprintf(line, sizeof line, "sep_fact_reject reason=%s stage=%s word=%ld cbuf=%ld slot=%d key=%s", name + strlen("sep_fact_"), sn, word, cbuf, slot, key);
+    int n = snprintf(line, sizeof line, "sep_fact_reject reason=%s stage=%s word=%ld cbuf=%ld slot=%d shader=%s", name + strlen("sep_fact_"), sn, word, cbuf, slot, key);
     if (m && n > 0 && (size_t)n < sizeof line) {
         n += snprintf(line + n, sizeof line - (size_t)n, " handle=0x%x texture=%d", m->handle, (int)m->id);
         if ((m->why == IMGF_NO_FACT || m->why == IMGF_GIVEN) && n > 0 && (size_t)n < sizeof line)
@@ -3392,7 +3392,7 @@ static void combo_reject_context(const struct work_snap *s, const char *reason, 
     if (lines >= REJECT_LINES_MAX) return;
     lines++;
     char line[480];
-    int n = snprintf(line, sizeof line, "combo_fact_reject reason=%s stage=%s word=%ld cbuf=%ld slot=%d key=%s", name + strlen("combo_fact_"), sn, word, cbuf, slot, key);
+    int n = snprintf(line, sizeof line, "combo_fact_reject reason=%s stage=%s word=%ld cbuf=%ld slot=%d shader=%s", name + strlen("combo_fact_"), sn, word, cbuf, slot, key);
     if (m && n > 0 && (size_t)n < sizeof line) {
         n += snprintf(line + n, sizeof line - (size_t)n, " handle=0x%x texture=%ld", m->handle, (long)m->id);
         if (m->why != IMGF_DEFAULT && n > 0 && (size_t)n < sizeof line)
@@ -3413,7 +3413,7 @@ static void reject_context(const struct work_snap *s, const char *reason, const 
     g_reject_total++;
     if (g_reject_lines < REJECT_LINES_MAX) {
         g_reject_lines++;
-        snprintf(line, sizeof line, "texture_pool_reject_program reason=%.79s stages=%d key=%s", reason, s->nst, key);
+        snprintf(line, sizeof line, "texture_pool_reject_program reason=%.79s stages=%d shader=%s", reason, s->nst, key);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", line);
     }
     sep_reject_context(s, reason, message, key);
@@ -3436,7 +3436,7 @@ static void reject_context(const struct work_snap *s, const char *reason, const 
     g_img_reject_total++;
     if (g_img_reject_lines >= REJECT_LINES_MAX) return;
     g_img_reject_lines++;
-    int n = snprintf(line, sizeof line, "image_fact_reject reason=%s stage=%s cbuf=%lu slot=%d word=%lu key=%s", name + strlen("image_fact_"),
+    int n = snprintf(line, sizeof line, "image_fact_reject reason=%s stage=%s cbuf=%lu slot=%d word=%lu shader=%s", name + strlen("image_fact_"),
                      st == 0 ? "vs" : st == 1 ? "fs" : st == 2 ? "gs" : "?", cbuf, slot, word, key);
     if (m && n > 0 && (size_t)n < sizeof line) {
         n += snprintf(line + n, sizeof line - (size_t)n, " handle=0x%x texture=%d", (unsigned)m->handle, (int)m->id);
