@@ -3399,6 +3399,7 @@
   "无法安全读取或写入诊断文件，未更新诊断包（{0}：{1}）。": "No se han podido leer ni escribir de forma segura los archivos de diagnóstico, así que el paquete de diagnóstico no se ha actualizado ({0}: {1}).",
   "打开日志目录": "abriendo la carpeta de registros",
   "在所选位置建临时文件": "creando un archivo temporal en la ubicación elegida",
+  "收 Impactor 登录记录": "recopilando el registro de inicio de sesión de Impactor",
   "读日志与任务记录": "leyendo los registros y el historial de tareas",
   "把诊断包放到所选位置": "moviendo el paquete a la ubicación elegida",
   "游戏库里已经没有这款游戏": "Este juego ya no está en tu biblioteca",
