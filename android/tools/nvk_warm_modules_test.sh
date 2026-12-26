@@ -238,6 +238,30 @@ for name, old, new, want in cases:
     assert r.returncode != 0 and want in r.stderr, (name, r.stderr)
     print(f'管线状态注记 负对照 {name}：红在「{want}」')
 PY
+# 驱动建管线必崩的安全阀（nvn_vk_fatal_mark.h）：真 fork 子进程真吃 SIGSEGV + 负控：不分崩没崩都记 → ③ 红；换驱动不作废 → ② 红；
+#   恢复后不撤回崩溃槽 → ④ 红；名单满了不挤掉最早的 → ⑤ 红
+"$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE -I "$android/native/nvn" \
+  -o "$tmp/t_fatalmark" "$android/tests/nvn_vk_fatal_mark_test.c"
+TMPDIR="$tmp" "$tmp/t_fatalmark"
+python3 - "$repo" "$tmp" <<'PY'
+import os, pathlib, subprocess, sys
+repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+hdr = (repo/'android/native/nvn/nvn_vk_fatal_mark.h').read_text()
+cases = [('record-without-crash', '            if ((int)i != c) {', '            if ((int)i != c && 0) {', '③ 标记残留但没原生崩溃'),
+         ('keep-other-driver', '        if (nvk_fm_drv_same(&m->f.list[i].drv, drv)) m->f.list[keep++]', '        if (1) m->f.list[keep++]', '② 换驱动后 A 不在名单'),
+         ('no-rollback', '    if (atomic_compare_exchange_strong(&m->crashed, &mine, -1)) {', '    if (0 && atomic_compare_exchange_strong(&m->crashed, &mine, -1)) {', '④ 被杀时在建的 C 不在名单'),
+         ('no-evict', '                if (m->f.nlist == NVK_FM_LIST) {', '                if (m->f.nlist == NVK_FM_LIST && 0) {', '⑤')]
+for name, old, new, want in cases:
+    assert hdr.count(old) == 1, name
+    mut = tmp/f'fatalmark_{name}'; mut.mkdir(exist_ok=True)
+    (mut/'nvn_vk_fatal_mark.h').write_text(hdr.replace(old, new))
+    exe = mut/'t'
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', '-I', str(mut),
+                    '-o', str(exe), str(repo/'android/tests/nvn_vk_fatal_mark_test.c')], check=True)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, 'TMPDIR': str(mut)})
+    assert r.returncode != 0 and want in r.stderr, (name, r.returncode, r.stderr[-600:])
+    print(f'建管线安全阀 负对照 {name}：红在「{want}」')
+PY
 # 首局预热随包种子（nvn_vk_{prog,pipe}_warm.h「随包种子」）：两个模块一起链，本机清单为空读种子 / 本机优先 / 坏种子打黄不用 / 坏条目逐条跳过 /
 #   程序没定时管线稍后重试 / 种子配方逐字段对上手写字节
 "$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \

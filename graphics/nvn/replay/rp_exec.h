@@ -115,6 +115,7 @@ static inline int rp_clip_scissor(const p_scissor *in, uint32_t w, uint32_t h, p
     return 1;
 }
 int rp_pass_begin(nvn_gpu_cmd c);     // 绘制前调：1 = 通道开着；0 = 开不了（已记账），跳过这笔
+int rp_pass_last_fail_noext(void) __attribute__((weak));   // 最近一次 rp_pass_begin 失败是不是「无附件、拿不到尺寸」；弱引用：替身 rp_pass 的单测不必跟着补
 void rp_pass_want_layered(nvn_gpu_cmd c, int layered);   // 绘制前调（prepare_draw 之前）：程序的顶点 / 几何阶段写层号 = 1，按分层通道开；与开着的通道不同就收掉重开
 void rp_pass_want_slice(nvn_gpu_cmd c, int slice);   // 选层折叠逐层画：下一笔只挂目标第 slice 层（< 0 不切层）；与开着的通道不同就收掉重开
 uint32_t rp_pass_layer_count(void);                  // 当前目标能逐层画几层（各附件从挂接层起可给层数的最小值；没有目标 0）
