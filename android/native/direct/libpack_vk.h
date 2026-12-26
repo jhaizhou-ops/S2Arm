@@ -102,6 +102,10 @@ struct s2a_libpack_sampled_numeric {
     int16_t cbuf_slot;    // -1 组合表，2 分离表，3..18 用户常量缓冲
     uint8_t stage, cls;   // NVN 阶段号；2 Uint / 3 Sint
 };
+// 只有这两种失败能按库件键记住。其余拒收（含输入、附件、资源不足和读片失败）仅对本次有效。
+enum s2a_libpack_alpha_failure {
+    S2A_LIBPACK_ALPHA_NONE, S2A_LIBPACK_ALPHA_ABSENT, S2A_LIBPACK_ALPHA_STRUCTURAL
+};
 // LibPack 合成所需的本局事实。旧对齐库可省略设备事实，几何库还需要拓扑和 profile。
 //   topology：绘制图元名，与现编请求 graphicsState.topology 同源（nvk_input_topology：Points / Lines / Triangles / …Adjacency）；
 //   profile_json：本局 effective profile（s2a_direct_compile_context.profile_json），取 capabilities.supportsGeometryShader，
@@ -113,7 +117,8 @@ struct s2a_libpack_gfx {
     const char *profile_json;
     size_t profile_bytes;
     uint32_t storage_alignment;   // 后端实际的 minStorageBufferOffsetAlignment
-    int zremap;                  // 只改最后一级 VS 的 Position.z，片元库件原样
+    int zremap;                  // 最后一级 VS 的 Position.z 重映射
+    int runtime_alpha;           // FS 出口读支撑缓冲，比较方式与参考值均不进库件键
     int require_ssbo_window;      // 本次绑定需要经验证的窗口合同
     const struct s2a_libpack_color_outputs *color_outputs; // NULL：预热等尚无实绑附件事实的调用方
     int speculative;             // Canon-only reads do not enter draw-time LibPack counters.
@@ -125,6 +130,7 @@ struct s2a_libpack_gfx {
     const struct s2a_libpack_sampled_numeric *sampled_numeric; // 借用至合成结束，预热无事实传 NULL
     unsigned sampled_numeric_count;
     int *uses_pool_arrays;         // 可选输出，仅在图形库件命中时使用，供缓存核对池长
+    enum s2a_libpack_alpha_failure *alpha_failure;  // 可选输出，program_v1 每次重置
 };
 uint64_t s2a_libpack_vs_depth_patches(void);
 int s2a_libpack_profile_geometry_shader(const char *profile_json, size_t profile_bytes);
