@@ -3485,7 +3485,8 @@ class JobsTests(unittest.TestCase):
         library.diagnostics(self.c)
         self.assertNotEqual(destination.read_bytes(), previous)
         with zipfile.ZipFile(destination) as archive:
-            same = sorted(n for n in archive.namelist() if n.startswith("logs/") and n.endswith(".log") and "example.invalid" not in n)
+            same = sorted(n for n in archive.namelist() if n.startswith("logs/") and n.endswith(".log") and "example.invalid" not in n
+                          and n != "logs/impactor-login.log")   # 每个包都有的 Impactor 登录记录（test_diag_upload ⑫），不是这里的同名文件
             self.assertEqual(len(same), 2, archive.namelist())
             self.assertTrue(same[0].endswith(" (2).log") or same[1].endswith(" (2).log"), same)
             self.assertEqual({archive.read(n).decode() for n in same}, {"synthetic log"})

@@ -3725,6 +3725,20 @@ def phone_apps(c, adb_timeout=5):
     return dict(ios=ios, android=android)
 
 
+IMPACTOR_LOGIN_TAIL = 64 << 10   # 诊断包收 Impactor 登录日志的尾部（每份）：几十次登录的记录，不占打包时间
+
+
+def impactor_server_override():
+    """Impactor / plumesign 数据目录里的 anisette-v3-url（有就是改过 anisette 服务器，0001 补丁遇 -23782 自动写，或玩家按旧说明手写）：内容 / 「无」"""
+    from impactor import data_base
+    try:
+        return (Path(data_base()) / "PlumeImpactor" / "anisette-v3-url").read_text(encoding="utf-8", errors="replace").strip()[:300] or "（空文件）"  # 非玩家句
+    except FileNotFoundError:
+        return "无"  # 非玩家句
+    except OSError as e:
+        return f"读不了（{type(e).__name__}）"  # 非玩家句
+
+
 def diagnostics(c):
     # Keep one path/rule engine, with UI truncation disabled for exported files.
     import platform
@@ -3921,6 +3935,19 @@ def diagnostics(c):
                                 out.write(redact(carry.decode(errors="replace")).encode())
                         if omitted:
                             truncated.append(dict(file=public_member, bytes=opened.st_size, kept=kept, omitted=omitted))
+
+                step = "收 Impactor 登录记录"
+                # Impactor 窗口里登录 Apple ID 的记录（logs/impactor-gui.log，0004 补丁写）+ 数据目录里改服务器的 anisette-v3-url：
+                #   排 -29004 这类登录失败只能靠它，先收、只收尾部、不受打包时限（#3556 D-2ZYP：作业记录先把时限用完，impactor-gui.log 被跳过）
+                login = [f"anisette-v3-url: {impactor_server_override()}"]
+                for name in ("impactor-gui.old.log", "impactor-gui.log"):
+                    try:
+                        with open(c.logs / name, "rb") as f:
+                            f.seek(max(0, f.seek(0, os.SEEK_END) - IMPACTOR_LOGIN_TAIL))
+                            login += [f"== {name}（尾部 ≤{IMPACTOR_LOGIN_TAIL >> 10} KB）", f.read().decode(errors="replace")]  # 非玩家句
+                    except FileNotFoundError:
+                        login.append(f"== {name}：无")  # 非玩家句
+                archive.writestr("logs/impactor-login.log", redact("\n".join(login)))
 
                 step = "读日志与任务记录"
                 truncated = []

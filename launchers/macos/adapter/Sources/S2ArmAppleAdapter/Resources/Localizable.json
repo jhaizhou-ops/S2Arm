@@ -6912,6 +6912,10 @@
   "en": "creating a temporary file in the chosen location"
  },
  {
+  "source": "收 Impactor 登录记录",
+  "en": "collecting the Impactor sign-in log"
+ },
+ {
   "source": "读日志与任务记录",
   "en": "reading logs and task records"
  },
