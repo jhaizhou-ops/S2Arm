@@ -498,7 +498,7 @@ static int panel_border_piece(const tex_t *t,int count,const s2a_widen_tex *tx,f
 // A clip-space overlay can carry a copy of the screen dimensions even
 // when its vertex positions are unchanged. Compare the live shadow with
 // this draw's emitted bytes. Never dereference a pending guest binding.
-static int panel_unprojected(const tex_t *t) {
+static int panel_unprojected(const tex_t *t, int wider) {
     uint32_t mask = g_wd_had[0];
     if (!mask) return 1;
     if ((mask & (mask-1)) || !(mask & g_wd_viewm[0] & g_wd_bound[0])) return 0;
@@ -507,7 +507,22 @@ static int panel_unprojected(const tex_t *t) {
     if (!last->gpu || last->sub != g_arena_gen || last->gpu != g_wd_gpu[0][r] ||
         last->ptr != g_wd_b[0][r].ptr || last->len != g_wd_b[0][r].len ||
         last->len > sizeof g_wd_scr) return 0;
-    return nvn_panel_extent_only(g_wd_cbv[0][r],last->data,last->len,t->d.height,wd_tex_h(t));
+    return nvn_panel_extent_only(g_wd_cbv[0][r],last->data,last->len,
+                                 wider ? t->d.width : t->d.height,
+                                 wider ? g_columns.actual : wd_tex_h(t),wider);
+}
+
+// The plane is already in its final pixel grid. A local overlay supplied
+// directly in clip space must not receive a second stretch of the viewport.
+static int panel_screen_sprite(const tex_t *t, NvProg *pr, int count,
+                               const s2a_widen_tex *tx, const tex_t *tex, int wider) {
+    if (g_wd_mode!=S2A_WIDEN_SCALEK || g_wd_inst!=1 || count!=1 || !pr->sh[1] ||
+        pr->sh[1]->fragc || !tex[0].serial || tex[0].serial==t->serial ||
+        tx[0].w<=0 || tx[0].h<=0 || tx[0].w>=(int)t->d.width || tx[0].h>=(int)t->d.height ||
+        g_wd_row_on || g_wd_side_on || !panel_unprojected(t,wider)) return 0;
+    g_wd_mode=S2A_WIDEN_CENTER;
+    memset(g_wd_push,0,sizeof g_wd_push);
+    return 1;
 }
 
 // A clipped page keeps its original fade masks while it slides. Within
@@ -615,20 +630,10 @@ static void panel_draw(const tex_t *t, NvProg *pr, int ntex, const s2a_widen_tex
         return;
     }
     if (!panel_pass_x(t, same_layer)) return;
-    // A screen-space sprite can supply clip coordinates directly. No
-    // projection will cancel the change of viewport in this case. Anchor
-    // it to the same center as the preceding, expanded tiled plane.
     if ((same_layer || (g_panel.verified && !g_panel.stacked)) &&
         g_panel.composed && !g_panel.still && !g_panel.top &&
         !g_panel.bottom && !g_panel.inner && t->serial==g_panel.target &&
-        g_wd_mode==S2A_WIDEN_SCALEK && g_wd_inst==1 &&
-        !pr->sh[1]->fragc && ntex==1 && txt[0].serial && txt[0].serial!=t->serial &&
-        tx[0].w>0 && tx[0].h>0 && tx[0].w<(int)t->d.width && tx[0].h<(int)t->d.height &&
-        !g_wd_row_on && !g_wd_side_on && panel_unprojected(t)) {
-        g_wd_mode=S2A_WIDEN_CENTER;
-        memset(g_wd_push,0,sizeof g_wd_push);
-        return;
-    }
+        panel_screen_sprite(t,pr,ntex,tx,txt,0)) return;
     if (ntex==1 && g_wd_inst>=2 &&
         !(pr->sh[1]->fragc && pr->sh[1]->exact!=0) && panel_animation(t,txt)) return;
     if (panel_copy(t, ntex, tx) || panel_source(t, pr, 1)) return;
@@ -1031,6 +1036,14 @@ static void panel_wide_draw(const tex_t *t, NvProg *pr, int count,
     if (nvn_panel_source_size(t->d.width,t->d.height) && panel_source(t,pr,1)) return;
     panel_track_filter(t,count,tx,tex);
     if (panel_clipped(t,pr,count,tx,tex)) return;
+    // Columns describe a proven tiled plane, not every draw under a border.
+    // Require this frame, the current screen and target, before its inset copy.
+    if (g_panel.composed && g_panel.frame==g_wd_frame && g_panel.target==t->serial &&
+        g_panel.tiles>=2 && g_bezel.target==t->serial && g_bezel.mask.corners==15 &&
+        !g_bezel.sampled && g_columns.target==t->serial && g_columns.frame==g_wd_frame &&
+        g_columns.screen==g_wd_gen && g_columns.w==t->d.width && g_columns.h==t->d.height &&
+        g_columns.actual>g_columns.w && g_wd_vc==6 && panel_pass(t) &&
+        panel_screen_sprite(t,pr,count,tx,tex,1)) return;
     if (g_bezel.target && count==1 && t->d.width==g_bezel.w && tx[0].id==(uint32_t)g_bezel.target &&
         nvn_panel_mask_closed(g_bezel.mask,g_bezel.h,t->d.height) && panel_pass(t) &&
         wd_tex_r(t)==g_bezel.full_width && g_bezel.full_width>t->d.width) {
