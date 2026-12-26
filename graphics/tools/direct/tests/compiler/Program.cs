@@ -1102,10 +1102,104 @@ internal static unsafe class Program
             "unmanaged provider returns both reference results across 16 parallel rounds " + string.Join(" ", failures));
     }
 
+    private static bool SpirvVal(byte[] spv, string name)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "s2a-direct-" + name + "-" + Environment.ProcessId + ".spv");
+        File.WriteAllBytes(path, spv);
+        try
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
+                "--target-env vulkan1.1 \"" + path + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
+            string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+            if (proc.ExitCode != 0) Console.WriteLine("spirv-val " + name + ": " + msg.Trim());
+            return proc.ExitCode == 0;
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Helpers have no debug names in release SPIR-V. Identify RawLookup by its two bitmap
+    // atomics, and RawWindow by its two static calls of that lookup.
+    private static void CheckCxWindows(byte[] spv, string name, int windows, int words, bool narrow = false)
+    {
+        uint[] w = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
+        uint function = 0, main = 0;
+        List<(uint Caller, uint Target)> calls = [];
+        List<uint> notes = [], loops = [];
+        HashSet<uint> priv = [], read = [];
+        List<(uint Function, uint Id)> stores = [];
+        int pointers = 0, barriers = 0;
+        for (int i = 5; i < w.Length; i += (int)(w[i] >> 16))
+        {
+            switch (w[i] & 65535)
+            {
+                case 15: main = w[i + 2]; break; // OpEntryPoint
+                case 54: function = w[i + 2]; break; // OpFunction
+                case 57: calls.Add((function, w[i + 3])); break;
+                case 59 when w[i + 3] == 6: priv.Add(w[i + 2]); break; // Private, per invocation
+                case 61 when function == main: read.Add(w[i + 3]); break;
+                case 62: stores.Add((function, w[i + 1])); break;
+                case 120: pointers++; break; // OpConvertUToPtr
+                case 224: barriers++; break; // OpControlBarrier
+                case 241: notes.Add(function); break; // OpAtomicOr
+                case 246 when w[i + 3] == 2: loops.Add(function); break;
+            }
+        }
+        // A separate Store/Atomic helper may also set the write-log bitmap.
+        Check(loops.Count == 1 && notes.Count(f => f == loops[0]) == 2,
+            $"{name}: expected one DontUnroll search and two bitmap sites, got {loops.Count} / {notes.Count}");
+        if (loops.Count != 1) return;
+        var probes = calls.Where(c => c.Target == loops[0]).GroupBy(c => c.Caller).Where(g => g.Count() == 2).ToArray();
+        int count = probes.Length == 1 ? calls.Count(c => c.Target == probes[0].Key) : 0;
+        Check(count == windows, $"{name}: expected {windows} calls of the two-probe helper, got {count}");
+        if (words > 0)
+        {
+            Check(calls.Count(c => c.Target == loops[0]) == 2 && calls.Count == windows + 2 &&
+                pointers == words + 4 && notes.Count == 2, $"{name}: expected {words} live word loads, 2 bitmap reads and 2 notes");
+        }
+        if (narrow)
+        {
+            priv.IntersectWith(read);
+            priv.IntersectWith(stores.Where(s => probes.Length == 1 && s.Function == probes[0].Key).Select(s => s.Id));
+            Check(barriers > 0 && priv.Count == 5, $"{name}: expected emulation barriers and 5 private words (bases, A end, B start and length) written by RawWindow and read by main, got {barriers} / {priv.Count}");
+        }
+    }
+
+    private static void CheckCxInline(byte[] spv, string name, int descriptors)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"s2a-{name}-{Environment.ProcessId}.spv");
+        try
+        {
+            File.WriteAllBytes(path, spv);
+            var info = new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_OPT") ?? "spirv-opt");
+            foreach (string arg in new[] { "--merge-return", "--inline-entry-points-exhaustive", "--eliminate-dead-functions", path, "-o", path + ".inlined" })
+                info.ArgumentList.Add(arg);
+            using var process = System.Diagnostics.Process.Start(info);
+            process.WaitForExit();
+            Check(process.ExitCode == 0, $"{name}: spirv-opt failed");
+            if (process.ExitCode != 0) return;
+            byte[] inlined = File.ReadAllBytes(path + ".inlined");
+            Check(SpirvVal(inlined, name + "-inline"), $"{name}: inlined module validates");
+            var w = MemoryMarshal.Cast<byte, uint>(inlined);
+            int instructions = 0, calls = 0;
+            for (int i = 5; i < w.Length; i += (int)(w[i] >> 16))
+            {
+                instructions++;
+                if ((w[i] & 65535) == 57) calls++;
+            }
+            // ad02cf1b78: 98,113 / 195,998 instructions with the same exhaustive inlining.
+            Console.WriteLine($"{name} words={spv.Length / 4} inlined={instructions} remaining calls={calls}");
+            Check(calls == 0 && instructions < 20000 * descriptors, $"{name}: inlined size or leftover calls");
+        }
+        finally { File.Delete(path); File.Delete(path + ".inlined"); }
+    }
+
     private static void Main(string[] args)
     {
         string sampledSpvDir = args.Length == 2 && args[0] == "--emit-sampled" ? Path.GetFullPath(args[1]) : null;
         if (sampledSpvDir != null) Directory.CreateDirectory(sampledSpvDir);
+        bool emitCx = args.Length == 2 && args[0] == "--emit-cx";
+        string cxSpvDir = emitCx ? Path.GetFullPath(args[1]) : Environment.GetEnvironmentVariable("S2A_TEST_CX_DIR");
+        if (!string.IsNullOrEmpty(cxSpvDir)) Directory.CreateDirectory(cxSpvDir);
         // GPU oracle: transform the exact reference shader with production code.
         if (args.Length == 4 && args[0] == "--spill-spirv")
         {
@@ -1267,6 +1361,168 @@ internal static unsafe class Program
                 Check(colors.All(consts.Contains), "NVN2 fs: the four MOV immediates reach the fragment SPIR-V as constants (" + string.Join(",", colors.Where(c => !consts.Contains(c)).Select(c => c.ToString("x"))) + " missing)");
             }
 
+            // RE Engine 日志的三种 cx 形式。原样保留守卫、调度和 ALU 标志，给输入配上 c[3] 的运行期值，
+            // 等写屏障后把结果送到片元出口，防止把整次访问当死代码删掉。
+            if (args.Length == 0 || emitCx)
+            {
+                static UInt128 Handle(int ur) => Ins(0xab9, (16, (ulong)ur), (54, 3), (73, 5));
+                static UInt128 Out(int rd, int src, bool uniform = false) =>
+                    Ins(uniform ? 0xc02u : 0x202u, (16, (ulong)rd), (32, (ulong)src), (72, 15), (116, 63));
+                byte[] CxRequest(params UInt128[] body)
+                {
+                    var frag = Nvn2(Sph(2u | 3u << 5 | 5u << 10, true), A(body.Append(exit).ToArray()), 1);
+                    return Patch(gfxReq, (1, frag.code, frag.ctl, frag.c1));
+                }
+                void CheckCx(string name, bool usesPool, params UInt128[] body)
+                {
+                    try
+                    {
+                        using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(CxRequest(body)));
+                        var content = doc.RootElement.GetProperty("content");
+                        var storage = content.GetProperty("bindings").EnumerateArray().Where(b => b.GetProperty("kind").GetString() == "storage").ToArray();
+                        Check(usesPool ? storage.Length == 1 && storage[0].GetProperty("cbSlot").GetInt32() == 255 &&
+                            storage[0].GetProperty("cbOffset").GetInt32() == 0 && !storage[0].GetProperty("rw").GetBoolean() : storage.Length == 0,
+                            $"cx {name}: expected only {(usesPool ? "the read-only pool map" : "uniforms")}, got {string.Join(" ", storage.Select(b => b.GetRawText()))}");
+                        Check(SpirvVal(content.GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64(), name), $"cx {name}: spirv-val");
+                    }
+                    catch (DirectCompileException e) { Check(false, $"cx {name}: {e.Code} {e.Message}"); }
+                }
+
+                // Keep every word live through a reduction. The two descriptors are interleaved.
+                static UInt128 Cx(int rd, int imm, int ur = 4, int rc = 9, int size = 4) =>
+                    Ins(0x582, (16, (ulong)rd), (24, (ulong)ur), (38, (ulong)imm), (64, (ulong)rc), (73, (ulong)size), (91, 1));
+                static UInt128 Sum(int rd, int src) =>
+                    Ins(0x210, (16, (ulong)rd), (24, (ulong)rd), (32, (ulong)src), (64, 255), (81, 7), (84, 7), (87, 7), (77, 7));
+                byte[] CxModule(string name, UInt128[] body, bool uintOutput = false)
+                {
+                    byte[] request = CxRequest(body);
+                    if (uintOutput)
+                    {
+                        var json = System.Text.Json.Nodes.JsonNode.Parse(request);
+                        json["program"]["graphicsState"]["fragmentOutputTypes"][0] = "Uint";
+                        request = Encoding.UTF8.GetBytes(json.ToJsonString());
+                    }
+                    using var doc = ParseResult(DirectShaderCompiler.Compile(request));
+                    byte[] spv = doc.RootElement.GetProperty("content").GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64();
+                    Check(SpirvVal(spv, name), $"cx {name}: spirv-val");
+                    if (!string.IsNullOrEmpty(cxSpvDir))
+                        File.WriteAllBytes(Path.Combine(cxSpvDir, name + ".spv"), spv);
+                    return spv;
+                }
+                foreach (int descriptors in new[] { 1, 2 })
+                {
+                    var body = new List<UInt128> { Handle(4), Handle(6) | (UInt128)8 << 38, MovC(9, 3, 4), Movi(0, 0), Movi(1, 0) };
+                    for (int i = 0; i < 92; i++)
+                    {
+                        for (int d = 0; d < descriptors; d++)
+                        {
+                            body.Add(Cx(10, i * 4, 4 + 2 * d));
+                            body.Add(Sum(d, 10));
+                        }
+                    }
+                    string name = "cx92x" + descriptors;
+                    byte[] spv = CxModule(name, body.ToArray());
+                    CheckCxWindows(spv, name, descriptors, 92 * descriptors);
+                    if (!emitCx) CheckCxInline(spv, name, descriptors);
+                }
+
+                // Also export uint-output fixtures for the host pool lowerer and exact pixel readback.
+                void Window(string name, int count, UInt128[] instructions, int words = 4)
+                {
+                    byte[] spv = CxModule(name, instructions, true);
+                    CheckCxWindows(spv, name, count, words);
+                }
+                Window("cx-page", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 8), Cx(1, 12), Cx(2, 16), Cx(3, 20)]);
+                Window("cx-tail", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 124), Cx(2, 128), Cx(3, 508)]);
+                Window("cx-vector", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 0, size: 5), Cx(2, 8, size: 5)]);
+                Window("cx-span", 1, [Handle(4), MovC(9, 3, 2), Cx(0, 4092), Cx(1, 0), Cx(2, 12), Cx(3, 8)]);
+                Window("cx-span-over", 2, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 4), Cx(2, 4092, size: 5)]);
+                Window("cx-rebind", 2, [Handle(4), MovC(9, 3, 4), Cx(0, 0), Cx(1, 4),
+                    Handle(4) | (UInt128)8 << 38, Cx(2, 0), Cx(3, 4)]);
+                Window("cx-rc", 2, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 4), MovC(9, 3, 3), Cx(2, 0), Cx(3, 4)]);
+                Window("cx-barrier", 2, [Handle(4), MovC(9, 3, 2), Cx(0, 0), Cx(1, 4), Ins(0x992), Cx(2, 0), Cx(3, 4)]);
+                foreach (bool atomic in new[] { false, true })
+                {
+                    UInt128 write = atomic ? Ins(0x3a8, (16, 255), (24, 10), (32, 7), (72, 1), (81, 7))
+                        : Ins(0x386, (24, 10), (32, 7), (72, 1), (73, 4));
+                    Window(atomic ? "cx-atomic" : "cx-store", 2, [Handle(4), MovC(9, 3, 2), MovC(10, 3, 3),
+                        MovC(11, 3, 4), Movi(7, 5), Cx(0, 0), Cx(1, 4), write, Cx(2, 0), Cx(3, 4)], 0);
+                }
+
+                static UInt128 Hex(string hex) => UInt128.Parse(hex, System.Globalization.NumberStyles.HexNumber);
+                foreach (var (hex, ur, rd, rc) in new (string, int, int, int)[]
+                {
+                    ("001070000800080300001e0004000582",  4,   0,   3),
+                    ("00107000080008080000060004517582",  4,  81,   8),
+                    ("001070000800081d0000020006457582",  6,  69,  29),
+                    ("00107000080008280000060004517582",  4,  81,  40),
+                    ("001070000800084d00001600049d7582",  4, 157,  77),
+                    ("001e300008000a1600000800040e7582",  4,  14,  22),
+                    ("001e300008000a280000200004007582",  4,   0,  40),
+                    ("001e300008000a3a00002e0004567582",  4,  86,  58),
+                    ("001e300008000a430000200004207582",  4,  32,  67),
+                    ("001e300008000a540000280004007582",  4,   0,  84),
+                    ("001e300008000a6400002e0004667582",  4, 102, 100),
+                    ("001e300008000aa30000420006007582",  6,   0, 163),
+                    ("002e7000080008320000260004037582",  4,   3,  50),
+                    ("002e700008000a140000080004227582",  4,  34,  20),
+                    ("002e700008000a150000080004227582",  4,  34,  21),
+                    ("002e700008000a1d00000800041a7582",  4,  26,  29),
+                    ("002e700008000a1e00000800041a7582",  4,  26,  30),
+                    ("002e700008000a3d00001c0006407582",  6,  64,  61),
+                    ("004430000800080600001e0004040582",  4,   4,   6),
+                    ("000fc80008000f0000007b0a00047a02", 10,   4,  -1),
+                    ("000fe20008000f000000000600107a02",  6,  16,  -1),
+                    ("000fe20008000f0000001406001a7a02",  6,  26,  -1),
+                    ("001fe40008000f000000af0a001b7a02", 10,  27,  -1),
+                    ("002fc40008000f000000640e00007a02", 14,   0,  -1),
+                    ("004fe20008000f0000001f1600017a02", 22,   1,  -1),
+                    ("000fc6000fffe0ff000001060b117a10",  6,  17,  11),
+                    ("000fe200084100000000010e1d107a20", 14,  16,  29),
+                    ("000fe20008000a00000094000c0a7ab9", 12,  10,  -1),
+                    ("001fc4000800080000001e0006047ab9",  6,   4,  -1),
+                    ("001fc40008000800000096000a097ab9", 10,   9,  -1),
+                    ("001fe20008000a000001100010047ab9", 16,   4,  -1),
+                    ("001fe20008000a000001100012047ab9", 18,   4,  -1),
+                    ("001fe40008000a000000ea0010087ab9", 16,   8,  -1),
+                    ("002fc400080008000000c6000a087ab9", 10,   8,  -1),
+                    ("002fe200080008000000b2000a077ab9", 10,   7,  -1),
+                    ("002fe200080008000000bc000a067ab9", 10,   6,  -1),
+                    ("004fe400080008000000c60014077ab9", 20,   7,  -1),
+                })
+                {
+                    UInt128 word = Hex(hex);
+                    bool uniform = (word & 0xfff) == 0xab9;
+                    var body = new List<UInt128> { Handle(ur), MovC(200, 3, 3),
+                        Ins(0x00b | (1u << 9), (24, 200), (32, 255), (76, 4), (84, 7), (87, 7)) }; // P0 = R200 > 0
+                    if (rc >= 0) body.Add(MovC(rc, 3, 2));
+                    body.Add(word);
+                    body.Add(Out(0, rd, uniform));
+                    if (((word >> 73) & 7) == 5) body.Add(Out(1, rd + 1, uniform));
+                    CheckCx(hex, true, body.ToArray());
+                }
+
+                UInt128 ldc = Ins(0x582, (24, 4), (64, 0), (73, 5), (91, 1));
+                UInt128 uldc = Hex("001fe20008000a000001100012047ab9");
+                // c[3] 提供偏移，不能给 GlobalToStorage 当成存储缓冲的基址。R0 同时是源和目的。
+                CheckCx("offset", true, Handle(4), MovC(0, 3, 4), ldc);
+                CheckCx("chain", true, Handle(18), uldc, MovC(163, 3, 2) | (UInt128)63 << 116,
+                    Ins(0x582, (24, 4), (38, 0x108), (64, 163), (73, 5), (91, 1)), Out(0, 0), Out(1, 1));
+                CheckCx("urz", false, ldc | (UInt128)63 << 24 | (UInt128)255 << 64);
+                void Reject(UInt128 word)
+                {
+                    string failure = Fail(CxRequest(word));
+                    Check(failure != null && failure.Contains("Ampere ") && failure.Contains(word.ToString("x32")),
+                        $"cx {word:x32}: expected a named rejection, got {failure ?? "success"}");
+                }
+                foreach (int bit in new[] { 30, 37, 54, 63, 72, 76, 78, 90, 91, 92, 95 }) Reject(ldc ^ (UInt128)1 << bit);
+                Reject(ldc | (UInt128)2 << 73); // size 7
+                Reject(uldc | (UInt128)1 << 64);
+                Reject(ldc | (UInt128)1 << 24);
+                Reject(uldc | (UInt128)1 << 24);
+                Reject(Hex("000fe20008000f000000000600107a02") | (UInt128)1 << 32);
+            }
+
             // 推常量：片元读 c[26][4]（NVN2 推常量槽 2 = 常量库 24 + 2，nvn2_cmd.h）→ 结果里片元要有一条 uniform 绑定、slot = 26（安卓布局按它映到 NVN_RB_PUSH 槽 2，nvk_shader.c layout_ent）
             {
                 var fsPush = Nvn2(Sph(2u | 3u << 5 | 5u << 10, true), A(MovC(0, 26, 1), MovC(1, 26, 1), MovC(2, 26, 1), MovC(3, 26, 1), exit), 1);
@@ -1302,6 +1558,36 @@ internal static unsafe class Program
                     .Where(d => d.GetProperty("method").GetString() == "QueryAmpereComputeC0Layout").Select(d => d.GetProperty("value").GetString()).ToArray();
                 Check(layout.Length >= 1 && layout.All(v => v == "1,2,3,256,16,5,6,8"), "NVN2 compute c0 layout read from its control (" + string.Join(" | ", layout) + ")");
             }
+            // Ampere 1D TLD.LZ：0x367 的句柄来自 R6（线程号 x），不能查虚构的 c2[0]；
+            // 0xb66 / TXQ 直接取 c[6][0x20]，只给这一条事实。STS 留住结果，避免死代码消除。
+            foreach (uint op in new uint[] { 0x367, 0xb66, 0xb6f })
+            {
+                bool dynamicHandle = op == 0x367;
+                UInt128 tex = dynamicHandle
+                    ? Ins(op, (24, 255), (32, 6), (59, 1), (64, 255), (72, 1), (81, 7), (87, 1))
+                    : Ins(op, (24, 255), (32, 255), (40, 8), (54, 6), (64, 255), (72, 1), (81, 7), (87, op == 0xb66 ? 1u : 0u));
+                var prog = Nvn2(null, A(Ins(0x919, (16, 6), (72, 0x21)), tex, Ins(0x388, (24, 255), (73, 4)), exit), 5, csFacts);
+                const string fact = """[{"stage":"cs","handle":8,"cbufSlot":6,"samplerType":"buffer","format":"R8G8B8A8Unorm","isBuffer":true,"normalized":false,"separate":false,"arrayLength":1}]""";
+                byte[] req = Patch(RequestJson(profile, "compute", 2, 1, $"nvn2-tex-{op:x}", cs: cs, localSize: 64, sharedBytes: 0x100,
+                    csCbUse: dynamicHandle ? 0u : 1u << 6, textureFacts: dynamicHandle ? null : fact), (0, prog.code, prog.ctl, prog.c1));
+                try
+                {
+                    using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(req));
+                    JsonElement content = doc.RootElement.GetProperty("content");
+                    string[] queries = content.GetProperty("dependencies").EnumerateArray()
+                        .Where(d => d.GetProperty("method").GetString() == "QuerySamplerType").Select(d => d.GetProperty("arguments").GetString()).ToArray();
+                    Check(dynamicHandle ? queries.Length == 0 : queries.Contains("handle=8,cbufSlot=6"),
+                        $"NVN2 CS {op:x} sampler type source ({string.Join(", ", queries)})");
+                    if (dynamicHandle)
+                    {
+                        var pools = content.GetProperty("bindings").EnumerateArray().Where(b => b.TryGetProperty("pool", out var pool) && pool.GetString() == "buffer-texture").ToArray();
+                        Check(pools.Length == 1 && pools[0].GetProperty("stage").GetString() == "cs" && pools[0].GetProperty("source").GetString() == "buffer-texture" &&
+                              pools[0].GetProperty("count").GetInt32() == 64 && !pools[0].TryGetProperty("slot", out _), "NVN2 CS 1D TLD.LZ binds the texel-buffer pool");
+                    }
+                }
+                catch (DirectCompileException e) { Check(false, $"NVN2 CS {op:x} {e.Code}: {e.Message}"); }
+            }
+
             var hmmaCode = Enumerable.Range(0, 8).Select(i => MovC(i + 4, 0, i)).ToList();
             hmmaCode.Add(Ins(0x23c, (16, 0), (24, 4), (32, 8), (64, 10), (75, 1)));
             hmmaCode.Add(Ins(0xb82, (16, 12), (24, 255), (38, 0x10), (73, 5)));
@@ -1328,10 +1614,9 @@ internal static unsafe class Program
             }
 
             // Ampere 的 REDUX / MATCH 在宽于 32 的宿主子组上（Adreno 是 64）：一个子组装两个 warp，第 w 个 warp 在 32w .. 32w + 31 道。
-            //   每道读「本 warp 的第 k 道」（读源 = (道号 & 0x60) | k）、活跃掩码取本 warp 那个字，同 SHFL / VOTE 的宽度处理。
+            //   MATCH.ANY 每道读「本 warp 的第 k 道」（读源 = (道号 & 0x60) | k）、活跃掩码取本 warp 那个字，同 SHFL / VOTE 的宽度处理。
             //   修前读物理道 0..31、ballot 只取第 0 字：64 宽机器上每个子组后半个 warp 规约的是前半个 warp 的值（一款大型 3D 游戏测光整片发白）。
-            //   期望不跑被测实现就能写出：两条指令各对 32 道逐道交换，共 64 次 → 宿主 32 宽：64 个常量读源、只取 ballot 第 0 字（行为不变）；
-            //   宿主 64 / 128 宽：常量读源 0、64 个读源都是 (道号 & ~31) | k，ballot 取到第 0..1 / 0..3 字；宿主 16 宽：具名编译失败。负对照：修前 64 宽 64 个常量读源、只取第 0 字。
+            //   32 宽保留两条指令的 64 次交换。宽宿主的 MATCH.ANY 仍按本 warp 寻址，REDUX 直接规约，合计只留 MATCH.ANY 的 32 次交换。
             {
                 var warpCode = new List<UInt128> { MovC(0, 0, 4), MovC(3, 0, 5) };
                 warpCode.Add(Ins(0x3a1, (16, 1), (24, 3), (79, 1)));                         // MATCH.ANY R1, R3
@@ -1383,9 +1668,109 @@ internal static unsafe class Program
                     int warps = lanes / 32;
                     bool ok = warps == 1
                         ? r.constIdx == 64 && r.total == 64 && r.based == 0 && r.wordsTaken.SetEquals(new uint[] { 0 })
-                        : r.constIdx == 0 && r.total == 64 && r.based == 64 && r.wordsTaken.SetEquals(Enumerable.Range(0, warps).Select(w => (uint)w));
-                    Check(ok, $"REDUX / MATCH on a {lanes}-lane host: " + (warps == 1 ? "64 shuffles from constant lanes, ballot word 0 only (as before)" : $"every shuffle reads lane (host lane & ~31) | k, active mask from words 0..{warps - 1}")
+                        : r.constIdx == 0 && r.total == 32 && r.based == 32 && r.wordsTaken.SetEquals(Enumerable.Range(0, warps).Select(w => (uint)w));
+                    Check(ok, $"REDUX / MATCH on a {lanes}-lane host: " + (warps == 1 ? "64 shuffles from constant lanes, ballot word 0 only (as before)" : $"only MATCH reads lane (host lane & ~31) | k, ballot words 0..{warps - 1}")
                         + $" (constant sources {r.constIdx}, total {r.total}, warp-based {r.based}, ballot words {string.Join(",", r.wordsTaken)})");
+                }
+                static byte[] CompileWarp(byte[] request, string name, int width, int inputWords)
+                {
+                    byte[] result = DirectShaderCompiler.Compile(request);
+                    using JsonDocument module = ParseResult(result);
+                    byte[] spv = module.RootElement.GetProperty("content").GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64();
+                    Check(SpirvVal(spv, name), $"{name} SPIR-V validation");
+                    if (width <= 32)
+                    {
+                        // One width query for the active mask, one per shuffle, one for S2ANarrowWarp.
+                        int queries = WidthQueries(result);
+                        Check(queries == 2 + 32 * inputWords, $"{name} width queries={queries}, expected {2 + 32 * inputWords}");
+                    }
+                    if (width == 16)
+                    {
+                        var f = WarpFacts(result);
+                        Check(f.native == 0 && f.scopes.SetEquals(new uint[] { 2 }),
+                            $"{name} expected workgroup emulation, native={f.native}, barrier scopes={string.Join(",", f.scopes)}");
+                    }
+                    return spv;
+                }
+                // One observable reduction. Different input words per lane are supplied by the host test.
+                foreach (int width in new[] { 16, 32, 64, 128 })
+                foreach (var (op, signed) in new (int, bool)[] { (0, false), (1, false), (2, false), (3, false),
+                    (4, false), (4, true), (5, false), (5, true) })
+                {
+                    var reduction = Nvn2(null, A(MovC(0, 0, 4),
+                        Ins(0x3c4, (16, 4), (24, 0), (78, (ulong)op), (73, signed ? 1ul : 0ul)),  // REDUX UR4, R0
+                        Ins(0x002 | 6u << 9, (16, 2), (24, 255), (32, 4), (72, 0xf)),         // MOV R2, UR4
+                        Ins(0xb82, (16, 12), (24, 255), (38, 0x10), (73, 5)),                 // load storage address
+                        Ins(0x386, (24, 12), (32, 2), (40, 4), (73, 4), (76, 1)), exit), 5, csFacts);
+                    byte[] req = Patch(RequestJson(ProfileJson(subgroupSize: width), "compute", 2, 1, $"redux-{width}-{op}-{signed}",
+                        cs: cs, localSize: 64, sharedBytes: 0x100), (0, reduction.code, reduction.ctl, reduction.c1));
+                    byte[] spv = CompileWarp(req, $"redux-{width}-{op}-{signed}", width, 1);
+                    if (width == 16) continue;
+                    uint[] words = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
+                    int shuffles = 0;
+                    for (int i = 5; i < words.Length; i += (int)(words[i] >> 16))
+                        if ((words[i] & 0xffff) == 345) shuffles++;
+                    Check(shuffles == (width == 32 ? 32 : 0), $"REDUX {op} signed={signed} width={width} shuffles={shuffles}");
+                    if (width > 32 && shuffles == 0) WideRedux.Verify(words, width, op, signed);
+                }
+                // MATCH.ALL writes the active mask to Rd on success, and P2 even if Rd is RZ.
+                // Store both results independently so a correct mask cannot hide a wrong predicate.
+                foreach (int width in new[] { 16, 32, 64, 128 })
+                foreach (bool u64 in new[] { false, true })
+                foreach (var (any, rz) in new[] { (false, false), (false, true), (true, false) })
+                {
+                    string name = $"match-{(any ? "any" : "all")}-u{(u64 ? 64 : 32)}-{(rz ? "rz" : "r0")}-{width}";
+                    var ins = new List<UInt128> { MovC(2, 0, 4), MovC(3, 0, 5),
+                        Ins(0x3a1, (16, rz ? 255ul : 0ul), (24, 2), (73, u64 ? 1ul : 0ul), (79, any ? 1ul : 0ul), (81, 2)),
+                        Ins(0xb82, (16, 12), (24, 255), (38, 0x10), (73, 5)) };
+                    if (!rz) ins.Add(Ins(0x386, (24, 12), (32, 0), (73, 4), (76, 1))); // STG [R12], R0
+                    if (!any)
+                    {
+                        ins.Add(Ins(0x807, (16, 1), (24, 255), (32, 1), (87, 2), (90, 1))); // SEL R1, RZ, 1, !P2
+                        ins.Add(Ins(0x386, (24, 12), (32, 1), (40, 4), (73, 4), (76, 1)));
+                    }
+                    ins.Add(exit);
+                    uint threads = (uint)Math.Max(32, width); // S2ANarrowWarp needs a full guest warp.
+                    var match = Nvn2(null, A(ins.ToArray()), 5, c =>
+                    {
+                        csFacts(c);
+                        BinaryPrimitives.WriteUInt32LittleEndian(c.AsSpan(0x58), threads);
+                    });
+                    byte[] req = Patch(RequestJson(ProfileJson(subgroupSize: width), "compute", 2, 1, name,
+                        cs: cs, localSize: threads, sharedBytes: 0x100), (0, match.code, match.ctl, match.c1));
+                    byte[] spv = CompileWarp(req, name, width, u64 ? 2 : 1);
+                    if (width == 16) continue;
+                    uint[] words = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
+                    int shuffles = 0, mins = 0, maxes = 0, ballots = 0;
+                    for (int i = 5; i < words.Length; i += (int)(words[i] >> 16))
+                    {
+                        switch (words[i] & 0xffff)
+                        {
+                            case 345: shuffles++; break;
+                            case 354: mins++; break;
+                            case 357: maxes++; break;
+                            case 339: ballots++; break;
+                        }
+                    }
+                    int halves = u64 ? 2 : 1;
+                    bool reduce = !any && width > 32;
+                    int pairs = reduce ? width / 32 * halves : 0;
+                    Check(shuffles == (reduce ? 0 : 32 * halves) && mins == pairs && maxes == pairs,
+                        $"{name} shuffle={shuffles} UMin={mins} UMax={maxes}, expected {pairs} pairs");
+                    Check(ballots == (reduce && rz ? 0 : width / 32), $"{name} ballot={ballots}");
+                    if (width == 32 && !any)
+                    {
+                        // SHA-256 of the complete portable modules emitted at adde60375.
+                        string expected = (u64, rz) switch
+                        {
+                            (false, false) => "953b96a2f54c1d29b76e2ce9b7682d90c43525d1d969c927a3f48a273658bbf1",
+                            (false, true) => "7bf17e2cf6620a40290a936dff0e6fd2d7df47c3cb10a89945133bc3f53859a2",
+                            (true, false) => "cdbc8640eac7aa9a19b02255960719141c6d4737407d84946bdd66cd5c4c3075",
+                            (true, true) => "6d33f94b4951a09253df85c7d8f42f0193dca68c79a679c6cdd7f2537ad574cf",
+                        };
+                        Check(Convert.ToHexStringLower(SHA256.HashData(spv)) == expected, $"{name} portable SPIR-V bytes changed");
+                    }
+                    WideRedux.VerifyMatch(words, width, u64, any, rz);
                 }
                 // #2918：宿主 16 宽（天玑 Mali）。计算着色器按 32 道形态出码、由 S2ANarrowWarp 按工作组序号 + 共享内存 + 工作组屏障模拟（它的逐线程语义对照在
                 //   tests/narrow_warp）：编译成功，SPIR-V 里不剩原生子组运算（OpGroupNonUniform* 333–366）和车道号 / 车道掩码输入（BuiltIn 41、4416–4420），有工作组屏障。
@@ -1397,6 +1782,32 @@ internal static unsafe class Program
                     var f = WarpFacts(DirectShaderCompiler.Compile(WarpReq(16)));
                     Check(f.native == 0 && f.scopes.Contains(2) && !f.scopes.Contains(3),
                         $"REDUX / MATCH on a 16-lane host: no native subgroup op or lane input left, workgroup barriers only (native {f.native}, barrier scopes {string.Join(",", f.scopes)})");
+                }
+                // Feed a pair of cx loads into the existing MATCH / REDUX test. S2ANarrowWarp
+                // may share its exchange buffer, but never the cache or the window return slots.
+                // Each invocation reads and writes its own pair, offset = threadIdx.x * 8.
+                var cxWarp = Nvn2(null, A(
+                    Ins(0xab9, (16, 6), (54, 3), (73, 5)),
+                    Ins(0x919, (16, 8), (72, 0x21)),
+                    Ins(0x819, (16, 9), (24, 8), (32, 3), (64, 255), (73, 3)),
+                    Ins(0x582, (16, 0), (24, 6), (64, 9), (73, 4), (91, 1)),
+                    Ins(0x582, (16, 3), (24, 6), (38, 4), (64, 9), (73, 4), (91, 1)),
+                    warpCode[2], warpCode[3], warpCode[4], warpCode[5],
+                    Ins(0x210, (16, 12), (24, 12), (32, 9), (64, 255), (81, 7), (84, 7), (87, 7), (77, 7)),
+                    warpCode[6], warpCode[7], exit), 5, csFacts);
+                using (var doc = ParseResult(DirectShaderCompiler.Compile(Patch(WarpReq(16), (0, cxWarp.code, cxWarp.ctl, cxWarp.c1)))))
+                {
+                    byte[] binary = doc.RootElement.GetProperty("content").GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64();
+                    if (!string.IsNullOrEmpty(cxSpvDir))
+                        File.WriteAllBytes(Path.Combine(cxSpvDir, "cx-narrow.spv"), binary);
+                    Check(SpirvVal(binary, "cx-narrow"), "cx narrow: spirv-val");
+                    CheckCxWindows(binary, "cx-narrow", 1, 0, narrow: true);
+                }
+                if (emitCx)
+                {
+                    Console.WriteLine($"cx fixtures: {_checks} checks, {_failures} failures");
+                    Environment.ExitCode = _failures == 0 ? 0 : 1;
+                    return;
                 }
                 var fsWarp = Nvn2(Sph(2u | 3u << 5 | 5u << 10, true), A(MovC(0, 0, 4), MovC(3, 0, 5), Ins(0x3a1, (16, 1), (24, 3), (79, 1)), Movi(0, colors[0]), Movi(2, colors[2]), Movi(3, colors[3]), exit), 1);
                 string gfxNarrow = Fail(Patch(RequestJson(ProfileJson(subgroupSize: 16), "graphics", 1, 1, "nvn2-warp-fs-16", vs, fs), (0, vs2.code, vs2.ctl, vs2.c1), (1, fsWarp.code, fsWarp.ctl, fsWarp.c1)));
@@ -2786,6 +3197,80 @@ internal static unsafe class Program
             Check(content.GetProperty("kind").GetString() == "graphics", "vs-only kind is graphics");
             JsonElement stages = content.GetProperty("stages");
             Check(stages.GetArrayLength() == 1 && stages[0].GetProperty("stage").GetString() == "vs", "vs-only: exactly one stage, vs");
+        }
+        // SUST.B 的句柄来自寄存器 R8（CS 的线程号或 FS 输入），不能追到一个固定槽。
+        {
+            // 对照 JSON 的逻辑容量 64，模块里必须有 65 项且下标上界为 64，不能把越界写夹到真实的第 63 号。
+            static bool HasImageTail(JsonElement stage)
+            {
+                var w = MemoryMarshal.Cast<byte, uint>(stage.GetProperty("spirv").GetBytesFromBase64());
+                var constants = new Dictionary<uint, uint>();
+                uint image = 0;
+                bool array = false, clamp = false;
+                for (int i = 5; i < w.Length && w[i] >> 16 != 0; i += (int)(w[i] >> 16))
+                {
+                    uint op = w[i] & 0xffff, wc = w[i] >> 16;
+                    if (op == 43 && wc == 4) constants[w[i + 2]] = w[i + 3];
+                    if (op == 25 && w[i + 7] == 2) image = w[i + 1];   // OpTypeImage, Sampled = 2
+                    if (op == 28 && w[i + 2] == image && constants.GetValueOrDefault(w[i + 3]) == 65) array = true;
+                    if (op == 12 && wc == 7 && w[i + 4] == 38 && constants.GetValueOrDefault(w[i + 6]) == 64) clamp = true;   // GLSL.std.450 UMin
+                }
+                return array && clamp;
+            }
+            ulong Store(int dim) => (SustRgba(4, 0, 0, dim) & ~(1UL << 51)) | (8UL << 39);
+            byte[] StoreRequest(int dim) => RequestJson(profile, "compute", 2, 1, "image-pool",
+                cs: ComputeOps(0xF0C8000002170008UL, Fadd32i(0, 0f), Fadd32i(1, 0f), Store(dim)));
+            try
+            {
+                byte[] store = DirectShaderCompiler.Compile(StoreRequest(3));
+                using JsonDocument doc = ParseResult(store);
+                var content = doc.RootElement.GetProperty("content");
+                var b = content.GetProperty("bindings").EnumerateArray().Single(x => x.GetProperty("kind").GetString() == "image");
+                Check(b.GetProperty("pool").GetString() == "image" && b.GetProperty("stage").GetString() == "cs" &&
+                      b.GetProperty("count").GetInt32() == 64 && b.GetProperty("rw").GetBoolean() &&
+                      !b.TryGetProperty("slot", out _) && StorageImageDecl(content.GetProperty("stages")[0]).images == 1,
+                      "compute storage image pool preserves write access, declaration and count");
+                Check(HasImageTail(content.GetProperty("stages")[0]), "imageStore out of range goes to dummy slot 64");
+            }
+            catch (Exception e) { Check(false, "compute storage image pool: " + e.Message); }
+            try
+            {
+                // SULD.B 的结果写到存储缓冲，只读图像不应记成写池。
+                ulong load = (SuldRgba(2, 4, 0) & ~(1UL << 51)) | (8UL << 39);
+                byte[] read = DirectShaderCompiler.Compile(RequestJson(profile, "compute", 2, 1, "image-pool-read",
+                    cs: ComputeOps(0xEF9500310007FF00UL, 0xF0C8000002170008UL, Fadd32i(4, 0f), Fadd32i(5, 0f), load, 0xEEDC200000070002UL),
+                    csCbUse: 1));
+                using JsonDocument doc = ParseResult(read);
+                var b = doc.RootElement.GetProperty("content").GetProperty("bindings").EnumerateArray().Single(x => x.GetProperty("kind").GetString() == "image");
+                Check(b.GetProperty("pool").GetString() == "image" && !b.GetProperty("rw").GetBoolean(), "read-only compute storage image pool");
+                Check(HasImageTail(doc.RootElement.GetProperty("content").GetProperty("stages")[0]), "imageLoad out of range goes to dummy slot 64");
+            }
+            catch (Exception e) { Check(false, "read-only storage image pool: " + e.Message); }
+            try
+            {
+                // 同一支 CS 先按句柄采样再写图像。两张贴图表都给尾项，采样器的独立长度查询不应跟着变。
+                byte[] mixed = DirectShaderCompiler.Compile(RequestJson(profile, "compute", 2, 1, "image-pool-mixed",
+                    cs: ComputeOps(0xF0C8000002170008UL, Fadd32i(2, 0.5f), Fadd32i(3, 0.5f), TexBindless2D(4, 2, 8),
+                                   Fadd32i(0, 0f), Fadd32i(1, 0f), Store(3))));
+                using JsonDocument doc = ParseResult(mixed);
+                var content = doc.RootElement.GetProperty("content");
+                var pools = content.GetProperty("bindings").EnumerateArray().Where(x => x.TryGetProperty("pool", out _))
+                    .ToDictionary(x => x.GetProperty("pool").GetString(), x => x.GetProperty("count").GetInt32());
+                Check(pools["image"] == 64 && pools["texture"] == 64 && pools["sampler"] == 8 &&
+                      HasImageTail(content.GetProperty("stages")[0]), "mixed image, texture and sampler pools");
+            }
+            catch (Exception e) { Check(false, "mixed compute pools: " + e.Message); }
+            void RejectImagePool(byte[] request, string reason)
+            {
+                try { DirectShaderCompiler.Compile(request); Check(false, "accepted " + reason); }
+                catch (DirectCompileException e)
+                { Check(e.Code == "UNSUPPORTED_PROGRAM" && e.Message.Contains(reason), reason + ": " + e.Code + " " + e.Message); }
+            }
+            string large = Encoding.UTF8.GetString(StoreRequest(3)).Replace("\"textureArrayLength\":64", "\"textureArrayLength\":65535");
+            RejectImagePool(Encoding.UTF8.GetBytes(large), "invalid storage image pool length");
+            RejectImagePool(StoreRequest(1), "buffer storage image pool");
+            RejectImagePool(RequestJson(profile, "graphics", 1, 1, "fs-image-pool", vs,
+                Guest(true, new[] { Ald(1, 0, 8), Store(3) }, new[] { 1 })), "graphics storage image pool");
         }
         // 按位读（SULD.D）浮点贴图的存储图像：设备支持无格式读时声明 Unknown + uint（回放按贴图字节数绑 uint 视图），
         //   不支持时保留按读大小的 R32ui（回放按声明格式能建就建、建不了报名跳过）。读的是 1x1 RG32F 曝光那一类（空轨 2nd update 核同形）。
@@ -4899,20 +5384,6 @@ internal static unsafe class Program
                 foreach (uint t in storeTargets) if (chains.TryGetValue(t, out uint b) && ssboVars.Contains(b)) stores++;
                 bool allNw = ssbo.All(v => nonWritable.Contains(v.var) || nonWritable.Contains(ptrClass[v.ptr].target) || memberNw.Contains(ptrClass[v.ptr].target));
                 return (vertex, compute, stores, allNw);
-            }
-            static bool SpirvVal(byte[] spv, string name)
-            {
-                string path = Path.Combine(Path.GetTempPath(), "s2a-split-" + name + "-" + Environment.ProcessId + ".spv");
-                File.WriteAllBytes(path, spv);
-                try
-                {
-                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
-                        "--target-env vulkan1.1 \"" + path + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
-                    string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
-                    if (proc.ExitCode != 0) Console.WriteLine("spirv-val " + name + ": " + msg.Trim());
-                    return proc.ExitCode == 0;
-                }
-                finally { File.Delete(path); }
             }
             DirectProfile splitProfile;
             using (JsonDocument pd = JsonDocument.Parse(profile)) splitProfile = DirectProfile.Parse(pd.RootElement, "profile");

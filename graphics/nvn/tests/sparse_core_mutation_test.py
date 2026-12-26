@@ -47,7 +47,7 @@ CASES = [
     ("rp_copy_t2b.c", "rp_copy_sparse(t) ? rp_tex_resolve_copy(t, c, lv, l0, &o->r, 0) : ", "", "g_ntb == 1 && nbind == 1 && binds[0].layer"),
     (BUF, "if (!blit_ready(c, s, sl, sz0, &sr, d, dl, dz0, &dr)) return;", "", "g_nbl == 1 && rp_test_sparse_gpu"),
     (RES, 'if (x->tiles) { nvn_unimpl("sparse", "whole_image_zero", t); return; }', "", "!whole_zero && nvn_unimpl_count"),
-    (RES, 'if (x && x->tiles) { nvn_unimpl("sparse", "whole_image_write", t); return; }', "", 'nvn_unimpl_count("sparse", "whole_image_write")'),
+    (RES, 'if (x->tiles) { nvn_unimpl("sparse", "whole_image_write", t); return; }', "", 'nvn_unimpl_count("sparse", "whole_image_write")'),
     (RES, "!(t->d.flags & NVN_TEXTURE_FLAGS_SPARSE) &&\n           (!t->pool", "1 &&\n           (!t->pool", "!rp_test_dense_paths(&control)"),
     (RES, "!(t->d.flags & NVN_TEXTURE_FLAGS_SPARSE) &&\n           !fmt_depth", "1 &&\n           !fmt_depth", "!rp_test_dense_paths(&control)"),
     (SP, "if (nvn_gpu_cmd_record_ok && !nvn_gpu_cmd_record_ok(c)) return 0;", "", "!gen && g_nup == 1"),

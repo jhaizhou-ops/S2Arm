@@ -20,7 +20,9 @@
 #define nvn_sparse_runs fixture_sparse_runs
 #define nvn_plat_log fixture_plat_log
 #define nvn_gpu_tex_create fixture_tex_create
+#define nvn_gpu_tex_zero fixture_gpu_tex_zero   // t_nvn_replay.c 存储图像池用例自带清零替身；引本文件的 t_nvn_sparse_core.c 有自己的计数替身
 #include "t_nvn_replay.c"
+#undef nvn_gpu_tex_zero
 #undef nvn_gpu_tex_create
 #undef nvn_plat_log
 #undef nvn_sparse_runs

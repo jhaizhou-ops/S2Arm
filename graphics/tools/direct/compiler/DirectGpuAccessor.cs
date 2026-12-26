@@ -32,7 +32,7 @@ namespace S2A.DirectCompiler
         // 下标 0 是真下标，所以「有没有」只看 >= 0；与 SamplerSlot（采样器也在 c2 表里）互斥。
         public int ConstSampler = -1;
         // 整池数组（追不到槽的句柄，翻译器 BindlessElimination 回退：贴图按整个贴图池、采样器按整个采样器池建数组，下标是句柄的 20 / 12 位编号）：
-        //   "texture" / "sampler"，null = 不是。宿主按 NVN 池建快照、布局来源 NVN_RB_TEXP / NVN_RB_SAMPP 绑整表（nvn_backend.h nvn_gpu_pool_*），此时 Slot = -1
+        //   "texture" / "sampler" / "image"，null = 不是。宿主按 NVN 池建快照、布局来源 NVN_RB_TEXP / NVN_RB_SAMPP / NVN_RB_IMGP 绑整表（nvn_backend.h nvn_gpu_pool_*），此时 Slot = -1
         public string Pool;
         public int SpillBytesPerGroup;   // kind == "spill"：每个线程组的字节数
         // Storage address provenance, resolved from ShaderProgram.Info.SBuffers.
@@ -164,6 +164,7 @@ namespace S2A.DirectCompiler
         {
             _profile = profile; _program = program; _stage = stage; _stageIndex = stageIndex;
             _allocator = allocator; Queries = queries;
+            TextureDescriptorCount = program.TextureArrayLength;
             _requiresLinkedVaryingInterface = requiresLinkedVaryingInterface;
         }
 
@@ -274,7 +275,7 @@ namespace S2A.DirectCompiler
         //   出包 Vulkan 库（dsh DshVk.cs）仍传假：那里编不出的程序运行时走现编，结果一致；改出包那边会换掉全部离线库指纹，单独定。
         public bool QueryHostSupportsBindlessUniformHandles() => Record("QueryHostSupportsBindlessUniformHandles", "", true, "direct-v1:uniform handles index the descriptor pools (NVN_RB_TEXP / SAMPP)");
         // 追不到槽的贴图缓冲句柄回退为整池数组：池快照按浮点类绑浮点缓冲项；宿主侧 NVN_GPU_RES_TBUF 池表写 UNIFORM_TEXEL_BUFFER。
-        public bool QueryS2APoolTextureBufferFallback() => Record("QueryS2APoolTextureBufferFallback", "stage=" + _stage.Stage, !_stage.IsCompute, "direct-v1:graphics buffer texture pool array declares float class");
+        public bool QueryS2APoolTextureBufferFallback() => Record("QueryS2APoolTextureBufferFallback", "stage=" + _stage.Stage, true, "direct-v1:buffer texture pool array declares float class");
         // 0 = 回退数组一律按池长（上游原样）：安卓宿主 textureArrayLength / samplerArrayLength 就是真实描述符池容量（vk_record.c OP_SET_TEX_POOL），
         //   贴图缓冲 / 图像也按池编号取；没有 nvn_mtl.m TEXD 那种按槽绑的约定，答 32 会把编号 ≥ 32 的贴图缓冲 / 图像夹到第 31 项读错图
         public bool QueryS2ARuntimeState() => Record("QueryS2ARuntimeState", "", false, "direct-v1:host does not fill s2a_flags / s2a_point");
@@ -303,6 +304,7 @@ namespace S2A.DirectCompiler
         public bool QueryHostRequiresLinkedVaryingInterface() => Record("QueryHostRequiresLinkedVaryingInterface", "",
             _requiresLinkedVaryingInterface ? true : _profile.Caps.RequiresLinkedVaryingInterface,
             _requiresLinkedVaryingInterface ? "request:requiresLinkedVaryingInterface" : ProfileSource);
+        public bool QueryHostGlobalMemoryTableRelative() => Record("QueryHostGlobalMemoryTableRelative", "", true, "direct-v1:relative pool offsets with exact ends");
         public bool QueryHostSupportsSpirv15() => Record("QueryHostSupportsSpirv15", "", _profile.Caps.S2ASpirv15, ProfileSource);
         public bool QueryHostSpirvLayerExt() => Record("QueryHostSpirvLayerExt", "", _profile.Caps.S2ASpirvLayerExt, ProfileSource);
         public bool QueryHostSpirvLayerNv() => Record("QueryHostSpirvLayerNv", "", _profile.Caps.S2ASpirvLayerNv, ProfileSource);
@@ -575,8 +577,10 @@ namespace S2A.DirectCompiler
         // 请求里的池长（整池数组的长度据此判定，见 DirectShaderCompiler.ResolvePoolSlots）
         public int TexturePoolLength => _program.TextureArrayLength;
         public int SamplerPoolLength => _program.SamplerArrayLength;
+        // 整池图像的第二次发射包含布局尾项，原请求和绑定合同里的池容量不变。
+        internal int TextureDescriptorCount { get; init; }
         public int QueryTextureArrayLengthFromPool() =>
-            Record("QueryTextureArrayLengthFromPool", "stage=" + _stage.Stage, _program.TextureArrayLength, "texture-pool-capacity");
+            Record("QueryTextureArrayLengthFromPool", "stage=" + _stage.Stage, TextureDescriptorCount, "texture-pool-capacity");
         public int QuerySamplerArrayLengthFromPool() =>
             Record("QuerySamplerArrayLengthFromPool", "stage=" + _stage.Stage, _program.SamplerArrayLength, "sampler-pool-capacity");
         public int QueryTextureArrayLengthFromBuffer(int slot)

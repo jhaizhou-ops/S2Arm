@@ -1559,9 +1559,16 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
     if (b->kind == 2 && b->texel_buffer && b->count == 1 && b->tex_slot >= 0) {
         e->cls = NVN_GPU_RES_TBUF; e->src_kind = NVN_RB_TBUF; e->src_reg = (uint16_t)b->tex_slot; return 1;
     }
-    // 整池数组（解析器 pool = 1 贴图池 / 2 采样器池）：布局来源 NVN_RB_TEXP / NVN_RB_SAMPP，整表一个绑定，count = 池长 + 1（表尾 dummy，
+    // 整池数组（解析器 pool = 1 贴图池 / 2 采样器池 / 3 计算存储图像池）：整表一个绑定，count = 池长 + 1（表尾 dummy，
     //   nvn_backend.h nvn_gpu_pool_*）；资源半边分开（贴图池只是贴图、采样器池只是采样器），回放按池建快照绑（rp_draw.c）。
     //   贴图池里声明为纹理缓冲（texel_buffer，SPIR-V Dim=Buffer）时类别是 NVN_GPU_RES_TBUF，池表写 UNIFORM_TEXEL_BUFFER 描述符数组。
+    if (b->kind == 3 && b->pool == 3) {
+        if (b->stage_idx != 5 || b->texel_buffer || b->count < 2 || b->count >= 0xffff) return 0;
+        e->cls = NVN_GPU_RES_IMAGE; e->src_kind = NVN_RB_IMGP;
+        e->count = (uint16_t)(b->count + 1);
+        if (b->storage_writable) e->access |= NVN_GPU_ACC_W;
+        return 1;
+    }
     if (b->kind == 2 && b->pool) {
         if (b->count >= 0xffff) return 0;
         const int tbuf_pool = b->pool == 1 && b->texel_buffer;
@@ -5073,6 +5080,8 @@ static struct entry *build_compute(const uint8_t *bytes, size_t len, const struc
     }
     e->prog.support_bytes = cp.support_bytes; e->prog.spill_bytes = cp.spill_bytes;
     const uint32_t host_lanes = nvn_vk_subgroup_size ? nvn_vk_subgroup_size() : 0;
+    if (lib && nvn_vk_cs_lib_warp_scan(cp.stage.spirv, cp.stage.spirv_bytes, host_lanes))
+        e->failed = 1;   // 便携库的逐道交换序列要按本机宽度重新编译，预热和首用共用这条判定。
     if (host_lanes && host_lanes < 32 && nvn_vk_spirv_native_lanes(cp.stage.spirv, cp.stage.spirv_bytes)) {
         if (lib) e->failed = 1;   // 便携库件按 32 道编、在窄子组上算错：不用，改由本机翻译器按本机宽度编（那边会模拟 32 道）
         else warp_narrow_note(bytes, len, identity, "计算");
