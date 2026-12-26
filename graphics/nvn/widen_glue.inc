@@ -1114,6 +1114,16 @@ static void wd_draw_(NvProg *pr) {
     // 只去掉 CbufEmit 自己会立即返回 0 的槽。上一笔有过改写时仍清地址、标记参数表失效。
     for (int st = 0; st < 5; st++)
         any |= wd_emit_slots(st, info.gen, (out.flags & S2A_WIDEN_OUT_NO_EMIT) ? 0 : ~info.no_hit[st], &skipped);
+    if (g_wd_wider && d0 && c0 && g_wd_mode==S2A_WIDEN_SCALEK && g_wd_vc==3 &&
+        g_wd_inst==1 && R.has_sc && R.sc.y==0 && R.sc.h==(int)c0->d.height &&
+        R.sc.w==in.vp_w && R.sc.x==in.vp_x && in.vp_y==0 && in.vp_h==R.sc.h &&
+        R.sc.w>0 && R.sc.w*3LL<c0->d.width && c0->d.height>=360 &&
+        c0->d.width*9ULL==c0->d.height*16ULL && !rs_on()) {
+        panel_begin();
+        if (g_panel_on)
+            nvn_panel_guard(&g_panel.guards,(nvn_panel_image){c0->serial,(uintptr_t)c0->pool,c0->off,c0->d.width,c0->d.height},
+                            g_wd_draws,R.sc.x,R.sc.w);
+    }
     if (check_wide) panel_wide_draw(c0,pr,ntx,tx,txt);
     else if (check_panel) panel_draw(c0, pr, ntx, tx, txt);
     else if (g_wd_taller && !d0 && c0 && g_panel.frame==g_wd_frame && g_panel.composed)
@@ -1187,7 +1197,21 @@ static void wd_present(const tex_t *t, int crop[4]) {   // 上屏：核心定下
     s2a_widen_crop c_in = c; int pr = s2a_widen_present((uint32_t)t->serial, &c), pil = pr == 1 || pr == 2 || pr == 5 ? pr : g_wd == S2A_WIDEN_UI && !wd_s3d_has(t->serial) ? 4 : 0; g_p2_fb = pr == 5; atomic_store(&g_fit_pillar, pil);
     { static int last = -1, n; if (pil != last && n < 64) { n++; MLOG("[画] 满屏判据免判种类 %d → %d（第 %llu 次出图起，上屏贴图 ser=%llu %ux%u；4 = 游戏自己出宽图且上屏内容没有 3D 来历）", last, pil, (unsigned long long)g_wd_frame, (unsigned long long)t->serial, (unsigned)t->d.width, (unsigned)t->d.height); } last = pil; }
     if (wd_tr_on()) MLOG("S2Arm widen trace: frame %llu present tex %llu %ux%u crop [%d,%d) -> [%d,%d) rows [%d,%d)", (unsigned long long)g_wd_frame, (unsigned long long)t->serial, (unsigned)t->d.width, (unsigned)t->d.height, c_in.left, c_in.right, c.left, c.right, c.top, c.bottom);
+    int fixed = !g_bezel.outer && g_panel.frame==g_wd_frame && g_bezel.output==t->serial && t->serial &&
+        (g_bezel.sides==3 || (g_panel.matte.ready && g_panel.cover==1 && !g_panel.source && !g_panel.composed)) &&
+        g_bezel.rows>0 && !(g_bezel.rows&1) &&
+        !c_in.left && !c_in.top && c_in.right==(int)g_bezel.w && c_in.bottom==(int)g_bezel.h &&
+        t->d.width==g_bezel.w && t->d.height==g_bezel.h && wd_tex_h(t)==g_bezel.h+g_bezel.rows;
+    if (fixed) {
+        c=c_in; c.top+=g_bezel.rows/2; c.bottom+=g_bezel.rows/2;
+        if (g_panel_debug && g_wd_frame%60==0) MLOG("[panel] closed %s %u/%u",g_bezel.sides==3?"inset":"page",g_bezel.inside,g_bezel.h);
+    }
     g_wd_frame++;
-    if (crop[2] || crop[3] || pr == 5) { crop[0] = c.left; crop[2] = c.right - c.left; crop[1] = c.top; crop[3] = c.bottom - c.top; }   // 竖向：窄屏加高的出图按加高换算行（宽屏时核心原样返回）；回退（5）收了裁剪框的游戏没给也要交
+    if (g_panel_debug && g_wd_frame%60==0)
+        MLOG("[panel] frame %llu plans %llu composites %llu samples %llu anchors %llu current %u/%u/%u flags %d %d",
+             (unsigned long long)g_wd_frame,(unsigned long long)g_panel_proofs,(unsigned long long)g_panel_paints,
+             (unsigned long long)g_panel_inner,(unsigned long long)g_panel_adjusted,
+             g_panel.tiles,g_panel.top,g_panel.bottom,g_panel.composed,g_panel.inner!=0);
+    if (crop[2] || crop[3] || pr == 5 || fixed) { crop[0] = c.left; crop[2] = c.right - c.left; crop[1] = c.top; crop[3] = c.bottom - c.top; }   // 竖向：窄屏加高的出图按加高换算行（宽屏时核心原样返回）；回退（5）收了裁剪框的游戏没给也要交
     pthread_mutex_unlock(&g_wd_mu);
 }

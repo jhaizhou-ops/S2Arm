@@ -297,6 +297,76 @@ static void inset_readback(void) {
         VERIFY(!beyond,"原比例读回，行尾改变 %u",beyond);
     }
 }
+// Exercise the transient scissor and blend state on the second copy.
+static void inset_margins(void) {
+    id<MTLTexture> t=tex_mtl(&g_tall_dst);
+    REQUIRE(t.width==1024 && t.height==702);
+    nvn_be_sub_begin();
+    memset(&R.rt,0,sizeof R.rt);R.rt.n=1;R.rt.color[0]=&g_tall_dst;
+    R.has_rt=1;R.has_sc=0;
+    rp_begin();REQUIRE(g_enc);
+    memset(g_wd_sides,0,sizeof g_wd_sides);
+    REQUIRE(nvn_panel_outside(576,702,47,g_wd_rows));
+    g_panel_dim=g_wd_row_on=1;
+    wd_page_clear(g_enc);
+    rp_end();
+    uint64_t f=nvn_be_sub_commit();REQUIRE(nvn_be_wait(f,10000000000ull)); REQUIRE(!mtl_last_commit_error());
+    VERIFY(!g_wd_side_on && !g_wd_row_on && !g_panel_dim,"额外区域的绘制状态只消费一次");
+    for (unsigned side=0;side<2;++side) {
+        uint32_t fixed=side?GREEN:RED;
+        for (int i=0;i<4;++i) {
+            unsigned row=(unsigned[]){46,47,62,63}[i];
+            uint32_t pixel=px_at(t,512,side?701-row:row);
+            if (i==0 || i==3)
+                VERIFY(pixel==fixed,"不改变中间画面及边框 %u,%u %08x",side,row,pixel);
+            else {
+                uint32_t expected=(140u<<(side*8))|(255u<<24);
+                VERIFY(pixel==expected,"仅框外可见部分颜色压低且 alpha 不变 %u,%u %08x",side,row,pixel);
+            }
+        }
+    }
+}
+// The preceding copy test leaves two real 1024x702 Metal backings for
+// 1024x576 logical images. Test the last stage separately from shape detection.
+// A closed input does not prove that it was displayed unchanged.
+static void fixed_output(void) {
+    const tex_t *src=&g_tall_src, *out=&g_tall_dst;
+    REQUIRE(wd_tex_h(out)==702 && src->serial && out->serial && src->serial!=out->serial);
+    s2a_widen_tex input={(uint32_t)src->serial,1024,576,1.f,0};
+    int inst=g_wd_inst, vc=g_wd_vc, mode=g_wd_mode, sc=R.has_sc, vp=S.has_vp;
+    float pos[4]; memcpy(pos,S.vp[0],sizeof pos);
+    for (int k=0;k<8;k++) {
+        g_panel=(wd_panel_frame){.frame=g_wd_frame};
+        g_bezel=(wd_bezel){.target=src->serial,.sides=3,.w=1024,.h=576,.rows=126};
+        g_wd_mode=S2A_WIDEN_SCALEK; g_wd_inst=1; g_wd_vc=3;
+        R.has_sc=0; S.has_vp=1;
+        S.vp[0][0]=S.vp[0][1]=0; S.vp[0][2]=1024; S.vp[0][3]=576;
+        if (k==1) g_bezel.sides=1;
+        if (k==2) S.vp[0][1]=1;
+        if (k==3) g_bezel.target=out->serial;
+        if (k==4) g_bezel.rows=124;
+        panel_draw(out,nil,1,&input,src);
+        if (k==5) panel_draw(out,nil,0,NULL,NULL);
+        if (k==6) ++g_wd_frame;
+        int crop[4]={0};
+        if (k==7) { crop[0]=4; crop[2]=1000; crop[3]=500; }
+        wd_present(out,crop);
+        int fixed=crop[0]==0 && crop[1]==63 && crop[2]==1024 && crop[3]==576;
+        VERIFY(fixed==(k==0),"闭合取景的最终输出条件 %d → %d,%d %dx%d",k,crop[0],crop[1],crop[2],crop[3]);
+    }
+    g_wd_mode=mode; g_wd_inst=inst; g_wd_vc=vc; R.has_sc=sc; S.has_vp=vp;
+    memcpy(S.vp[0],pos,sizeof pos);
+    // Deliver a new generation while a candidate is live. Forget all proof
+    // and transient transforms even when the new screen has the same ratio.
+    g_wd_gen=s2a_screen_gen()^1u;
+    g_panel_plan=(wd_plan){.screen=g_wd_gen,.frame=g_wd_frame,.rows=126};
+    g_panel_return=g_wd_frame;
+    g_bezel.output=out->serial; g_panel_shift=63; g_panel_copy=1.2f;
+    wd_reaspect();
+    VERIFY(!g_panel_plan.rows && g_panel_return!=g_wd_frame && !g_bezel.output &&
+           !g_panel_shift && !g_panel_copy,"换屏后旧的图层证明、输出及临时变换失效");
+}
+
 int main(void) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0); alarm(60);
@@ -509,7 +579,7 @@ int main(void) {
             wd_draw(pr);
             VERIFY(!g_args_dirty[1], "⑳ 连续两笔原比例绘制不重复重建参数");
         }
-        inset_readback(); widen_slots(); constant_output();
+        inset_readback(); inset_margins(); fixed_output(); widen_slots(); constant_output();
         nvn_be_drain();
         printf("%s t_nvn_wdresolve：%u 项，%u 项失败（%s）\n", failures ? "✗" : "✓", checks, failures, g_m3 ? "Metal 3" : "Metal 4");
         return failures != 0;

@@ -300,23 +300,40 @@ static void test_wide_subresources(void) {
 
 static void extent_vectors(void) {
     float a[20] = {1280,720,1.f/1280,1.f/720}, b[20] = {1280,834,1.f/1280,1.f/834};
-    T(nvn_panel_extent_only(a,b,sizeof a,1080,1252));
-    T(!nvn_panel_extent_only(a,b,15,1080,1252));
-    T(!nvn_panel_extent_only(NULL,b,sizeof a,1080,1252));
-    T(!nvn_panel_extent_only(a,NULL,sizeof a,1080,1252));
-    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1080));
-    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1440));
-    T(!nvn_panel_extent_only(b,a,sizeof a,1080,1252));
+    T(nvn_panel_extent_only(a,b,sizeof a,1080,1252,0));
+    T(!nvn_panel_extent_only(a,b,15,1080,1252,0));
+    T(!nvn_panel_extent_only(NULL,b,sizeof a,1080,1252,0));
+    T(!nvn_panel_extent_only(a,NULL,sizeof a,1080,1252,0));
+    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1080,0));
+    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1440,0));
+    T(!nvn_panel_extent_only(b,a,sizeof a,1080,1252,0));
     b[19] = 2;
-    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1252));
+    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1252,0));
     b[19] = 0; b[3] = a[3];
-    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1252));
+    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1252,0));
     b[3] = NAN;
-    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1252));
+    T(!nvn_panel_extent_only(a,b,sizeof a,1080,1252,0));
     float c[4] = {1.f/960,1.f/540,960,540}, d[4] = {1.f/960,1.f/630,960,630};
-    T(nvn_panel_extent_only(c,d,16,720,840));
+    T(nvn_panel_extent_only(c,d,16,720,840,0));
     c[0] = INFINITY;
-    T(!nvn_panel_extent_only(c,d,16,720,840));
+    T(!nvn_panel_extent_only(c,d,16,720,840,0));
+    // The same check must use the enlarged axis, even at a different
+    // resolution. Here the target is 1920 -> 2346, the binding is 320 -> 391.
+    float x[8]={320,180,1.f/320,1.f/180}, y[8]={391,180,1.f/391,1.f/180};
+    T(nvn_panel_extent_only(x,y,sizeof x,1920,2346,1));
+    T(!nvn_panel_extent_only(x,y,sizeof x,1920,2346,0));
+    T(!nvn_panel_extent_only(x,y,sizeof x,1920,2200,1));
+    T(!nvn_panel_extent_only(x,y,15,1920,2346,1));
+    y[7]=1;
+    T(!nvn_panel_extent_only(x,y,sizeof x,1920,2346,1));
+    y[7]=0; y[2]=x[2];
+    T(!nvn_panel_extent_only(x,y,sizeof x,1920,2346,1));
+    y[2]=1.f/391; y[1]=200; y[3]=1.f/200;
+    T(!nvn_panel_extent_only(x,y,sizeof x,1920,2346,1));
+    float u[4]={1.f/1280,1.f/720,1280,720}, v[4]={1.f/1564,1.f/720,1564,720};
+    T(nvn_panel_extent_only(u,v,sizeof u,1920,2346,1));
+    v[2]=NAN;
+    T(!nvn_panel_extent_only(u,v,sizeof u,1920,2346,1));
 }
 
 static void clipped_layers(void) {

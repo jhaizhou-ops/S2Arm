@@ -70,6 +70,81 @@ static id<MTLTexture> copy_whole(tex_t *s, tex_t *d) {   // the game copies the 
     return tex_mtl(d);
 }
 
+// A screen-space overlay has no projection change just because one binding
+// also contains a resized extent. Moving the viewport must not move the icon.
+static void check_panel_sprite(tex_t *canvas, tex_t *icon, unsigned grown, int wide) {
+    NvProg *pr = [NvProg new];
+    pr->sh[0] = [NvShader new]; pr->sh[1] = [NvShader new];
+    s2a_widen_tex sampled = {.id = (uint32_t)icon->serial, .w = 160, .h = 32};
+    float src[20] = {1280, 720, 1.f/1280, 1.f/720};
+    float dst[20] = {1280, (float)grown, 1.f/1280, 1.f/grown};
+    if (wide) {
+        dst[0] = grown; dst[1] = 720; dst[2] = 1.f/grown; dst[3] = 1.f/720;
+    }
+    uint8_t *prev = g_wd_cbv[0][0];
+    memset(&S, 0, sizeof S);
+    memset(&R.rt, 0, sizeof R.rt);
+    R.has_rt = 1; R.has_sc = 0; R.rt.n = 1; R.rt.color[0] = canvas;
+    S.has_vp = 1; S.vp[0][2] = 1280; S.vp[0][3] = 720;
+    S.color.blend_en = 1;
+    g_wd_inst = 1; g_wd_vc = 6;
+    g_panel = (wd_panel_frame){.target=canvas->serial, .verified=1, .composed=1};
+    g_wd_bound[0] = g_wd_viewm[0] = 1;
+    g_wd_cbv[0][0] = (uint8_t *)src;
+    g_wd_b[0][0].len = sizeof src; g_wd_b[0][0].ptr = (uintptr_t)src;
+    g_wd_last[0][0] = (typeof(g_wd_last[0][0])){
+        .sub=g_arena_gen, .ptr=(uintptr_t)src, .gpu=4096, .data=(const uint8_t *)dst, .len=sizeof dst};
+    g_wd_gpu[0][0] = 4096;
+    for (int pass = 0; pass < (wide ? 14 : 6); ++pass) {
+        g_wd_had[0] = pass ? 1 : 0;
+        g_wd_gpu[0][0] = pass ? 4096 : 0;
+        g_wd_mode = S2A_WIDEN_SCALEK;
+        dst[10] = pass == 2 ? 1 : 0;
+        g_wd_last[0][0].sub = pass == 3 ? ~0ull : g_arena_gen;
+        pr->sh[1]->fragc = pass == 4;
+        g_panel.composed = pass != 5;
+        if (wide) {
+            // Current columns prove the tiled backing. Lose each link separately.
+            g_panel.frame = g_wd_frame;
+            g_panel.target = pass == 6 ? 0 : canvas->serial;
+            g_panel.tiles = pass == 7 ? 1 : 4;
+            g_bezel.target = canvas->serial;
+            g_bezel.mask.corners = pass == 8 ? 7 : 15;
+            g_bezel.sampled = pass == 9;
+            g_columns = (wd_columns){.w=1280, .h=720, .actual=grown, .screen=g_wd_gen,
+                .frame=g_wd_frame, .target=canvas->serial};
+            if (pass == 10) g_columns.frame--;
+            if (pass == 11) g_columns.screen++;
+            if (pass == 12) g_columns.target = 0;
+            if (pass == 13) dst[2] = src[2];
+            panel_wide_draw(canvas, pr, 1, &sampled, icon);
+        } else {
+            panel_draw(canvas, pr, 1, &sampled, icon);
+        }
+        int want = pass < 2 ? S2A_WIDEN_CENTER : S2A_WIDEN_SCALEK;
+        VERIFY(g_wd_mode == want, "%ssprite %d: got %d, expected %d",
+               wide ? "wide " : "", pass, g_wd_mode, want);
+    }
+    if (wide) {
+        g_bezel = (wd_bezel){0}; g_columns = (wd_columns){0};
+    }
+    s2a_widen_tex base = {.id = (uint32_t)icon->serial, .w = 640, .h = 360};
+    g_panel.composed = 0;
+    g_wd_mode = S2A_WIDEN_SCALEK; g_wd_inst = 1; g_wd_had[0] = 1;
+    g_wd_push[3] = .1f;
+    VERIFY(panel_scaled_backing(canvas,1,&base),"full-canvas backing remains eligible under ScaleK");
+    VERIFY(!panel_scaled_backing(canvas,2,&base),"do not treat a filter stack as a simple backing");
+    g_panel.composed = 1;
+    VERIFY(!panel_scaled_backing(canvas,1,&base),"tiled composition owns its geometry");
+    g_panel.composed = 0; g_wd_had[0] = 0;
+    VERIFY(!panel_scaled_backing(canvas,1,&base),"no evidence without a vertex rewrite");
+    g_wd_push[3] = 0;
+    g_wd_cbv[0][0] = prev;
+    wd_reset_draw_state();
+    memset(&S, 0, sizeof S);
+}
+
+
 int main(void) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0); alarm(60);
@@ -90,8 +165,10 @@ int main(void) {
         id<MTLTexture> same = open_pass(&a);
         VERIFY(same == m && sizing_lookups == 1 && px_at(same, 1270, 1200) == GREEN,
                "加高后再开遍，保留边带，尺寸检查解析 %llu 次（期望 1）", (unsigned long long)sizing_lookups);
+        check_panel_sprite(&a,&b,(unsigned)m.height,0);
 
         wd_reaspect_to(2346, 1080); m = open_pass(&a);
+        check_panel_sprite(&a,&b,(unsigned)m.width,1);
         VERIFY(m.width == 1564 && m.height == 720, "② 转横屏 2346×1080 开遍：A 存储 %lux%lu（期望 1564x720；只增容量时 1564x1210）", (unsigned long)m.width, (unsigned long)m.height);
         VERIFY(last_clears == 1 && cleared_x == 1280 && !cleared_y && cleared_w == 284 && cleared_h == 720,
                "横向扩展和纵向收缩同时发生，初始化仅覆盖右侧新列");
@@ -130,14 +207,19 @@ int main(void) {
         // Reverting can enqueue a copy of the centre region. As in
         // wd_widen_rts, keep a live command buffer during the transition.
         nvn_be_sub_begin();
-        // The last draw may leave a sampler extension.
+        // The last draw may leave a sampler extension and unfinished panel work.
         g_wd_taller = g_wd_row_on = g_wd_side_on = g_wd_uvx = 1;
         g_wd_uvext = 1.25f; g_wd_fsc = 1.25f; g_wd_fsyc = 1.16f;
+        g_panel_shift = 19; g_panel_fit = 1; g_panel_clip = 38;
+        g_panel_caps_pending = 1; g_panel_plan.rows = 38; g_bezel.target = 77;
         g_wd_cp[0][1] = 0x2000; g_wd_cn[0][1] = 64; g_wd_vsame[0] = 2;
         g_wd_ug[0][1] = 67; g_wd_us[0][1] = 5; g_wd_gpu[0][1] = 0x4000;
         wd_reaspect_to(1920, 1080);
         VERIFY(!g_wd_side_on && !g_wd_row_on && !g_wd_uvx && !g_wd_uvext,
               "切回 16:9 后不能残留加高时的清边和采样方式");
+        VERIFY(!g_panel_caps_pending && !g_panel_plan.rows && !g_bezel.target &&
+              !g_panel_shift && !g_panel_clip && !g_panel_fit,
+              "切回 16:9 后不沿用旧蒙版、投影位移或内框");
         VERIFY(!g_wd_taller && g_wd_fsc == 1 && g_wd_fsyc == 1,
               "切回 16:9 后恢复原始片元倍率");
         VERIFY(!g_wd_gpu[0][1] && !g_wd_cp[0][1] && !g_wd_cn[0][1] &&
