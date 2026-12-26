@@ -3237,6 +3237,35 @@ class JobsTests(unittest.TestCase):
         self.assertEqual(want - names, set(), sorted(skipped)[:12])
         self.assertEqual(want & skipped, set())
 
+    def test_diagnostics_manifest_timing(self):
+        """下一份超时的诊断自己说清慢在哪：manifest.timing 记列目录 / 脱敏 / 写包三段累计毫秒、总毫秒、最慢 5 份文件（成员名 + 毫秒 + 原字节）。
+        造 7 份日志，大小各不同（1000·(i+1)+i 字节），其中一份文件名带邮箱。期望（手写）：三段与总数都是 ≥0 的整数、三段之和 ≤ 总数；
+        最慢正好 5 份、按毫秒从大到小；每份的成员名在包里、字节数是造的那 7 个大小之一且对得上那份；整段 timing 里没有原邮箱"""
+        import zipfile
+        sizes = {}
+        for i in range(7):
+            name = "me@example.com.log" if i == 3 else f"part{i}.log"
+            body = ("line %d\n" % i).encode() * ((1000 * (i + 1) + i) // 7)
+            body += b"x" * (1000 * (i + 1) + i - len(body)); (self.c.logs / name).write_bytes(body); sizes[name] = len(body)
+        destination = self.root / "diag-timing.zip"; self.c.r.update(path=str(destination)); self.c.r.pop("gameId", None)
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); t = json.loads(archive.read("manifest.json"))["timing"]
+        for k in ("totalMs", "listMs", "redactMs", "writeMs"):
+            self.assertIsInstance(t[k], int, k); self.assertGreaterEqual(t[k], 0, k)
+        self.assertLessEqual(t["listMs"] + t["redactMs"] + t["writeMs"], t["totalMs"])
+        slow = t["slowest"]
+        self.assertEqual(len(slow), 5)
+        self.assertEqual([x["ms"] for x in slow], sorted((x["ms"] for x in slow), reverse=True))
+        public = {"logs/" + n.replace("me@example.com", "[EMAIL]"): b for n, b in sizes.items()}
+        for x in slow:
+            self.assertGreaterEqual(x["ms"], 0)
+            self.assertIn(x["file"], names)
+            if x["file"] in public:
+                self.assertEqual(x["bytes"], public[x["file"]], x)
+        self.assertNotIn("me@example.com", json.dumps(t, ensure_ascii=False))
+        self.assertIn("logs/[EMAIL].log", names)
+
     def test_diagnostics_selected_game_only_its_own_sessions(self):
         """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
         造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。

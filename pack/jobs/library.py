@@ -3754,8 +3754,16 @@ def diagnostics(c):
     import plistlib
     import subprocess
 
+    # 分段计时（写进 manifest.timing）：下一份超时的诊断自己说清慢在哪一段、哪几份文件，不用再复现。
+    #   三段互不重叠：列目录（listing）、脱敏（redact）、写包（write_file 里除脱敏外的打开 / 读 / 压缩）；总数从进来算到写 manifest 前
+    started, timing, slowest = time.perf_counter(), dict(list=0.0, redact=0.0, write=0.0), []
+
     def redact(value):
-        return c.redact(value, limit=None, people=True)
+        t = time.perf_counter()
+        try:
+            return c.redact(value, limit=None, people=True)
+        finally:
+            timing["redact"] += time.perf_counter() - t
 
     task_prefix = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -3790,6 +3798,13 @@ def diagnostics(c):
 
     def listing(directory_fd):
         """[(名字, 状态)]：Windows 列目录一次拿全大小时间（winproc.listdir_info），不逐个打开；别的系统 stat 不跟链接"""
+        t = time.perf_counter()
+        try:
+            return list_entries(directory_fd)
+        finally:
+            timing["list"] += time.perf_counter() - t
+
+    def list_entries(directory_fd):
         if os.name == "nt":
             return winproc.listdir_info(directory_fd)
         found = []
@@ -3873,6 +3888,16 @@ def diagnostics(c):
                     return len(zlib.compress(data, 6))   # 同 ZIP_DEFLATED 缺省级别：估压缩后大小
 
                 def write_file(parent_fd, name, member, job=False):
+                    t, redacted = time.perf_counter(), timing["redact"]
+                    try:
+                        written = collect_file(parent_fd, name, member, job)
+                    finally:
+                        spent = time.perf_counter() - t
+                        timing["write"] += spent - (timing["redact"] - redacted)
+                    if written:   # 最慢 5 份：成员名（已脱敏）、这份花的毫秒（含脱敏）、原字节
+                        slowest.append((spent, *written)); slowest.sort(key=lambda x: -x[0]); del slowest[5:]
+
+                def collect_file(parent_fd, name, member, job):
                     # 先开句柄（不跟链接）再在句柄上判是不是普通文件、取大小：只打开一次（Windows 每次打开都过杀毒扫描），
                     #   也没有「查名字到打开之间被换掉」的窗口（#917：在跑的作业原子替换自己的任务记录——开到哪份收哪份，都是完整的）
                     c.check()
@@ -3928,7 +3953,7 @@ def diagnostics(c):
                             except ValueError:
                                 text = redact(text)
                             archive.writestr(public_member, text)
-                            return
+                            return public_member, opened.st_size
                         # 日志：逐块脱敏、流式写进 zip（整份可达上百 MB，不整份进内存）。块在换行处切开，脱敏规则不会碰到半行
                         chunks = diagnostic_log_chunks(source, opened.st_size)
                         with archive.open(public_member, "w", force_zip64=True) as out:
@@ -3952,6 +3977,7 @@ def diagnostics(c):
                                 out.write(redact(carry.decode(errors="replace")).encode())
                         if omitted:
                             truncated.append(dict(file=public_member, bytes=opened.st_size, kept=kept, omitted=omitted))
+                        return public_member, opened.st_size
 
                 step = "收 Impactor 登录记录"
                 # Impactor 窗口里登录 Apple ID 的记录（logs/impactor-gui.log，0004 补丁写）+ 数据目录里改服务器的 anisette-v3-url：
@@ -4323,6 +4349,10 @@ def diagnostics(c):
                 if selected and not any(one["log"] for one in sessions):
                     manifest["gameSessions"]["note"] = "无本款日志"  # 非玩家句
                 manifest["jobs"] = dict(total=job_total, included=included, limit=DIAG_JOBS, failedLimit=DIAG_FAILED, packGamesLimit=DIAG_PACK_GAMES, omittedLogs=skipped_logs[0])   # 任务记录共几个、收了几个（含没结束的）、省掉的任务日志数
+                ms = lambda x: max(0, int(x * 1000))   # 各段向下取整、总数向上取整：三段之和不会因取整超过总数
+                manifest["timing"] = dict(totalMs=-int(-(time.perf_counter() - started) * 1000 // 1), listMs=ms(timing["list"]),
+                                          redactMs=ms(timing["redact"]), writeMs=ms(timing["write"]),
+                                          slowest=[dict(file=f, ms=ms(x), bytes=b) for x, f, b in slowest])
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             # 身份在写完、落盘后再取（仍握着句柄，防调包不变）：exFAT / FAT 上新文件写入数据分到存储后 inode 号会变，
             #   建文件时取的身份必然对不上（诊断包存到 exFAT 盘上一律报「临时文件在导出期间发生变化」）
