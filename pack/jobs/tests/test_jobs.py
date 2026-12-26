@@ -3196,6 +3196,47 @@ class JobsTests(unittest.TestCase):
         run("completed", idle)
         self.assertEqual(path.read_text(encoding="utf-8").split("\t")[:2], ["phoneKeptPull", "1"])
 
+    def test_diagnostics_time_up_keeps_crash_login_and_session_logs(self):
+        """#3556 D-2ZYP：上传打包时限被 70 份任务记录先用完，impactor-gui.log、launcher-crash.log、16 份 -exception.log 全进了 timeSkipped。
+        造 60 个已结束任务（新的在前，各带记录 + <任务>.log）；5 号是一局游戏（带 -game.log）；50 号失败带 -exception.log；另有 launcher-crash.log、
+        impactor-gui.log，这几份都比任务记录旧。时钟每问一次走 1，时限 40（够收 40 份上下，远不够全收）。
+        期望（手写）：崩溃 / 异常 / 登录 / 那局的 game.log 都在包里；timeSkipped 里有任务记录、没有这几份"""
+        import zipfile, uuid, time as t
+        jobs = self.c.jobpath.parent; jobs.mkdir(parents=True, exist_ok=True)
+        now = t.time(); ids = [str(uuid.UUID(int=i + 1)) for i in range(60)]
+        for i, tid in enumerate(ids):
+            rec = dict(id=tid, operation="launch" if i == 5 else "catalog", state="failed" if i == 50 else "completed",
+                       started=now - i * 60, ended=now, gameId="0100CAF01DB36000" if i == 5 else None)
+            files = [jobs / f"{tid}.json", self.c.logs / f"{tid}.log"]
+            files[0].write_text(json.dumps(rec)); files[1].write_text("x\n" * 50)
+            if i == 5: files.append(self.c.logs / f"{tid}-game.log"); files[-1].write_text("host\n")
+            if i == 50: files.append(self.c.logs / f"{tid}-exception.log"); files[-1].write_text("Traceback\n")
+            for f in files: os.utime(f, (now - i * 60, now - i * 60))
+        key = {"launcher-crash.log": "crash\n", "impactor-gui.log": "S2A_LOGIN_FAILED two_factor=false -29004\n"}
+        for name, text in key.items():
+            (self.c.logs / name).write_text(text); os.utime(self.c.logs / name, (now - 99999, now - 99999))   # 比所有任务都旧
+        want = {f"logs/{n}" for n in key} | {f"logs/{ids[5]}-game.log", f"logs/{ids[50]}-exception.log"}
+
+        class Clock:   # 只换 library 里的 time：monotonic 每问一次走 1，别的照真
+            n = 0
+            def monotonic(self):
+                Clock.n += 1; return Clock.n
+            def __getattr__(self, a):
+                return getattr(t, a)
+        destination = self.root / "diag-timeup.zip"; self.c.r.update(path=str(destination)); self.c.r.pop("gameId", None)
+        self.c.diag_deadline = 40
+        try:
+            with patch.object(library, "time", Clock()):
+                library.diagnostics(self.c)
+        finally:
+            del self.c.diag_deadline
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); m = json.loads(archive.read("manifest.json"))
+        skipped = set(m["timeSkipped"]["skipped"])
+        self.assertTrue(any(s.startswith("jobs/") for s in skipped), sorted(skipped)[:5])   # 构造前提：时限确实不够全收
+        self.assertEqual(want - names, set(), sorted(skipped)[:12])
+        self.assertEqual(want & skipped, set())
+
     def test_diagnostics_selected_game_only_its_own_sessions(self):
         """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
         造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。

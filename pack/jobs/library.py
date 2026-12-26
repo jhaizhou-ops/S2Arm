@@ -3728,6 +3728,15 @@ def phone_apps(c, adb_timeout=5):
 IMPACTOR_LOGIN_TAIL = 64 << 10   # 诊断包收 Impactor 登录日志的尾部（每份）：几十次登录的记录，不占打包时间
 
 
+def diag_log_tier(name, task, session_tasks):
+    """诊断包里一份日志的先后档（小的先写；打包时限用完时跳过的是排在后面的，#3556 D-2ZYP）：
+    0 崩溃 / 异常 / Apple ID 登录（launcher-crash.log、<任务>-exception.log、impactor-gui*.log）；1 最近几局（选进来的游戏局）的日志；2 其余"""
+    low = name.lower()
+    if "crash" in low or low.endswith("-exception.log") or low.startswith("impactor-gui"):
+        return 0
+    return 1 if task and task in session_tasks else 2
+
+
 def impactor_server_override():
     """Impactor / plumesign 数据目录里的 anisette-v3-url（有就是改过 anisette 服务器，0001 补丁遇 -23782 自动写，或玩家按旧说明手写）：内容 / 「无」"""
     from impactor import data_base
@@ -3955,11 +3964,36 @@ def diagnostics(c):
                 budget_skipped = []   # 整包预算放不下、跳过的成员（DIAGNOSTIC_ZIP_BUDGET）
                 time_skipped = []   # 打包时间用完、跳过或只收了前一段的成员
                 time_step = []   # 时间用完时正收到哪一步
+                # 本机崩溃报告排在任务记录之前（同 diag_log_tier：定因用的先放）
+                step = "读本机崩溃报告"  # 非玩家句
+                mac_crash = None
+                if sys.platform == "darwin" and MAC_CRASH_DIR.is_dir() and not MAC_CRASH_DIR.is_symlink():
+                    cutoff = time.time() - MAC_CRASH_DAYS * 86400
+                    found = []
+                    for f in MAC_CRASH_DIR.iterdir():
+                        if MAC_CRASH_NAME.match(f.name) and not f.is_symlink() and f.is_file():
+                            st = f.stat()
+                            if st.st_mtime >= cutoff:
+                                found.append((st.st_mtime, st.st_size, f))
+                    found.sort(key=lambda x: x[0], reverse=True)
+                    mac_crash = dict(found=len(found), files=0, skipped=[])
+                    for _, size, f in found[:MAC_CRASH_MAX]:
+                        c.check()
+                        if size > MAC_CRASH_FILE_LIMIT:
+                            mac_crash["skipped"].append(f.name)
+                            continue
+                        data = redact(f.read_text(encoding="utf-8", errors="replace")).encode()
+                        if not fits("mac_crash/" + f.name, packed(data)):
+                            continue
+                        archive.writestr("mac_crash/" + f.name, data)
+                        mac_crash["files"] += 1
+                step = "读日志与任务记录"
                 # 只带最近 DIAG_JOBS 个任务（按记录改动时间）+ 还没结束的：任务记录 / 各任务日志原先整目录收，用久了上万个文件，
                 #   超过上传服务 1000 个文件上限（「文件数超过 1000 个」）、打包也慢（11-13 维护者机器 703 个任务 + 12296 个任务日志）
                 picked, job_total, included, pack_games = set(), 0, 0, set()   # pack_games：收了出包任务的游戏号（下面按任务记录填；补采 build.log 末尾用）
                 selected = c.r.get("gameId").upper() if isinstance(c.r.get("gameId"), str) and re.fullmatch(r"[0-9A-Fa-f]{16}", c.r["gameId"]) else None
                 sessions, other_sessions = [], 0   # 收进包的游戏局（新的在前）、选了游戏时没收的别款局数
+                job_writes = []   # 选进来的任务记录（新的在前）：日志之后才写（DIAG_LOG_TIER）
                 if roots["jobs"] is not None:
                     records = []
                     for name in (winproc.listdir(roots["jobs"]) if os.name == "nt" else os.listdir(roots["jobs"])):
@@ -3996,11 +4030,12 @@ def diagnostics(c):
                             pack_games.add(game); keep = True   # 这款最近一次出包类任务（记录按改动时间新的在前，第一次碰到的就是最近的）
                         if keep:
                             picked.add(task.lower()); included += 1
-                            write_file(roots["jobs"], name, "jobs/" + task + ".txt", job=True)
+                            job_writes.append((name, task))
                 picked.add(c.task.lower())   # 本次导出自己
                 skipped_logs = [0]
+                session_tasks = {one["task"].lower() for one in sessions}
 
-                def logs(directory_fd, relative=""):
+                def logs(directory_fd, relative="", owner=None):
                     found = []   # 新的在前：时间 / 整包预算不够时丢的是旧的
                     for name in sorted(winproc.listdir(directory_fd) if os.name == "nt" else os.listdir(directory_fd)):
                         found.append((name, winproc.stat_at(name, directory_fd) if os.name == "nt" else os.stat(name, dir_fd=directory_fd, follow_symlinks=False)))
@@ -4009,8 +4044,8 @@ def diagnostics(c):
                         member = relative + name
                         if not relative and name == "jobs":
                             continue   # 任务记录上面已按 jobs/ 收过
-                        owner = task_of_log(name) if not relative else None
-                        if owner and owner not in picked:   # 没选进来的任务的日志（<任务>.log、<任务>-install.log、<任务>/…）：不收，只计数
+                        mine = task_of_log(name) if not relative else owner   # 子目录里的随上一级的任务
+                        if not relative and mine and mine not in picked:   # 没选进来的任务的日志（<任务>.log、<任务>-install.log、<任务>/…）：不收，只计数
                             skipped_logs[0] += 1
                             continue
                         if stat.S_ISDIR(info.st_mode):
@@ -4019,14 +4054,25 @@ def diagnostics(c):
                                 opened = child.info if os.name == "nt" else os.fstat(child)
                                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                                     changed.append(member + "/")   # 列到打开之间被换掉的目录：跳过、记一笔（#917）
+                                    winproc.close(child) if os.name == "nt" else os.close(child)
                                     continue
-                                logs(child, member + "/")
-                            finally:
+                            except BaseException:
                                 winproc.close(child) if os.name == "nt" else os.close(child)
+                                raise
+                            descriptors.append(child)   # 先列后写：目录要开到写完（finally 统一关）
+                            logs(child, member + "/", mine)
                         elif name.endswith(".log"):
-                            write_file(directory_fd, name, "logs/" + member)
+                            log_writes.append((diag_log_tier(name, mine, session_tasks), -info.st_mtime, directory_fd, name, member))
+                log_writes = []
                 if roots["logs"] is not None:
                     logs(roots["logs"])
+                # 写的顺序就是打包时限用完时留下的顺序（late 跳过的是排在后面的）：#3556 D-2ZYP 作业记录先写把时限用完，
+                #   impactor-gui.log、launcher-crash.log、各任务 -exception.log 全被跳过。定因用的先放：崩溃 / 异常 / 登录 → 最近几局的宿主日志
+                #   → 其余日志（新的在前）→ 最后任务记录（新的在前）
+                for _, _, directory_fd, name, member in sorted(log_writes, key=lambda x: x[:2]):
+                    write_file(directory_fd, name, "logs/" + member)
+                for name, task in job_writes:
+                    write_file(roots["jobs"], name, "jobs/" + task + ".txt", job=True)
                 # 手机诊断（s2armctl diag pull / 设置页「拉回 iPhone 诊断」，pack/jobs/diag.py pull）：拉回在 <私有目录>/diagnostics/<时刻>-…/，
                 #   原先导出不收，照「反复闪退：先 diag pull 再 diag export」做的玩家交上来的包里没有手机日志。只收最近一次拉回的那份；
                 #   文本走和 logs/ 同一套脱敏（拉回的是没脱敏的原始文件），渲染出的 PNG 同诊断局读数原样收、限大小，别的类型跳过并在 manifest 里写明
@@ -4136,28 +4182,6 @@ def diagnostics(c):
                             else:
                                 phone["skipped"].append(member)
                     pulled(latest_fd)
-                step = "读本机崩溃报告"  # 非玩家句
-                mac_crash = None
-                if sys.platform == "darwin" and MAC_CRASH_DIR.is_dir() and not MAC_CRASH_DIR.is_symlink():
-                    cutoff = time.time() - MAC_CRASH_DAYS * 86400
-                    found = []
-                    for f in MAC_CRASH_DIR.iterdir():
-                        if MAC_CRASH_NAME.match(f.name) and not f.is_symlink() and f.is_file():
-                            st = f.stat()
-                            if st.st_mtime >= cutoff:
-                                found.append((st.st_mtime, st.st_size, f))
-                    found.sort(key=lambda x: x[0], reverse=True)
-                    mac_crash = dict(found=len(found), files=0, skipped=[])
-                    for _, size, f in found[:MAC_CRASH_MAX]:
-                        c.check()
-                        if size > MAC_CRASH_FILE_LIMIT:
-                            mac_crash["skipped"].append(f.name)
-                            continue
-                        data = redact(f.read_text(encoding="utf-8", errors="replace")).encode()
-                        if not fits("mac_crash/" + f.name, packed(data)):
-                            continue
-                        archive.writestr("mac_crash/" + f.name, data)
-                        mac_crash["files"] += 1
                 # 诊断局（#438，community.diag_run_env）的读数：各款游戏文件夹 diagrun/ 里的 PNG（出图画面与颜色目标，渲染出来的图、不含游戏数据），
                 #   原样放 diagrun/<游戏号>_<原名>。单张超过 4 MB 跳过、总量至多 40 MB；链接不跟（不越出游戏文件夹）
                 step = "读诊断局读数"  # 非玩家句
