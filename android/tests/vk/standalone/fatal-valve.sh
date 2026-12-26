@@ -46,7 +46,8 @@ build "$repo/android/native/nvn/backend_vulkan.c" "$out/test"
 export VK_ICD_FILENAMES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 . "$repo/android/tests/vk/profile_env.sh"
 
-rm -rf "$out/cache" && mkdir -p "$out/cache"
+# 安全阀名单在缓存目录旁的 <缓存目录>.valve/（nvn_vk_fatal_mark.h）：同一 $out 连跑（模拟机型档逐档复用同一检出）要一起清，否则名单不空、第 1 局不注入
+rm -rf "$out/cache" "$out/cache.valve" && mkdir -p "$out/cache"
 timeout 120 "$out/test" "$out/shaders" "$out/cache" > "$out/run.log" 2>&1 || { cat "$out/run.log"; exit 1; }
 if grep -qE 'Validation Error|VUID-' "$out/run.log"; then cat "$out/run.log"; exit 1; fi
 grep -E '^fatal-valve ' "$out/run.log"
@@ -58,7 +59,7 @@ old='    if (fm_li >= 0 && fm_warm) {'
 mkdir -p "$out/negctl"
 sed "s/^    if (fm_li >= 0 \&\& fm_warm) {/    if (0 \&\& fm_li >= 0 \&\& fm_warm) {/" "$repo/android/native/nvn/backend_vulkan.c" > "$out/negctl/backend_vulkan.c"
 build "$out/negctl/backend_vulkan.c" "$out/negctl/test"
-rm -rf "$out/negctl/cache" && mkdir -p "$out/negctl/cache"
+rm -rf "$out/negctl/cache" "$out/negctl/cache.valve" && mkdir -p "$out/negctl/cache"
 set +e
 timeout 120 "$out/negctl/test" "$out/shaders" "$out/negctl/cache" > "$out/negctl/run.log" 2>&1
 rc=$?
