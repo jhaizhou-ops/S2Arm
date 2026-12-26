@@ -82,9 +82,10 @@ if [ "${S2A_DESW_BATCH_SKIP_MUTATIONS:-0}" != 1 ]; then
     cp "$repo/android/native/nvn/backend_vulkan.c" "$m1/backend_vulkan.c"
     python3 - "$repo/android/native/nvn/backend_vulkan_deswizzle.inc" "$m1/backend_vulkan_deswizzle.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &c2x, 0, NULL);'
-assert src.count(old) == 1, 'mut1 anchor missing'
+need(src, old, 'mut1 anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, '/* mut1 dropped c2x */ (void)c2x;', 1))
 PY
     build_bin "$m1" "$m1/backend_vulkan.c" "$m1/test"
@@ -108,9 +109,10 @@ PY
     cp "$repo/android/native/nvn/backend_vulkan.c" "$m2/backend_vulkan.c"
     python3 - "$repo/android/native/nvn/backend_vulkan_deswizzle.inc" "$m2/backend_vulkan_deswizzle.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'if (c->tb_active && c->tb_n) tex_batch_emit_copies(c);'
-assert src.count(old) == 1, 'mut2 anchor missing'
+need(src, old, 'mut2 anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, '/* mut2 dropped emit */', 1))
 PY
     build_bin "$m2" "$m2/backend_vulkan.c" "$m2/test"
@@ -134,9 +136,10 @@ PY
     cp "$repo/android/native/nvn/backend_vulkan_deswizzle.inc" "$m3/backend_vulkan_deswizzle.inc"
     python3 - "$repo/android/native/nvn/backend_vulkan.c" "$m3/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'if (!desw && c->desw_n) desw_batch_flush(c);'
-assert src.count(old) == 1, 'mut3 anchor missing'
+need(src, old, 'mut3 anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, '/* mut3 dropped flush */', 1))
 PY
     build_bin "$m3" "$m3/backend_vulkan.c" "$m3/test"
