@@ -11736,6 +11736,14 @@
   "en": "Click Play again and you can usually keep playing; your save is as of the last time the game saved."
  },
  {
+  "source": "{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。",
+  "en": "{0} disconnected. Plug the cable back in or join the same Wi-Fi, then try again."
+ },
+ {
+  "source": "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。",
+  "en": "Nothing was restored because the current save on {0} couldn't be backed up first. Make sure it's connected and unlocked, then try again."
+ },
+ {
   "source": "没能备份 {0} 上的存档：确认它连着、已解锁，再试一次。",
   "en": "Couldn't back up the saves on the {0}. Make sure it is connected and unlocked, then try again."
  },

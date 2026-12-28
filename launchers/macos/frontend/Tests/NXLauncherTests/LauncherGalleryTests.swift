@@ -845,6 +845,65 @@ import S2ArmAppleAdapter
         try await show("R06-X06-tips", fixture) { AnyView(LauncherTipGallery().padding(24).launcherSheet(.compact, height: nil)) }
     }
 
+    /// 存档弹窗（没有设备、一台连着一台没连、有备份没设备）和备份 / 恢复弹窗的每一步：都用假作业，不碰真的存档
+    func testSaveSheets() async throws { try await saves(try SettingsFixture()) }
+
+    private func saves(_ fixture: SettingsFixture) async throws {
+        let m = fixture.model, title = "示例冒险：名字很长的测试游戏", long = "名字特别特别特别特别长的示例 iPad Pro 13 寸"
+        for _ in 0..<100 where m.games.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await show("R06-X22-saves-phone-empty", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
+        let now = Date().timeIntervalSince1970
+        var kept: [[String: Any]] = (0..<6).map { (n: Int) -> [String: Any] in
+            ["id": "\(n)", "device": n % 2 == 0 ? "D1" : "D2", "deviceName": n % 2 == 0 ? "示例 iPhone" : long, "at": now - Double(n) * 47_000, "bytes": 20_480]
+        }
+        kept.append(["id": "tv-1", "deviceName": "Apple TV", "tv": true, "at": now - 900_000, "bytes": 9_000])
+        fixture.runner.overrides["phoneSaves"] = ["games": [["gameId": "fixture", "backups": kept]], "keep": 10, "folder": "/tmp", "devices": [["device": "D1", "name": ""], ["device": "D2", "name": ""]]]
+        let phones = PhoneOverview(phones: [("D1", "示例 iPhone", "usb"), ("D2", long, nil)].map { id, name, online in
+            .init(device: id, name: name, installed: true, shellCurrent: true, bundleId: "a", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some(online), lastSeen: nil, signMode: .appleId, games: [])
+        })
+        m.phoneOverview = phones
+        try await show("R06-X15-saves-phone", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
+        let backups = kept.compactMap(PhoneSaveInfo.init)
+        let phone = SaveDevice(id: "D1", name: "示例 iPhone", online: true, hasGame: true, last: backups[0]), pad = SaveDevice(id: "D2", name: long, online: true, hasGame: true, last: backups[1])
+        func sheet(_ action: SaveTransferSheet.Action) -> AnyView { AnyView(SaveTransferSheet(model: m, gameID: "fixture", gameName: title, action: action, size: 20_480, backups: backups)) }
+        func press(_ id: String) -> (NSWindow) async throws -> Void { { _ in
+            fixture.navigation.focus(id); XCTAssertEqual(fixture.navigation.focusedID, id); fixture.navigation.activateFocused()
+            try await Task.sleep(for: .milliseconds(250))
+        } }
+        try await show("R06-X30-mac-backup", fixture) { sheet(.macBackup) }
+        try await show("R06-X31-device-backup", fixture) { sheet(.deviceBackup(pad)) }
+        try await show("R06-X32-device-restore", fixture) { sheet(.deviceRestore(pad)) }
+        let steps: [(String, String, [String: Any], SaveTransferSheet.Action)] = [
+            ("R06-X33-mac-backup-running", "saveBackup", ["stayAt": 0.5], .macBackup), ("R06-X34-mac-backup-done", "saveBackup", ["outputPath": "/tmp/\(title) 20261228-1420.s2asave"], .macBackup),
+            ("R06-X35-mac-backup-failed", "saveBackup", ["failCode": "disk_full"], .macBackup), ("R06-X36-device-backup-running", "phoneSaveBackup", ["stayAt": 0.5], .deviceBackup(phone)),
+            ("R06-X37-device-backup-flow", "phoneSaveBackup", ["stayAt": 0.0], .deviceBackup(phone)), ("R06-X38-device-backup-done", "phoneSaveBackup", ["backup": "0", "added": true], .deviceBackup(phone)),
+            ("R06-X39-device-backup-same", "phoneSaveBackup", ["backup": "0", "added": false], .deviceBackup(phone)), ("R06-X40-device-backup-none", "phoneSaveBackup", ["backup": ""], .deviceBackup(phone)),
+            ("R06-X41-device-backup-lost", "phoneSaveBackup", ["failCode": "device_disconnected"], .deviceBackup(phone)), ("R06-X42-device-restore-running", "phoneSaveRestore", ["stayAt": 0.5], .deviceRestore(phone)),
+            ("R06-X43-device-restore-done", "phoneSaveRestore", ["indexed": true, "safetyBackup": "1"], .deviceRestore(phone)), ("R06-X44-device-restore-running-app", "phoneSaveRestore", ["failCode": "phone_app_running"], .deviceRestore(phone)),
+        ]
+        for (name, op, answer, action) in steps {
+            fixture.runner.overrides[op] = answer
+            try await show(name, fixture, act: press("save.start")) { sheet(action) }
+            fixture.runner.overrides[op] = nil
+        }
+        fixture.runner.overrides["saveBackup"] = ["stayAt": 0.5]
+        try await show("R06-X45-stop-ask", fixture, act: { try await press("save.start")($0); try await press("save.stop")($0) }) { sheet(.macBackup) }
+        fixture.runner.overrides["saveBackup"] = nil
+        func inspected(_ made: String?, all: Bool, notice: String = "") -> [String: Any] {
+            ["manifest": ["game": ["name": title, "version": 1], "createdAt": made as Any? ?? NSNull()] as [String: Any], "archiveSha256": "0", "targetFingerprint": "0", "previewLibraryId": "0", "fileCount": 3, "totalBytes": 20_480, "allPlayers": all, "notice": notice]
+        }
+        let made = "2026-12-24T21:05:00+08:00", file = URL(fileURLWithPath: "/tmp/\(title) 20261224-2105.s2asave")
+        try await show("R06-X46-mac-restore", fixture) { sheet(.macRestore(nil)) }
+        for (name, answer) in [("R06-X18-restore-ready", inspected(made, all: true)), ("R06-X20-restore-other", inspected(nil, all: false)),
+                               ("R06-X19-restore-notice", inspected(made, all: true, notice: "这份存档的目录结构和常见的不太一样。")),
+                               ("R06-X21-restore-wrong", ["failCode": "save_wrong_game"]), ("R06-X17-restore-checking", ["stayAt": 0.67])] as [(String, [String: Any])] {
+            fixture.runner.overrides["saveInspect"] = answer
+            try await show(name, fixture) { sheet(.macRestore(file)) }
+        }
+        fixture.runner.overrides["saveInspect"] = nil; fixture.runner.overrides["phoneSaves"] = nil
+        m.phoneOverview = nil
+    }
+
     func testUpgradeAndBatchFitInEveryLanguage() async throws {
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
@@ -1036,21 +1095,8 @@ import S2ArmAppleAdapter
         m.importSources = ImportSource.rows(in: ["sources": try sources(2) { ("failed", $0 == 0 ? "keys_outdated" : "content_truncated") }])
         try await show("R07-X11-keys-all-failed", fixture) { AnyView(ImportSheet(model: m, kind: .keys, keyFile: key)) }
         m.importPage = nil; m.importFromKeys = false; m.keysRejected = false; m.importSources = []
-        try await show("R06-X22-saves-phone-empty", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        fixture.runner.overrides["phoneSaves"] = ["games": [["gameId": "fixture", "backups": (0..<14).map { ["id": "\($0)", "device": "示例", "deviceName": "示例 iPhone", "at": Date().timeIntervalSince1970 - Double($0) * 47_000, "bytes": 20_480] as [String: Any] }]]]
-        try await show("R06-X15-saves-phone", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        fixture.runner.overrides["phoneSaves"] = nil
-        let title = "示例冒险：名字很长的测试游戏", backup = SaveRestoreSheet.Source(url: URL(fileURLWithPath: "/tmp/\(title) 20261224-2105.s2asave"))
-        func inspected(_ made: String?, all: Bool, notice: String = "") -> [String: Any] {
-            ["manifest": ["game": ["name": title, "version": 1], "createdAt": made as Any? ?? NSNull()] as [String: Any], "archiveSha256": "0", "targetFingerprint": "0", "previewLibraryId": "0", "fileCount": 3, "totalBytes": 20_480, "allPlayers": all, "notice": notice]
-        }
-        let made = "2026-12-24T21:05:00+08:00"
-        for (name, answer) in [("R06-X18-restore-ready", inspected(made, all: true)), ("R06-X20-restore-other", inspected(nil, all: false)),
-                               ("R06-X19-restore-notice", inspected(made, all: true, notice: "这份存档的目录结构和常见的不太一样。")),
-                               ("R06-X21-restore-wrong", ["failCode": "save_wrong_game"]), ("R06-X17-restore-checking", ["stayAt": 0.67])] as [(String, [String: Any])] {
-            fixture.runner.overrides["saveInspect"] = answer
-            try await show(name, fixture) { AnyView(SaveRestoreSheet(model: m, gameID: "fixture", gameName: title, source: backup) { _ in }) }
-        }
+        try await saves(fixture)
+        let title = "示例冒险：名字很长的测试游戏"
         fixture.runner.overrides["targetDevice"] = ["connected": [["id": "D1", "udid": "D1", "name": "示例 iPhone", "model": "iPhone 17 Pro", "os": 27, "wired": true], ["id": "D2", "udid": "D2", "name": "示例 iPad", "model": "iPad Pro", "os": 27, "wired": false]]]
         m.phoneOverview = PhoneOverview(phones: [.init(device: "D1", name: "示例 iPhone", installed: true, shellCurrent: true, bundleId: "a", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [])])
         let steps = ["找签名账号与 iPhone", "把游戏资源推进 iPhone（只推变了的文件；第一次大游戏要几分钟）"], app = CGSize(width: 1440, height: 848)

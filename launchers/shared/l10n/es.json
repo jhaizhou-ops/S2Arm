@@ -4706,6 +4706,8 @@
   "苹果的证书列表里找不到这台电脑签名用的那张证书，没能交给 {0} 上的 S2Arm：先在电脑上「安装 S2Arm」一次。": "La lista de certificados de Apple no contiene el certificado con el que firma este equipo, así que no se entregó a S2Arm en tu {0}. Primero ejecuta Instalar S2Arm una vez en este equipo.",
   "没能把证书写进 {0} 上的 S2Arm：确认它连着、已解锁，再试一次。": "No se pudo escribir el certificado en S2Arm de tu {0}. Asegúrate de que esté conectado y desbloqueado y vuelve a intentarlo.",
   "先在 {0} 上退出 S2Arm，再删这款。": "Primero cierra S2Arm en el {0} y luego elimina este juego.",
+  "{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。": "{0} se desconectó. Vuelve a conectar el cable o usa la misma red Wi-Fi e inténtalo de nuevo.",
+  "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。": "No se restauró nada porque no se pudo copiar antes la partida actual de {0}. Comprueba que esté conectado y desbloqueado e inténtalo de nuevo.",
   "没能备份 {0} 上的存档：确认它连着、已解锁，再试一次。": "No se pudo copiar la partida de {0}: comprueba que esté conectado y desbloqueado, y vuelve a intentarlo.",
   "没能删掉 {0} 上这款的数据：确认它连着、已解锁，再试一次。": "No se pudieron eliminar los datos de este juego en el {0}. Asegúrate de que esté conectado y desbloqueado y vuelve a intentarlo.",
   "只选了 .p12 证书时，S2Arm 用你登录的 Apple ID 自己申请描述文件：先用 Apple ID 登录再导入；不用 Apple ID 的话，请再选上这张证书配套的描述文件（.mobileprovision）。": "Si solo eliges un certificado .p12, S2Arm solicita el perfil de aprovisionamiento por su cuenta con el Apple ID con el que iniciaste sesión: inicia sesión con tu Apple ID primero y luego impórtalo. Si no usas un Apple ID, elige también el perfil de aprovisionamiento (.mobileprovision) de este certificado.",

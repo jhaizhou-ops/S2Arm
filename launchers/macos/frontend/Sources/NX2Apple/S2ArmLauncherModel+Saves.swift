@@ -99,13 +99,43 @@ struct PhoneSaveInfo: Equatable, Identifiable {
     let deviceName: String
     let at: Date
     let bytes: Int64
+    /// Apple TV 拉回的：还没有放回设备的做法，只列出来
+    let tv: Bool
 
     init?(_ r: [String: Any]) {
         guard let id = r["id"] as? String, let at = (r["at"] as? NSNumber)?.doubleValue else { return nil }
         self.id = id; self.at = Date(timeIntervalSince1970: at)
         device = r["device"] as? String ?? ""; deviceName = r["deviceName"] as? String ?? ""
         bytes = (r["bytes"] as? NSNumber)?.int64Value ?? 0
+        tv = r["tv"] as? Bool ?? false
     }
+}
+
+/// phoneSaves 的结果：各台设备的备份（新的在前）、每台留几份、放在哪个文件夹（还没有为空）、这台 Mac 往哪几台装过这款
+struct PhoneSaves: Equatable {
+    var backups: [PhoneSaveInfo] = []
+    var keep = 10
+    var folder = ""
+    var devices: [String: String] = [:]
+
+    init() {}
+    init(_ r: [String: Any]) {
+        backups = ((r["games"] as? [[String: Any]])?.first?["backups"] as? [[String: Any]] ?? []).compactMap(PhoneSaveInfo.init)
+        keep = (r["keep"] as? NSNumber)?.intValue ?? 10
+        folder = r["folder"] as? String ?? ""
+        for d in r["devices"] as? [[String: Any]] ?? [] { if let id = d["device"] as? String { devices[id] = d["name"] as? String ?? "" } }
+    }
+}
+
+/// 存档弹窗里的一台设备
+struct SaveDevice: Equatable, Identifiable {
+    let id: String
+    let name: String
+    /// nil = 还没查到连没连着
+    let online: Bool?
+    let hasGame: Bool
+    /// 这台最近一次的备份
+    let last: PhoneSaveInfo?
 }
 
 /// 存档作业的结果字段缺了（作业层版本不对）。
@@ -134,28 +164,37 @@ extension S2ArmLauncherModel {
         _ = try await saveJob("saveDiscardSeed", gameID: gameID, events: events)
     }
 
-    /// 这款的手机存档在这台 Mac 上的备份，新的在前
-    func phoneSaves(_ gameID: String) async throws -> [PhoneSaveInfo] {
-        let r = try await saveJob("phoneSaves", gameID: gameID)
-        return ((r["games"] as? [[String: Any]])?.first?["backups"] as? [[String: Any]] ?? []).compactMap(PhoneSaveInfo.init)
+    /// 这款的设备存档在这台 Mac 上的备份
+    func phoneSaves(_ gameID: String) async throws -> PhoneSaves { PhoneSaves(try await saveJob("phoneSaves", gameID: gameID)) }
+
+    /// 存档弹窗列哪几台：装着这款的、连着的、留着备份的。名字先用现在读到的，再用备份时记下的
+    func saveDevices(_ gameID: String, _ saves: PhoneSaves) -> [SaveDevice] {
+        let gid = gameID.uppercased(), phones = phoneOverview?.phones ?? []
+        var ids = phones.map(\.device)
+        for id in connectedDevices.compactMap({ $0["udid"] as? String ?? $0["id"] as? String }) + saves.devices.keys.sorted() where !ids.contains(id) { ids.append(id) }
+        return ids.compactMap { id in
+            let phone = phones.first { $0.device == id }
+            let here = connectedDevices.first { $0["udid"] as? String == id || $0["id"] as? String == id }
+            let last = saves.backups.first { $0.device == id }
+            let online: Bool? = here != nil ? true : phone?.online.map { $0 != nil }
+            let hasGame = saves.devices[id] != nil || phone.map { p in p.apps.contains { $0.gameId.uppercased() == gid } || p.games.contains { $0.gameId.uppercased() == gid && $0.state != .notPushed } } == true
+            guard hasGame || last != nil || online == true else { return nil }
+            let names = [here?["name"] as? String, phone?.name, saves.devices[id], last?.deviceName]
+            return SaveDevice(id: id, name: names.compactMap { $0 }.first { !$0.isEmpty } ?? "iPhone", online: online, hasGame: hasGame, last: last)
+        }
     }
 
-    /// 存档从哪台拉、放回哪台：装着这款的那台，没记过就是当前选的那台
-    private func phoneSaveDevice(_ gameID: String) -> [String: Any] {
-        (games.first { $0.id == gameID }?.iphoneInstallDevice ?? installDeviceID).map { ["device": $0] } ?? [:]
-    }
-
-    /// 把手机上这款的存档备份到这台 Mac；手机上还没有存档 → false
-    func phoneSaveBackup(_ gameID: String, events: EventSink? = nil) async throws -> Bool {
-        let r = try await saveJob("phoneSaveBackup", gameID: gameID, extra: phoneSaveDevice(gameID), events: events)
+    /// 把这台设备上这款的存档备份到这台 Mac。设备上还没有存档 → nil；added = 这次有没有新增（和上一份一样就没有）
+    func phoneSaveBackup(_ gameID: String, device: String, events: EventSink? = nil) async throws -> (id: String, added: Bool)? {
+        let r = try await saveJob("phoneSaveBackup", gameID: gameID, extra: ["device": device], events: events)
         guard let kept = r["backup"] as? String else { throw SaveResultIncomplete() }
-        return !kept.isEmpty
+        return kept.isEmpty ? nil : (kept, r["added"] as? Bool ?? true)
     }
 
-    /// 把一份备份放回手机（作业层先备份手机上现在的）；手机上和备份里都没有存档索引、游戏可能认不出 → false
-    func phoneSaveRestore(_ gameID: String, backup: String, events: EventSink? = nil) async throws -> Bool {
-        let r = try await saveJob("phoneSaveRestore", gameID: gameID, extra: phoneSaveDevice(gameID).merging(["backup": backup]) { $1 }, events: events)
-        return r["indexed"] as? Bool ?? true
+    /// 把一份备份放回指定的设备（作业层先备份设备上现在的）。indexed = false：设备上和备份里都没有存档索引，游戏可能认不出；hadOriginal：设备上原本有存档
+    func phoneSaveRestore(_ gameID: String, backup: String, device: String, events: EventSink? = nil) async throws -> (indexed: Bool, hadOriginal: Bool) {
+        let r = try await saveJob("phoneSaveRestore", gameID: gameID, extra: ["device": device, "backup": backup], events: events)
+        return (r["indexed"] as? Bool ?? true, !(r["safetyBackup"] as? String ?? "").isEmpty)
     }
 
     /// 备份到 destination（玩家在保存面板里选的文件）；回作业层实际写下的路径。

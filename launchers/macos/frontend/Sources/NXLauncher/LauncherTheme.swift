@@ -84,8 +84,9 @@ package enum LauncherTheme {
         package static let settingsWidth: CGFloat = 820
         package static let formWidth: CGFloat = 680
         package static let compactWidth: CGFloat = 560
-        /// 弹窗上再弹的小表单（恢复存档）
-        package static let smallWidth: CGFloat = 480
+        /// 弹窗上再弹的小表单（备份、恢复存档）：宽、高都固定，换步骤不跳
+        package static let smallWidth: CGFloat = 520
+        package static let smallHeight: CGFloat = 360
         /// 启动设置里的金手指子弹窗：全部、启用中两页一样高，换页不跳动
         package static let layerHeight: CGFloat = 600
         /// 整页内容（作业进度、手机总控台）的最大宽度：大窗口里进度条和说明不拉成一整条
@@ -497,20 +498,42 @@ package struct LauncherHeadingLine<Title: View, Subtitle: View>: View {
     }
 }
 
+/// 有多宽占多宽，最宽到 `width`（`frame(maxWidth:)` 会一直撑到最宽）
+package struct LauncherCapped: Layout {
+    let width: CGFloat
+    package init(width: CGFloat) { self.width = width }
+    private func size(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGSize {
+        guard let one = subviews.first else { return .zero }
+        let ideal = one.sizeThatFits(.unspecified)
+        return CGSize(width: min(ideal.width, width, proposal.width ?? width), height: ideal.height)
+    }
+    package func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { size(proposal, subviews) }
+    package func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 package struct LauncherSheetHeading: View {
     let title: String
     let game: String
     let subtitle: String
     let badge: AnyView?
+    let titleMax: CGFloat?
+    /// `titleMax`：标题里有设备名、可能很长的，标题也只占一行，最宽这么多，其余留给游戏名
     /// `game`：这个弹窗说的是哪一款，跟在标题右边同一行，太长截尾巴。
     /// `subtitle`：真正的说明才放标题下面，最多一句；其余放到底栏左侧（LauncherSheetNote）或它说的那块内容旁边
-    package init(_ title: String, game: String = "", subtitle: String = "", badge: AnyView? = nil) {
+    package init(_ title: String, game: String = "", subtitle: String = "", badge: AnyView? = nil, titleMax: CGFloat? = nil) {
+        self.titleMax = titleMax
         self.title = title; self.game = game; self.subtitle = subtitle; self.badge = badge
     }
     package var body: some View {
         VStack(alignment: .leading, spacing: 2) {   // 副标题贴着标题、小得多：两行是一件事
             HStack(spacing: LauncherTheme.Space.medium) {   // 字号不同的中文按基线对会一高一低，这里上下居中
-                Text(title).font(LauncherTheme.TypeStyle.panelTitle).launcherWrap().layoutPriority(1).accessibilityAddTraits(.isHeader)
+                Group {
+                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).help(title) } }
+                    else { Text(title).launcherWrap() }
+                }
+                .font(LauncherTheme.TypeStyle.panelTitle).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 badge
                 if !game.isEmpty {
                     Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(game)

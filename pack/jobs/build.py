@@ -423,6 +423,9 @@ def launch(c):
         seed = claim_seed(c, game["id"])
         if seed:
             env["S2A_SAVE_DIR"] = str(seed)   # 玩家导入过存档、这是第一次启动：运行时建好存档再灌入
+        else:
+            import save_swap
+            save_swap.guard(c, game, env)   # 存档位置里放了新存档：宿主整份换上之前先备份现在的
         import cheats   # 上次崩溃自动关掉的：启动器换了版本就重开一次（多半已修），要在算启动开关之前
         back = cheats.restore_after_update(c, game)
         if back:

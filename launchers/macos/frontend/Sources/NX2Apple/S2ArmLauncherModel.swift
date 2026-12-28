@@ -2068,6 +2068,11 @@ public final class S2ArmLauncherModel: ObservableObject {
         return why.isEmpty ? nil : why
     }
 
+    /// 放进存档位置的存档这次没有换上，因为换上前没能自动备份（pack/jobs/save_swap.py FAILED）；下次开游戏会再试
+    func saveSwapFailed(_ game: GameSummary) -> Bool {
+        !game.location.folder.isEmpty && FileManager.default.fileExists(atPath: URL(fileURLWithPath: game.location.folder).appendingPathComponent("saves/savedata-backup-failed.txt").path)
+    }
+
     /// 「在访达中显示 .ipa」：装机时组装、整个游戏库共用的那份（默认位置根 S2Arm.ipa）；不在 → 提示框说明，不打开空窗口
     func revealIpa(_ path: String) {
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { explainMissing("s2arm.reveal.ipaMissing"); return }

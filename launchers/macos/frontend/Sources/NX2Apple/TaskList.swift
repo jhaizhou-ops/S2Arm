@@ -24,6 +24,12 @@ struct JobWait: Equatable {
     enum Reason: String { case unlock, reconnect }
     let reason: Reason
     let until: Date
+    init(reason: Reason, until: Date) { self.reason = reason; self.until = until }
+    /// 作业事件的 waiting；空的 = 等到了
+    init?(_ w: [String: Any], now: Date = Date()) {
+        guard let reason = (w["reason"] as? String).flatMap(Reason.init) else { return nil }
+        self.init(reason: reason, until: now.addingTimeInterval((w["seconds"] as? NSNumber)?.doubleValue ?? 0))
+    }
 }
 
 /// 更新所选里的一款（一单作业推几款，清单上一款一列）
@@ -41,7 +47,7 @@ extension JobSession {
     /// 做在装置上的作业另外报的几件事：在等什么、是不是正在装进手机、有没有开始写资料、更新所选推到哪款
     mutating func ingestDevice(_ e: EngineEvent, now: Date = Date()) {
         if let w = e.fields["waiting"] as? [String: Any] {
-            wait = (w["reason"] as? String).flatMap(JobWait.Reason.init).map { JobWait(reason: $0, until: now.addingTimeInterval((w["seconds"] as? NSNumber)?.doubleValue ?? 0)) }
+            wait = JobWait(w, now: now)
         }
         if let on = e.fields["installing"] as? Bool { installing = on }
         if let on = e.fields["wrote"] as? Bool { wrote = on }

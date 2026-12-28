@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -1155,6 +1156,30 @@ def _list_save_files(data):
     return files, unknown
 
 
+@contextlib.contextmanager
+def count_arrived(c, gid, stage, total):
+    """整目录拉回时没有逐个回报：数暂存目录里已经到了几个，每半秒报一次。工具若是最后一次放到位，就一直是 0，界面只显示进行中"""
+    stop = threading.Event()
+
+    def watch():
+        last = 0
+        while not stop.wait(.5):
+            done = min(total, sum(len(names) for _, _, names in os.walk(stage)))
+            if done > last:
+                last = done
+                try:
+                    c.emit("progress", f"{gid} · {done}/{total}", done=done, total=total, unit="files")
+                except Exception:   # noqa: BLE001 —— 已经按了停止 / 界面不在了：主线程自己收尾
+                    return
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        th.join()
+
+
 def backup_saves(c, ident, bid, gid, docs="Documents"):
     """覆盖装前把机上这款的整个存档目录（bis/user/save）以及玩家原生格式存档目录（SaveData）一次拉回
     games/<程序号>/save_backup/<时刻>/（10-27：有一款覆盖装后进了选形象页，原档没有备份、无从比对）。
@@ -1206,12 +1231,15 @@ def backup_saves(c, ident, bid, gid, docs="Documents"):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     stamp = next(s for s in [stamp] + [f"{stamp}-{i}" for i in range(2, 100)] if not (root / s).exists())   # 同一秒第二份另起名，不并进上一份
     dest, stage = root / stamp, root / f".pulling-{stamp}"
-    if getattr(c, "stage_key", None) == "phone_save_backup":
+    shown = getattr(c, "stage_key", None) == "phone_save_backup" or c.r.get("operation") == "phoneSaveBackup"
+    if shown:
         c.emit("progress", f"{gid} · 0/{len(files)}", done=0, total=len(files), unit="files")
     try:
         if files:
-            rc, _, err = devicectl(c, "device", "copy", "from", "--device", ident, "--domain-type", "appDataContainer", "--domain-identifier", bid,
-                                   "--source", save_dir, "--destination", str(stage), timeout=600)
+            with count_arrived(c, gid, stage, len(files)) if shown else contextlib.nullcontext():
+                rc, _, err = devicectl(c, "device", "copy", "from", "--device", ident, "--domain-type", "appDataContainer", "--domain-identifier", bid,
+                                       "--source", save_dir, "--destination", str(stage), timeout=600)
+            c.check()   # 停止时 devicectl 也被中断：按取消收尾，不当成拉失败
             missing = [] if rc else [r for r in files if not (stage / r).is_file()]
             if rc or missing:
                 why = (f"拉回的存档缺 {len(missing)} 个文件（如 {missing[0]}）" if missing and not rc  # 非玩家句
@@ -1239,7 +1267,10 @@ def backup_saves(c, ident, bid, gid, docs="Documents"):
         if e.errno != errno.ENOSPC:
             raise
         return save_backup_stuck(c, gid, str(e), nospace=True)
-    if getattr(c, "stage_key", None) == "phone_save_backup":
+    except BaseException:   # 停止：拉到一半的这份不留，以前的备份不动
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    if shown:
         c.emit("progress", f"{gid} · {len(files)}/{len(files)}", done=len(files), total=len(files), unit="files")
     return dest
 
@@ -3423,9 +3454,9 @@ def snapshot_phone_saves(c, ph, games):
     return out
 
 
-def keep_phone_save(ph, dest):
+def keep_phone_save(ph, dest, spare=""):
     """刚从手机拉回的一份存档备份（ph.backup 的返回值）收进这台这款的备份里：和上一份内容相同就删掉刚拉的，变了留下并写记号，
-    只留最近 PHONE_SAVE_KEEP 份 → 留下的那份的目录；手机上没有存档 → None"""
+    只留最近 PHONE_SAVE_KEEP 份（spare 这份正要用，先不清）→ 留下的那份的目录；手机上没有存档 → None"""
     if not dest or not Path(dest).is_dir():
         return None
     dest = Path(dest)
@@ -3443,6 +3474,8 @@ def keep_phone_save(ph, dest):
                                         files=len(files), bytes=sum(p.stat().st_size for p in files),
                                         bundleId=getattr(ph, "bid", None) or "", standalone=bool(getattr(ph, "standalone", False))))
     for old in (mine + [dest])[:-PHONE_SAVE_KEEP]:
+        if old.name == spare:
+            continue
         shutil.rmtree(old, ignore_errors=True)
     return dest
 
@@ -3486,24 +3519,41 @@ def write_save_index(c, ph, gid, src):
     return True
 
 
+def save_app(c, ph, gid):
+    """这台设备上这款的存档在哪个 S2Arm 里（通用的，还是这款的独立 App）→ 对着那个 App 的手机对象"""
+    rec = layout.load_device(c, ph.key)
+    app = (rec.get("apps") or {}).get(gid)
+    if isinstance(app, dict) and app.get("bundleId") and (gid not in (rec.get("games") or {}) or chosen_layout(c, gid) == "standalone"):
+        return app_phone(ph, app["bundleId"])
+    return ph
+
+
+def save_backup_error(c, ph, e, text):
+    """备份没拉回来：设备已经不在线就照实说断开（插回来再试就好），别的说没备份成"""
+    seen = online_devices(c)
+    if seen and ph.key not in seen or e.code in LOST:
+        return Failure(on_device("{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。", device_of(c)), code="device_disconnected", internal=getattr(e, "internal", "") or str(e))
+    return Failure(on_device(text, device_of(c)), code="job_failed", internal=getattr(e, "internal", "") or str(e))
+
+
 def backup_phone_save(c):
     """玩家点「备份」：把手机上这款的存档拉回电脑一份（作业 phoneSaveBackup：gameId、device）。装成独立 App 的备份那个 App 的。
-    → backup = 留下的那份的 id（内容没变就是上一份）；手机上还没有存档 → 空串。拉不回照实报（snapshot_phone_saves 只记日志，那是推游戏途中顺手做的）"""
+    → backup = 留下的那份的 id（内容没变就是上一份）、added = 这次有没有新增；手机上还没有存档 → 空串。拉不回照实报（snapshot_phone_saves 只记日志，那是推游戏途中顺手做的）"""
     gid = (c.r.get("gameId") or "").upper()
     c.begin("找 iPhone", 1, 2)
     ph = phone_for(c)
     ph.bid = phone_bid(ph)
-    app = (layout.load_device(c, ph.key).get("apps") or {}).get(gid)
-    if isinstance(app, dict) and app.get("bundleId") and chosen_layout(c, gid) == "standalone":
-        ph = app_phone(ph, app["bundleId"])
+    ph = save_app(c, ph, gid)
     c.begin("备份这款的存档", 2, 2)
+    root = layout.path(c, gid, "save_backup", create=False)
+    before = {d.name for d in root.iterdir()} if root.is_dir() else set()
     try:
         kept = backup_with_index(c, ph, gid)
     except Failure as e:
-        if e.code != "save_backup_failed":
+        if e.code != "save_backup_failed" and e.code not in LOST:
             raise
-        raise Failure(on_device("没能备份 {0} 上的存档：确认它连着、已解锁，再试一次。", device_of(c)), code="job_failed", internal=getattr(e, "internal", "") or str(e))
-    return dict(gameId=gid, backup=kept.name if kept else "")
+        raise save_backup_error(c, ph, e, "没能备份 {0} 上的存档：确认它连着、已解锁，再试一次。") from e
+    return dict(gameId=gid, backup=kept.name if kept else "", added=bool(kept) and kept.name not in before)
 
 
 def phone_saves(c):
@@ -3524,27 +3574,40 @@ def phone_saves(c):
                                  bundleId=m.get("bundleId") or None, standalone=bool(m.get("standalone"))))
             else:
                 files = [p for p in d.rglob("*") if p.is_file()]
-                rows.append(dict(id=d.name, device=None, deviceName="", at=d.stat().st_mtime, files=len(files), bytes=sum(p.stat().st_size for p in files), legacy=True))
+                tv = d.name.startswith("tv-")   # Apple TV 拉回的（tvos.BACKUP_PREFIX）：没有设备记号，也还没有放回设备的做法
+                rows.append(dict(id=d.name, device=None, deviceName="Apple TV" if tv else "", at=d.stat().st_mtime, files=len(files), bytes=sum(p.stat().st_size for p in files), legacy=True,
+                                 **({"tv": True} if tv else {})))
         games.append(dict(gameId=gid, backups=rows))
-    return dict(games=games)
+    out = dict(games=games, keep=PHONE_SAVE_KEEP)
+    if want:   # 这台电脑往哪几台装过这款（按设备记录，不连设备）
+        out["devices"] = [dict(device=key, name=rec.get("deviceName") or "") for key, rec in layout.devices(c)
+                          if isinstance(rec, dict) and (want in (rec.get("games") or {}) or want in (rec.get("apps") or {}))]
+        root = layout.path(c, want, "save_backup", create=False)
+        out["folder"] = str(root) if root.is_dir() else ""
+    return out
 
 
 def restore_phone_save(c):
     """把电脑上的一份存档备份还原到手机（作业 phoneSaveRestore：gameId、device、backup = phoneSaves 给的 id）。
     先拉一份手机现在的存档（snapshot_phone_saves，内容没变就不多存），再把备份里的文件写回手机这款的存档目录、删掉手机上备份里没有的文件。
     手机上 S2Arm 明确在运行就停下（边玩边换存档会写坏）；判不清照常还原。
-    还原到哪个 App：请求带 bundleId 就是它，否则按这份备份记号里的包名（独立 App 的备份还原回那个独立 App，不写进通用壳），都没有照旧通用壳"""
+    还原到哪个 App：请求带 bundleId 就是它；备份是这台设备自己的，按记号里的包名（独立 App 的备份还原回那个独立 App，不写进通用壳）；
+    是别台的，包名可能按另一个团队签，用这台设备上这款所在的 S2Arm。都没有照旧通用壳。
+    写之前先备份设备上现在的存档，备份不成就不写"""
     gid = (c.r.get("gameId") or "").upper()
     name = str(c.r.get("backup") or "")
     root = layout.path(c, gid, "save_backup", create=False)
     src = root / name
-    if not name or "/" in name or "\\" in name or name.startswith(".") or not src.is_dir():
+    if not name or "/" in name or "\\" in name or name.startswith((".", "tv-")) or not src.is_dir():
         raise Failure("找不到这份存档备份：请在列表里重新选一份。", code="save_invalid")
     c.begin("把存档还原到 iPhone", 1, 2)
     ph = phone_for(c)
     m = _marked(src) or {}
-    want = (c.r.get("bundleId") or m.get("bundleId") or "").strip()
-    if want and want.lower() != str(getattr(ph, "bid", None) or "").lower():
+    other = bool(m.get("device")) and m["device"] != ph.key
+    want = (c.r.get("bundleId") or ("" if other else m.get("bundleId")) or "").strip()
+    if other and not want:
+        ph = save_app(c, ph, gid)
+    elif want and want.lower() != str(getattr(ph, "bid", None) or "").lower():
         ph = app_phone(ph, want, standalone=bool(m.get("standalone")) or want.lower() in standalone_bids(layout.load_device(c, ph.key)))
     try:
         running = ph.playing([gid]) if hasattr(ph, "playing") else ph.app_running()
@@ -3552,38 +3615,59 @@ def restore_phone_save(c):
         running = None
     if running is True:
         raise Failure(on_device("先在 {0} 上退出 S2Arm，再还原存档。", device_of(c)), code="phone_app_running")
-    now = snapshot_phone_saves(c, ph, [gid]).get(gid)   # 还原前手机上的存档也留一份（内容和已有的一样就不多存）
+    try:
+        kept = keep_phone_save(ph, ph.backup(gid), spare=name)   # 还原前手机上的存档也留一份（内容和已有的一样就不多存）
+    except Failure as e:   # 没留底就不覆盖
+        if e.code != "save_backup_failed" and e.code not in LOST:
+            raise
+        raise save_backup_error(c, ph, e, "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。") from e
+    now = kept.name if kept else ""
     have = {p.relative_to(root / now).as_posix() for p in _save_files(root / now)} if now else set()
     files = _save_files(src)
     keep = {p.relative_to(src).as_posix() for p in files}
     c.begin("写回存档文件", 2, 2)
-    write_phone_save(c, ph, gid, src, have - keep)
-    indexed = write_save_index(c, ph, gid, src)
+    with install_guard(c, final=True):
+        write_phone_save(c, ph, gid, src, have - keep, progress=True)
+        indexed = write_save_index(c, ph, gid, src)
     return dict(gameId=gid, restored=name, indexed=indexed, files=len(files), removed=len(have - keep), safetyBackup=now or "")
 
 
-def write_phone_save(c, ph, gid, src, drop=()):
+def write_phone_save(c, ph, gid, src, drop=(), progress=False):
     """把电脑上一份存档备份 src 的文件写进手机这个 App（ph.bid）里这款的存档目录。
     _savedata_/ 子目录（SAVE_DATA_SUBDIR）下的文件写回 SaveData/，其余写进 SAVE_REL；
-    旧格式备份（没有 _savedata_/）照旧恢复。drop = 手机上要删掉的相对路径（还原时备份里没有的，仅针对 SAVE_REL）"""
+    旧格式备份（没有 _savedata_/）照旧恢复。drop = 手机上要删掉的相对路径（还原时备份里没有的，仅针对 SAVE_REL）。
+    progress = 玩家在等的恢复：写一个报一次；中途锁上或断开就等它回来，从没写完的那个接着写"""
     base_save = f"{game_docs(gid)}/{SAVE_REL}"
     base_sd = f"{game_docs(gid)}/SaveData"
     src = Path(src)
     with tempfile.TemporaryDirectory(dir=c.private) as w:
         cl = ph.client(w)
+        steps = []
         for p in _save_files(src):
             rel = p.relative_to(src).as_posix()
-            first_seg = rel.split("/")[0]
-            if first_seg == SAVE_DATA_SUBDIR:
-                # SaveData 文件：写回 SaveData/，去掉 _savedata_/ 前缀
-                rel_sd = "/".join(rel.split("/")[1:])
-                cl.put(p, f"{base_sd}/{rel_sd}")
-            else:
-                cl.put(p, f"{base_save}/{rel}")
+            # SaveData 文件：写回 SaveData/，去掉 _savedata_/ 前缀
+            at = f"{base_sd}/{rel[len(SAVE_DATA_SUBDIR) + 1:]}" if rel.split("/")[0] == SAVE_DATA_SUBDIR else f"{base_save}/{rel}"
+            steps.append((cl.put, (p, at)))
         for rel in sorted(drop):
             if rel.split("/")[0] == SAVE_DATA_SUBDIR:
                 continue   # SaveData 是玩家放原生存档的地方：还原一份旧备份时不替玩家删那里的文件（差集里出现只说明那份备份没带它）
-            cl.rm(f"{base_save}/{rel}")
+            steps.append((cl.rm, (f"{base_save}/{rel}",)))
+        if not progress:
+            for do, args in steps:
+                do(*args)
+            return
+        sys.path.insert(0, str(c.engine / "tools"))
+        import push_pack
+
+        def step(do, args):
+            try:
+                do(*args)
+            except push_pack.Fail as e:
+                raise Failure(str(e), code=getattr(e, "code", "resource_transfer_failed")) from e
+        for n, (do, args) in enumerate(steps):
+            c.emit("progress", f"{gid} · {n}/{len(steps)}", done=n, total=len(steps), unit="files")
+            keep_phone(c, ph, lambda: (install_started(c), step(do, args)))   # 开始写了就不停：停在一半，手机上是半新半旧的存档
+        c.emit("progress", f"{gid} · {len(steps)}/{len(steps)}", done=len(steps), total=len(steps), unit="files")
 
 
 SAVE_CARRIED = "这款的存档从手机上的另一个 S2Arm（{0}）复制进了新装的独立 App；那边的存档没动，在新 App 里确认进度没问题再删旧的。"
