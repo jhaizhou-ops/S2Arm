@@ -1129,8 +1129,7 @@ public class MainActivity extends Activity
             library.importTree(data.getData());
     }
 
-    // ---- 金手指面板（CheatsPanel）：四指菜单进入；导入走系统文件选择器（可多选），选完回到面板 ----
-    private v    // ---- 虚拟 amiibo 面板（AmiiboPanel，Issue #859）：游戏内齿轮 / 四指菜单进入；支持导入 .bin 与内置列表 ----
+    // ---- 虚拟 amiibo 面板（AmiiboPanel，Issue #859）：游戏内齿轮 / 四指菜单进入；支持导入 .bin 与内置列表 ----
     private void showAmiibo() {
         if (!gameMode || isFinishing()) return;
         if (amiiboPanel == null) amiiboPanel = new AmiiboPanel(this, new java.io.File(getFilesDir(), AmiiboPanel.DIR), this::pickAmiiboBins);
@@ -1198,8 +1197,8 @@ public class MainActivity extends Activity
             });
         }, "s2a-amiibo-import").start();
     }
-
-oid showCheats() {
+    // ---- 金手指面板（CheatsPanel）：四指菜单进入；导入走系统文件选择器（可多选），选完回到面板 ----
+    private void showCheats() {
         if (cheatsDir == null || isFinishing()) return;
         if (cheats == null) cheats = new CheatsPanel(this, cheatsDir, this::pickCheats);
         cheats.show();
