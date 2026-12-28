@@ -255,18 +255,31 @@ struct EnvironmentView: View {
                     row(check)
                     if check.id != items.last?.id { CardDivider() }
                 }
+                if group == "apple", xcodeMissing(failing), let metal = passed.first(where: { $0.id == "metal" }) {
+                    if !items.isEmpty { CardDivider() }
+                    row(metal)
+                }
                 if group == "apple", let check = model.checks.first(where: { $0.id == "ios_platform" }) {
                     if !items.isEmpty || !xcodeMissing(failing) { CardDivider() }
                     iosPlatformRow(check)
                 }
             }
         }
-        if !passed.isEmpty {
+        let refused = model.xcodeChooseError != nil
+        // 上面已经写着的不在清单里再数一次：没装 Xcode 时的 Metal、选错了的 Xcode
+        let listed = passed.filter { !(xcodeMissing(failing) && $0.id == "metal") && !(refused && $0.id == "xcode") }
+        if model.environmentError != nil, !model.checking {   // 检查本身没跑完：没有清单可以展开
+            CardGroup(loc.t("s2arm.env.passedGroup")) {
+                state(loc.t("s2arm.env.checkFailed"), LauncherPalette.danger, id: "env.checkFailed").launcherGroupLine().launcherRow()
+            }
+        } else if !listed.isEmpty {
             let passedOpen = showPassed ?? failing.isEmpty
+            let missing = shownFailing(failing).count + model.checks.filter { $0.id == "ios_platform" && !$0.ok }.count + (refused ? 1 : 0)   // 上面写黄字的有几列就几项
             CardGroup(loc.t("s2arm.env.passedGroup")) {
                 Button { withAnimation(.easeInOut(duration: 0.18)) { showPassed = !passedOpen } } label: {
-                    HStack(spacing: LauncherTheme.Space.small) {
-                        Text(String(format: loc.t("s2arm.env.passed"), passed.count)).font(LauncherTheme.TypeStyle.captionStrong)
+                    HStack(spacing: LauncherTheme.Space.large) {
+                        state(String(format: loc.t("s2arm.env.passed"), listed.count), LauncherPalette.ready, id: "env.passed.count")
+                        if missing > 0 { state(String(format: loc.t("s2arm.env.failed"), missing), LauncherPalette.warning, id: "env.failed.count") }
                         Spacer(minLength: 0)
                         LauncherDisclosureArrow(open: passedOpen)
                     }
@@ -274,7 +287,7 @@ struct EnvironmentView: View {
                 }
                 .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("env.passed")
                 if passedOpen {
-                    VStack(spacing: LauncherTheme.Space.small) { ForEach(passed) { passedRow($0) } }
+                    VStack(spacing: LauncherTheme.Space.small) { ForEach(listed) { passedRow($0) } }
                         .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, LauncherTheme.Space.medium)   // 离标题那一行的亮框远一点
                 }
             }
@@ -290,7 +303,10 @@ struct EnvironmentView: View {
 
     /// 现在用的是哪一份 Xcode，可自己选（装在扩展硬盘等自动找不到的位置）；选过的优先用，可改回自动查找
     private var xcodeRow: some View {
-        CardRow(loc.t("s2arm.env.xcode.title"), detail: xcodeDetail, dot: model.xcodeChooseError == nil ? nil : LauncherPalette.warning, symbol: "exclamationmark.triangle") {
+        let ready = !model.checking && model.checks.contains { $0.id == "xcode" && $0.ok }   // 还在查、没查过，都不写找到了
+        return CardRow(loc.t("s2arm.env.xcode.title"), detail: xcodeDetail,
+                       status: model.xcodeChooseError != nil ? status("s2arm.env.state.unusable", false, "xcode") : ready ? status(model.chosenXcode != nil ? "s2arm.env.xcode.chosen" : "s2arm.env.xcode.found", true, "xcode") : nil,
+                       oneLine: model.xcodeChooseError == nil && !xcodeApp.isEmpty) {
             LauncherRowActions {
                 if model.chosenXcode != nil {
                     Button(loc.t("s2arm.env.xcode.auto"), icon: "arrow.uturn.backward") { model.setXcode(nil) }
@@ -461,10 +477,11 @@ struct EnvironmentView: View {
 
     private var xcodeDetail: String {
         if let error = model.xcodeChooseError { return error.hasPrefix("s2arm.") ? loc.t(error) : loc.backend(error) }
+        return xcodeApp.isEmpty ? loc.t("s2arm.env.xcode.none") : xcodeApp
+    }
+    private var xcodeApp: String {
         let dev = model.activeDeveloperDir
-        let app = dev.hasSuffix("/Contents/Developer") ? String(dev.dropLast("/Contents/Developer".count)) : dev
-        if app.isEmpty { return loc.t("s2arm.env.xcode.none") }
-        return String(format: loc.t(model.chosenXcode != nil ? "s2arm.env.xcode.chosen" : "s2arm.env.xcode.found"), app)
+        return dev.hasSuffix("/Contents/Developer") ? String(dev.dropLast("/Contents/Developer".count)) : dev
     }
 
     private func chooseXcode() {
@@ -512,21 +529,29 @@ struct EnvironmentView: View {
 
     @ViewBuilder private func row(_ check: ToolCheck) -> some View {
         let setup = check.id == "metal" && check.action == "openXcode"
-        CardRow(setup ? "Xcode" : checkName(check), detail: setup ? loc.t("s2arm.env.fix.xcode.setup") : fix(check), dot: LauncherPalette.warning, symbol: "exclamationmark.triangle") {
+        let word = check.ok ? "s2arm.env.action.downloaded" : check.id == "xcode" ? "s2arm.env.state.notInstalled" : check.id == "metal" && !setup ? "s2arm.env.state.notDownloaded"
+            : check.id == "apple_team" ? "s2arm.sign.noAccount" : "s2arm.env.state.unusable"
+        CardRow(setup ? "Xcode" : checkName(check), detail: setup ? loc.t("s2arm.env.fix.xcode.setup") : check.ok ? loc.t("s2arm.env.fix.xcode.prepare") : fix(check),
+                status: status(word, check.ok, check.id)) {
             LauncherRowActions {
                 if check.id == "xcode", model.chosenXcode == nil { xcodeChooseButton }
-                fixButton(check)
+                if !check.ok { fixButton(check) }
             }
         }
     }
+    /// 一列的状态，写在说明前面：不看按钮就知道现在怎样
+    private func status(_ key: String, _ ok: Bool, _ id: String) -> CardRowStatus { CardRowStatus(loc.t(key), ok: ok, id: "env.state." + id) }
+    /// 检查结果标题列上的一段状态
+    private func state(_ text: String, _ color: Color, id: String) -> some View {
+        Label(text, systemImage: color == LauncherPalette.ready ? "checkmark" : "exclamationmark.triangle").labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: 6))
+            .font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(color).lineLimit(1).fixedSize().accessibilityIdentifier(id)
+    }
 
-    /// 出 iOS 包才要的平台组件：没装不标警告，装好了按钮换成「已下载」
+    /// 出 iOS 包才要的平台组件
     private func iosPlatformRow(_ check: ToolCheck) -> some View {
-        CardRow(checkName(check), detail: check.ok ? loc.t("s2arm.env.fix.ios_platform") : fix(check)) {
-            if check.ok {
-                Label(loc.t("s2arm.env.action.downloaded"), systemImage: "checkmark").labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: 6))
-                    .font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(LauncherPalette.ready).accessibilityIdentifier("env.ios_platform.ready")
-            } else { fixButton(check) }
+        CardRow(checkName(check), detail: check.ok ? loc.t("s2arm.env.fix.ios_platform") : fix(check),
+                status: status(check.ok ? "s2arm.env.action.downloaded" : check.action == "recheck" ? "s2arm.env.state.unusable" : "s2arm.env.state.notDownloaded", check.ok, "ios_platform")) {
+            if !check.ok { fixButton(check) }
         }
     }
 

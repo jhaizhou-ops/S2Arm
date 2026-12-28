@@ -178,9 +178,15 @@ public final class S2ArmEngineProvider: EngineProvider {
     }
 
     /// 删这款（delete 作业：IPA / 资源包 / 出包中间产物 / 缓存，存档与原始游戏文件保留）。
-    public func deleteGame(_ gameId: String, events: EventSink = .discard) async throws {
-        _ = try await client.perform("delete", extra: ["gameId": gameId], events: events)
+    /// `options`：原件、存档要不要一起移到废纸篓，缺省都保留；`retry`：只重试上次没移成的
+    @discardableResult
+    public func deleteGame(_ gameId: String, options: DeleteOptions = .init(), retry: Bool = false, events: EventSink = .discard) async throws -> DeleteResult {
+        let extra: [String: Any] = retry ? ["gameId": gameId, "retry": true] : ["gameId": gameId, "sources": options.sources, "saves": options.saves]
+        return DeleteResult(json: try await client.perform("delete", extra: extra, events: events).result)
     }
+    public func deletePlan(_ gameId: String) async throws -> DeletePlan { DeletePlan(json: try await client.perform("deletePlan", extra: ["gameId": gameId]).result) }
+    /// 上次没移完的不移了：只去掉记录，文件留在原处
+    public func forgetDelete(_ gameId: String) async throws { _ = try await client.perform("delete", extra: ["gameId": gameId, "forget": true]) }
 
     // MARK: 存放位置（游戏库结构 v3，pack/jobs/layout.py）
 
@@ -369,6 +375,11 @@ public final class S2ArmEngineProvider: EngineProvider {
     public func relinkSource(gameId: String, source: URL, events: EventSink = .discard) async throws {
         try await library.ensureLibrary(events: events)
         _ = try await client.perform("import", extra: ["paths": [source.path], "expectGameId": gameId], events: events)
+    }
+
+    /// 选择新位置（relink 作业）：在选的文件夹或文件里找这几款不在的原件，同一份就改记新位置，不加别的游戏、不复制。途中停止，已找到的保留
+    public func relink(gameIds: [String], paths: [URL], events: EventSink) async throws -> RelinkStep {
+        RelinkStep(json: try await client.perform("relink", extra: ["gameIds": gameIds, "paths": paths.map(\.path)], events: events).result)
     }
 
     public func updateGame(gameId: String, events: EventSink = .discard) async throws -> UpdateGameResult {

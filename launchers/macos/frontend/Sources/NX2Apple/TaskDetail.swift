@@ -87,6 +87,7 @@ struct TaskDetail: View {
             Group {
                 if case .waiting(let w) = task.state { Text(loc.t("task.wait." + w.reason.rawValue)).foregroundStyle(LauncherPalette.warning) }
                 else if task.state == .stopping { Text(loc.t("task.stopping")).launcherProcessing() }
+                else if let items = text.items(task) { Text(items).monospacedDigit().launcherProcessing(task.moving) }
                 else if let fraction { Text("\(Int(fraction * 100))%").monospacedDigit().contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: Int(fraction * 100)).launcherProcessing(task.moving) }
                 else { HStack(spacing: LauncherTheme.Space.medium) { LauncherSpinner(); Text(text.about("task.doing", task)).launcherProcessing() } }
             }

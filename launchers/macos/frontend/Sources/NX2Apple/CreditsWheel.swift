@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // 致谢名单的滚动区：像片尾字幕一样自己慢慢往上走，到底空一段接回开头，不断循环。
-//   名单排成很多轮的高度，只摆画面附近的几排；自己走的时候一直待在中间那一轮，滚轮往上往下都有足够的余地
+//   头像墙是 CreditsRows（AppKit，整排重复使用）。名单排成很多轮的高度，只摆画面附近的几排；自己走的时候一直待在中间那一轮，滚轮往上往下都有足够的余地
 import SwiftUI
 import NXCore
 import NXModel
@@ -23,32 +23,39 @@ struct CreditsPerson: Equatable, Identifiable {
 /// 量好每一排的位置，管自动滚动：什么时候走、走多快、走到底怎么接回来
 @MainActor final class CreditsWheel: ObservableObject {
     static let columns = 13, cycles = 40, home = 20
-    /// 走一轮的秒数；刚打开、停手之后各等多久
-    static let lap = 120.0, startDelay = 2.0, resumeDelay = 3.0
-    private static let title: CGFloat = 33, line: CGFloat = 48, avatar: CGFloat = 36, sectionGap: CGFloat = 29, top: CGFloat = 20, tail: CGFloat = 40
+    /// 走一轮的秒数；刚打开、换到一个头像各停多久；滚动途中隔多久没动静算停手
+    static let lap = 120.0, startDelay = 2.0, pauseDelay = 2.0, settle = 0.15
+    private static let title: CGFloat = 33, line: CGFloat = 48, avatar = ContributorAvatar.side, sectionGap: CGFloat = 29, top: CGFloat = 20, tail: CGFloat = 40
     /// 画面上下各多摆这么高：方向键要先看得到下一排在哪
     private static let margin: CGFloat = 240
 
     let rows: [CreditsRow]
     let period: CGFloat
     /// 现在摆出来的几排，跨轮连着编号
-    @Published private(set) var span: Range<Int>
+    private(set) var span: Range<Int>
     /// 方向键只在这一轮里走，走到最后一排就停。nil = 摆出来的都能走到（没停在头像上时，接缝经过不用整批重建）
-    @Published private(set) var cycle: Int?
+    private(set) var cycle: Int?
     /// 上缘淡出几成：停在开头时标题是完整的。每一格都会变，单独放，不带着整面名单重算
     let edge = CreditsEdge()
 
     var moves = true
-    var hovered: String?, asking = false
-    /// 导航停在谁身上
+    /// `typing`：键盘的焦点停在某个头像上
+    var asking = false, typing = false
+    /// 鼠标自己移到谁身上：停一下再走。滚动带到指针下面的不算
+    var hovered: String? { didSet { if hovered != nil, hovered != oldValue { pause() } } }
+    /// 滚动了，或摆出来的那几排、能走到的那一轮变了：头像墙照着重摆
+    var changed: (() -> Void)?
+    /// 导航停在谁身上：换人停一下再走。滚出画面、焦点自己换到旁边的不算
     var focused: String? {
         didSet {
             guard focused != oldValue else { return }
+            if focused != nil, oldValue.map(shows) ?? true { pause() }
             if let focused, let index = span.first(where: { rows[$0 % rows.count].holds(focused) && (cycle == nil || $0 / rows.count == cycle) }) { cycle = index / rows.count }
             else if focused == nil { cycle = short ? Self.home : nil; update() }
+            changed?()
         }
     }
-    private var held: Bool { hovered != nil || asking || focused != nil }
+    private var held: Bool { asking || typing }
     /// 一轮比画面长不了多少：同一个人会同时出现两次
     private var short: Bool { period <= 2000 }
 
@@ -57,6 +64,8 @@ struct CreditsPerson: Equatable, Identifiable {
     private var placed = false
     private var position: CGFloat = 0
     private var resume = 0.0, previous = 0.0
+    /// 手还在触控板上
+    private var gripped = false
 
     init(_ sections: [(key: String, people: [CreditsPerson])]) {
         var rows: [CreditsRow] = [], y = Self.top
@@ -95,16 +104,30 @@ struct CreditsPerson: Equatable, Identifiable {
             } })
         }
         for name in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification, NSScrollView.didEndLiveScrollNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: nil) { [weak self] _ in MainActor.assumeIsolated { self?.yield() } })
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: nil) { [weak self] _ in MainActor.assumeIsolated { self?.yield(name) } })
         }
         DispatchQueue.main.async { [weak self] in self?.update() }
     }
-    /// 滚轮、触控板一动就让开：滚得再慢也不会被自动滚动盖掉
-    private func yield() {
+    /// 滚轮、触控板一动就让开：滚得再慢也不会被自动滚动盖掉。停手就接着走
+    private func yield(_ name: Notification.Name) {
         position = scroll?.contentView.bounds.minY ?? position
-        resume = max(resume, ProcessInfo.processInfo.systemUptime + Self.resumeDelay)
+        if name == NSScrollView.willStartLiveScrollNotification { gripped = true } else if name == NSScrollView.didEndLiveScrollNotification { gripped = false }
+        resume = clock + Self.settle
     }
-    func detach() { for observer in observers { NotificationCenter.default.removeObserver(observer) }; observers = []; scroll = nil }
+    private func pause() { resume = max(resume, clock + Self.pauseDelay) }
+    /// 现在的时刻，不早于上一格报的
+    private var clock: Double { max(previous, ProcessInfo.processInfo.systemUptime) }
+    /// 这一轮里有头像整排看得见；给了 `id` 就只看那个人
+    private func shows(_ id: String) -> Bool { visible { $0.holds(id) } }
+    private func visible(_ match: (CreditsRow) -> Bool) -> Bool {
+        guard let clip = scroll?.contentView.bounds else { return false }
+        return span.contains { index in
+            let row = rows[index % rows.count], top = y(index) + inset(index)
+            guard cycle == nil || index / rows.count == cycle, case .people = row.content else { return false }
+            return top >= clip.minY - 1 && top + Self.avatar <= clip.maxY + 1 && match(row)
+        }
+    }
+    func detach() { for observer in observers { NotificationCenter.default.removeObserver(observer) }; observers = []; scroll = nil; gripped = false }
 
     private func move(to y: CGFloat) {
         guard let scroll else { return }
@@ -121,23 +144,27 @@ struct CreditsPerson: Equatable, Identifiable {
         var end = first + 1
         while end < Self.cycles * rows.count, self.y(end) < bottom { end += 1 }
         if span != first ..< end { span = first ..< end }
-        if short, focused == nil {
+        // 导航停在头像上时先守着那一轮；整轮都滚出画面了才换到看得见的那一轮
+        if focused == nil ? short : !visible({ _ in true }) {
             let middle = min(Self.cycles - 1, max(0, Int(clip.bounds.midY / period)))
             if cycle != middle { cycle = middle }
         }
         let into = y - (y / period).rounded(.down) * period, shown = min(1, min(into, period - into) / 40)
         if edge.fade != shown { edge.fade = shown }
+        changed?()
     }
 
-    /// 每一帧叫一次。位置不是自己上次放的，就是有人在动（右摇杆、方向键）：停手后再等一会儿才接着走
+    /// 每一帧叫一次。位置不是自己上次放的，就是有人在动（右摇杆、方向键）：停手后接着走
     func tick(_ now: Double) {
         defer { previous = now }
         guard placed, let clip = scroll?.contentView else { return }
         let y = clip.bounds.minY
-        if held || abs(y - position) > 0.5 { position = y; resume = max(resume, now + Self.resumeDelay) }
+        if held || gripped || abs(y - position) > 0.5 { position = y; resume = max(resume, now + Self.settle) }
         guard moves, now >= resume else { return }
         var next = position + period / Self.lap * min(0.1, max(0, now - previous))
-        next += (CGFloat(Self.home) - (next / period).rounded(.down)) * period
+        let back = Self.home - Int((next / period).rounded(.down))
+        next += CGFloat(back) * period
+        if back != 0, focused != nil, let at = cycle { cycle = at + back }   // 焦点跟着挪回来
         move(to: next)
     }
 }
@@ -172,28 +199,24 @@ struct CreditsWheelDriver: NSViewRepresentable {
 }
 
 struct CreditsWall: View {
+    @EnvironmentObject var loc: Localizer
     @Environment(\.padControls) private var padControls
-    @ObservedObject var wheel: CreditsWheel
+    let wheel: CreditsWheel
     let open: (CreditsPerson) -> Void
+    /// 上下缘淡出的那一段
+    static let fade: CGFloat = 40
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                Color.clear.frame(height: wheel.y(wheel.span.lowerBound))
-                ForEach(wheel.span.map { (id: wheel.identity($0), index: $0) }, id: \.id) { item in
-                    CreditsRowView(row: wheel.rows[item.index % wheel.rows.count], current: wheel.cycle.map { $0 == item.index / wheel.rows.count } ?? true, wheel: wheel, open: open).equatable()
-                        .padding(.top, wheel.inset(item.index)).frame(maxWidth: .infinity, alignment: .topLeading).frame(height: wheel.slot(item.index), alignment: .top)
-                }
-            }
-            .padding(.horizontal, LauncherTheme.Space.page)
-            .frame(height: wheel.height, alignment: .top)
-            .background(CreditsWheelDriver(wheel: wheel))
+            CreditsRows(wheel: wheel, registry: padControls, loc: loc, open: open)
+                .frame(maxWidth: .infinity).frame(height: wheel.height)
+                .background(CreditsWheelDriver(wheel: wheel))
         }
         .mask {
             VStack(spacing: 0) {
-                CreditsEdgeFade(edge: wheel.edge).frame(height: 40)
+                CreditsEdgeFade(edge: wheel.edge).frame(height: Self.fade)
                 Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 40)
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
             }
         }
         .background {
@@ -211,68 +234,33 @@ private struct CreditsEdgeFade: View {
     var body: some View { LinearGradient(colors: [.black.opacity(1 - edge.fade), .black], startPoint: .top, endPoint: .bottom) }
 }
 
-/// 一排。内容没变就不重算：滚动时每换一排，只建新露出来的那一排
-private struct CreditsRowView: View, Equatable {
-    @EnvironmentObject var loc: Localizer
-    let row: CreditsRow, current: Bool
-    let wheel: CreditsWheel
-    let open: (CreditsPerson) -> Void
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.row == b.row && a.current == b.current }
-
-    var body: some View {
-        switch row.content {
-        case .title(let key, let count):
-            HStack(spacing: LauncherTheme.Space.small) {
-                Text(loc.t(key)).font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(LauncherTheme.Colors.secondary)
-                LauncherBadge("\(count)", foreground: LauncherTheme.Colors.secondary, border: .clear, font: LauncherTheme.TypeStyle.captionStrong, horizontalPadding: 8, height: 18)
-            }
-            .frame(height: 18).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader).accessibilityHidden(!current)
-        case .people(let people):
-            HStack(spacing: 0) {
-                ForEach(0 ..< CreditsWheel.columns, id: \.self) { column in
-                    Group { if people.indices.contains(column) { avatar(people[column], current: current) } else { Color.clear.frame(height: 1) } }.frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func avatar(_ person: CreditsPerson, current: Bool) -> some View {
-        let button = Button { open(person) } label: { ContributorAvatar(login: person.login, name: person.name) }
-        Group {
-            if current {
-                button.controllerButtonStyle(.launcherSteady).controllerRingRadius(20, outset: 2).controllerID(person.id)
-                    .modifier(LauncherFocusTooltip(text: person.name, id: person.id)).accessibilityLabel(person.name)
-            } else {
-                button.buttonStyle(.launcherSteady).focusable(false).launcherHandCursor().launcherTooltip(person.name, placement: .above).accessibilityHidden(true)
-            }
-        }
-        .onHover { if $0 { wheel.hovered = person.id } else if wheel.hovered == person.id { wheel.hovered = nil } }
-        .onDisappear { if wheel.hovered == person.id { wheel.hovered = nil } }
-    }
-}
-
 /// 圆头像：随包带的图；没有（账号没了）就是首字母
 struct ContributorAvatar: View {
     let login: String, name: String
     private static let images = NSCache<NSString, NSImage>()
-    static func image(_ login: String) -> NSImage? {
+    static func file(_ login: String) -> URL? {
         let file = login.lowercased()
-        if let known = images.object(forKey: file as NSString) { return known }
         var url = Bundle.main.url(forResource: file, withExtension: "jpg", subdirectory: "avatars")
         #if DEBUG
         url = url ?? URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../Branding/avatars/\(file).jpg").standardizedFileURL
         #endif
-        guard let image = url.flatMap({ NSImage(contentsOf: $0) }) else { return nil }
-        images.setObject(image, forKey: file as NSString)
+        return url
+    }
+    static func image(_ login: String) -> NSImage? {
+        let key = login.lowercased() as NSString
+        if let known = images.object(forKey: key) { return known }
+        guard let image = file(login).flatMap({ NSImage(contentsOf: $0) }) else { return nil }
+        images.setObject(image, forKey: key)
         return image
     }
 
+    static let side: CGFloat = 36
     var body: some View {
         ZStack {
             Circle().fill(LauncherTheme.Colors.control)
             if let image = Self.image(login) { Image(nsImage: image).resizable().interpolation(.high).scaledToFill().accessibilityHidden(true) }
             else { Text(verbatim: name.prefix(1).uppercased()).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary).accessibilityHidden(true) }
         }
-        .frame(width: 36, height: 36).clipShape(Circle())
+        .frame(width: Self.side, height: Self.side).clipShape(Circle())
     }
 }

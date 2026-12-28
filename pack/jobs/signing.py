@@ -7,6 +7,8 @@
 没写过 = 从现有资料当场推出来（wanted），不搬资料、不改旧文件：退回旧版照常能用，Windows 启动器不写也不读。
 套用只记下设置，手机上的 S2Arm 要等「更新 S2Arm」才换签：换之前，推游戏、备份、恢复仍对着手机上现在那一份（SHELL_OPS 之外不用还没生效的设置）。
 
+请求带 default 的 signingInfo / signingSet 读写新设备的默认：就是大家共用的那份签名方式、选中的 Apple ID 和它记着的团队，不另存一份。
+
 作业：signingInfo（只读；带 online 才连手机、连苹果）、signingSet、phoneRemoveApp（删手机上的一个 S2Arm）、deviceForget（从清单移除，可一并删掉设备上的 S2Arm）。"""
 import atexit
 import json
@@ -68,7 +70,7 @@ def wanted(c, rec, udid=""):
     if s and (c.operation in SHELL_OPS or not pending(c, rec, udid)):
         return dict(s)
     signed = rec.get("signed") if isinstance(rec.get("signed"), dict) else {}
-    if _entry(c, udid) and devcert.active(c):
+    if not s and _entry(c, udid) and devcert.active(c):   # 自己设过的那台，等更新时照手机上那份，不看全局
         return dict(mode="devCert")
     import host_update
     mode = host_update._sign_mode(c, rec, signed) if signed else None
@@ -184,6 +186,31 @@ def close_account(c):
         install.plume_home(c)
 
 
+def select(c, account, team=None, name=None):
+    """新设备默认用这个 Apple ID、这个团队：改账号存档里选中的是谁、它记着的团队。装过的手机照样用机上那个团队（install.keep_installed_team）"""
+    place = _plume_dir(c) / "accounts.json"
+    s = _store(place.parent)
+    s["selected_account"] = account
+    if team and str(s["accounts"][account].get("team_id") or "").upper() != team:
+        s["accounts"][account] = dict(s["accounts"][account], team_id=team, first_name=name or team)
+    atomic(place, s)
+    os.chmod(place, 0o600)
+
+
+def keep_team(c, was):
+    """重新登录后，账号存档里的团队会变回苹果清单里的第一个。登录前选的那个（was = accounts 的一行）还进得去就放回去"""
+    now = next((a for a in accounts(c) if a["account"] == (was or {}).get("account")), None)
+    if not now or not was["team"] or now["team"].upper() == was["team"].upper():
+        return
+    teams, trouble = list_teams(c, now["account"])
+    found = next((t for t in teams if t["id"].upper() == was["team"].upper()), None)
+    if found and not trouble:
+        current = next((a["account"] for a in accounts(c) if a["selected"]), None)
+        select(c, now["account"], found["id"].upper(), found["name"])
+        if current and current != now["account"]:
+            select(c, current)
+
+
 def list_teams(c, account):
     """苹果那边这个 Apple ID 的团队 → ([{id, name}], 失败码或 None)。只读：借「列证书」那条命令，几个团队、没点名时它会照实列出来；
     只有一个团队就是存档里那个。问不到（没联网、登录过期、工具旧）→ 存档里那个加失败码"""
@@ -247,16 +274,17 @@ def _device(c):
 
 
 def info(c):
-    """作业 signingInfo：{device, tv?, account?, online?} → 这台的签署设置、能选的账号 / 团队 / 证书、设备上的各个 S2Arm。
+    """作业 signingInfo：{device 或 default, tv?, account?, online?} → 这台的签署设置、能选的账号 / 团队 / 证书、设备上的各个 S2Arm。
     不带 online 只读本机，立刻有；带 online 再向苹果问团队（account 给了就问那个账号的）、现查设备上装着哪几个"""
-    key = _device(c)
+    fresh = c.r.get("default") is True
+    key = "" if fresh else _device(c)
     if c.r.get("tv") is True:
         import tvos
         return tvos.signing_info(c, key)
     online = c.r.get("online") is True
-    rec = layout.load_device(c, key)
+    rec = {} if fresh else layout.load_device(c, key)
     c.operation = SHELL_OPS[0]   # 显示的是下一次装 S2Arm 会用的设置（套用过的也算）
-    want = wanted(c, rec, key)
+    want = {} if fresh else wanted(c, rec, key)
     rows = accounts(c)
     account = c.r.get("account") or want.get("account") or next((a["account"] for a in rows if a["selected"]), None)
     mine = next((a for a in rows if a["account"] == account), None)
@@ -271,7 +299,8 @@ def info(c):
     name = next((t["name"] for t in teams if t["id"] == team), "") or (want.get("teamName") if want.get("team") == team else "") or ""
     return dict(device=key, mode=want.get("mode") or install.chosen_sign_mode(c), account=account, team=team, teamName=name, free=free.get(team),
                 saved=saved(rec) is not None, pending=pending(c, rec, key), accounts=rows, teams=teams, problem=trouble,
-                certs=devcert.listing(c, key), cert=devcert.resolve(c, key), apps=apps(c, key, rec, online))
+                certs=devcert.listing(c, key), cert=devcert._shown(c, devcert.store(c)) if fresh else devcert.resolve(c, key),
+                apps=[] if fresh else apps(c, key, rec, online))
 
 
 def _team_free(c, rec):
@@ -329,8 +358,9 @@ def switch_app(rec, bid):
 
 
 def apply(c):
-    """作业 signingSet：{device, tv?, mode, account?, team?, teamName?, cert?} → 记下这台的签署设置；{pending} = 手机上的 S2Arm 要更新一次才换过去"""
-    key = _device(c)
+    """作业 signingSet：{device 或 default, tv?, mode, account?, team?, teamName?, cert?} → 记下这台的签署设置；{pending} = 手机上的 S2Arm 要更新一次才换过去"""
+    fresh = c.r.get("default") is True
+    key = "" if fresh else _device(c)
     if c.r.get("tv") is True:
         import tvos
         return tvos.signing_set(c, key)
@@ -345,7 +375,12 @@ def apply(c):
         if team and not re.fullmatch(r"[A-Z0-9]{10}", team):
             raise Failure("Team ID 要是 10 位大写字母或数字，可以在 Xcode 的账户页或 Apple 开发者网站查到。", code="xcode_account_missing")
         out.update({k: v for k, v in dict(account=account, team=team, teamName=c.r.get("teamName")).items() if v})
-    elif mode == "devCert":
+        if fresh and account:
+            select(c, account, team, c.r.get("teamName"))
+    if fresh:   # 证书那一种不挑哪一张：每台第一次连上时自己选
+        install.sign_mode_set(c)
+        return dict(pending=False)
+    if mode == "devCert":
         with devcert._locked(c):
             s = devcert.store(c)
             eid = c.r.get("cert") or devcert.resolve(c, key, s)

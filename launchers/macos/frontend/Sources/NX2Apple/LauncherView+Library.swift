@@ -104,7 +104,7 @@ extension LauncherView {
         case "reveal": model.reveal(game)
         case "move": moveGame(game)
         case "clearCache": clearFor = game
-        case "delete": deleteAsks = !model.gameTasks(game.id).isEmpty; deleteFor = game
+        case "delete": model.openDelete(game)
         default: break
         }
     }

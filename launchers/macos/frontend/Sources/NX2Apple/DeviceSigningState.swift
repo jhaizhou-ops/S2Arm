@@ -3,11 +3,13 @@
 import Foundation
 import S2ArmAppleAdapter
 
-/// 「签署管理」说的是哪一台；host = 从哪一层弹出来（main 主窗口 / settings 设置）
+/// 「签署管理」说的是哪一台（`fresh`：还没设过的新设备用的默认）；host = 从哪一层弹出来（main 主窗口 / settings 设置）
 struct SigningTarget: Identifiable, Equatable {
     let device: TaskDevice, host: String
     var id: String { device.id }
     var tv: Bool { device.kind == "Apple TV" }
+    var fresh: Bool { device.id.isEmpty }
+    static func newDevices(host: String) -> SigningTarget { SigningTarget(device: TaskDevice(id: "", name: "", kind: ""), host: host) }
 }
 
 /// 一台设备的「签署管理」窗口：改的都先放在 draft，按了套用才存；删除、移除、传送身份当场就做。
@@ -31,6 +33,8 @@ final class DeviceSigningState: ObservableObject {
     /// 传游戏用哪个 S2Arm
     @Published var app = ""
     @Published private(set) var loading = false
+    /// 刚登录好、正在查它有哪些团队的那个账号
+    @Published private(set) var checking = ""
     @Published private(set) var saving = false
     @Published var problem: String?
     @Published var step: Step?
@@ -55,7 +59,7 @@ final class DeviceSigningState: ObservableObject {
     func load(account: String? = nil) {
         loadID += 1
         let id = loadID, typed = target.tv ? S2ArmLauncherModel.enteredTeam : nil
-        loading = true
+        loading = true; checking = account ?? ""
         Task {
             if info == nil, let first = try? await model.provider.signingInfo(device: target.device.id, tv: target.tv, teamId: typed, online: false), id == loadID { take(first, account: nil) }
             do {
@@ -64,7 +68,7 @@ final class DeviceSigningState: ObservableObject {
                 take(now, account: account)
                 if account != nil, now.teams.count > 1 { step = .team }
             } catch { if id == loadID, info == nil { problem = error.localizedDescription } }
-            if id == loadID { loading = false }
+            if id == loadID { loading = false; checking = "" }
         }
     }
 
@@ -161,9 +165,15 @@ final class DeviceSigningState: ObservableObject {
 }
 
 extension S2ArmLauncherModel {
+    /// 新设备默认用什么签
+    func openDefaultSigning() { signingFor = .newDevices(host: "signDefault") }
+
     func openSigning(_ device: TaskDevice, host: String) { signingFor = SigningTarget(device: device, host: host) }
 
-    func closeSigning() { signingFor = nil; refreshSigning() }
+    func closeSigning() {
+        if signingFor?.fresh == true { refreshInstallMode(silent: true); refreshDevCert(); refreshAppleAccount() }
+        signingFor = nil; refreshSigning()
+    }
 
     /// 签署设置、设备上的 S2Arm 变了：总控台和设置重读一次
     func refreshSigning() { refreshPhoneOverview(probe: true); loadAppleTVs() }

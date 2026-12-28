@@ -98,7 +98,7 @@ class AppleLogin(unittest.TestCase):
     def test_login_password_only_on_stdin(self):
         self.code()
         got = apple_login.login(self.c)
-        self.assertEqual(got, dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True))
+        self.assertEqual(got, dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True, free=None))
         self.assertEqual(self.keys, ["appleLogin", "appleLogin.needCode", "appleLogin"])
         self.assertIn(("progress", ""), self.c.events)
         seen = json.loads(self.rec.read_text())
@@ -112,7 +112,7 @@ class AppleLogin(unittest.TestCase):
                 self.assertNotIn(PASSWORD, f.read_text(encoding="utf-8", errors="replace"), f)
         self.assertFalse((self.t / "private/login/login1.code").exists())   # 验证码读完即删
         self.assertIsNone(self.c.apple_password)
-        self.assertEqual(apple_login.account(self.c), dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True))
+        self.assertEqual(apple_login.account(self.c), dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True, free=None))
 
     def test_login_for_one_device_keeps_the_shared_account(self):
         """只给某一台登录（keepSelected）：登录后把共用的账号选回原来那个；同一个账号、没登录过不用选"""

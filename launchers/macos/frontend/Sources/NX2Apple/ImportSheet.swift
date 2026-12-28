@@ -482,6 +482,7 @@ struct UploadDiagnosticsSheet: View {
     enum Phase: Equatable { case confirm, uploading, done(S2ArmLauncherModel.DiagUploadReceipt), failed(String) }
     @State private var phase: Phase
     @State private var copied = false
+    @State private var formHeight: CGFloat = 0
     /// 玩家写的一句「发生了什么」（选填，11-13 维护者）：随包进 manifest.json 的 note，取件放在定位卡最上面；不填照样能传
     @State private var note = ""
     /// 正在打包 / 上传的那一次：「取消」把它停掉（外层 Task 取消 = 请作业停，JobClient.perform），退回导出
@@ -537,6 +538,8 @@ struct UploadDiagnosticsSheet: View {
                     .accessibilityIdentifier("diag.upload.failed")
             }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if phase == .confirm { formHeight = $0 } }
+            .frame(minHeight: phase == .confirm ? 0 : formHeight, alignment: .top)   // 传的时候、传完都和填写时一样高
             .launcherSheetBody()
             LauncherSheetFooter {
                 Spacer()

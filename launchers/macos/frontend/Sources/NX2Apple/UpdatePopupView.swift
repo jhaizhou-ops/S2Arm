@@ -80,6 +80,7 @@ struct UpdatePopupView: View {
         .onReceive(model.$updatePopup) { if let next = $0 { shown = next } }
     }
 
+    @State private var notesHeight: CGFloat = 0
     private var updateBody: some View {
         VStack(spacing: 0) {
             header("S2Arm v" + version, subtitle: t("update.popup.meta"), link: !failed) { LauncherBadge(t("update.popup.kicker")) }
@@ -93,6 +94,8 @@ struct UpdatePopupView: View {
                     .padding(.leading, Self.indent)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !failed { notesHeight = $0 } }
+            .frame(minHeight: failed ? notesHeight : 0, alignment: .top)   // 没下成时弹窗不缩，底栏不跳
             .launcherSheetBody()
             updateStatus
             if model.updateGate != nil { gateFooter } else { updateFooter }

@@ -9,6 +9,8 @@ import SwiftUI
     var presentation: PadPresentation { get }
     func register(_ control: PadControl)
     func removeControl(_ token: UUID)
+    /// 一个视图里的一整批控件（致谢名单的头像墙）：不逐个登记，要用时现问。用 `removeControl` 收回
+    func registerGroup(_ token: UUID, _ controls: @escaping () -> [PadControl])
 }
 package struct PadControl {
     /// Identity of this native registration, independent of the semantic control ID.
@@ -16,6 +18,8 @@ package struct PadControl {
     package let id: String
     package let scope: String
     package let view: NSView
+    /// 控件在 `view` 里占的那一块；nil = 整个视图
+    package var area: CGRect? = nil
     package let enabled: Bool
     package let activate: () -> Void
     package let adjust: ((Int) -> Void)?
@@ -29,6 +33,8 @@ package struct PadControl {
     package var ringTint: Color? = nil
     /// 整行能点的勾选项：框只圈左边那个勾选框（见 `PadRingBox`）；nil = 圈整个控件
     package var ringBox: PadRingBox? = nil
+    /// 上下走到这一列时停在哪个控件（见 `controllerRowLead`）；nil = 停在自己
+    package var rowLead: String? = nil
     /// Only answers its shortcuts (e.g. B closes a nested menu); never a focus target, never hides AX controls under it.
     package var shortcutOnly = false
     /// 鼠标点它执行的动作，只有与 activate（手柄 A）不同时才给（如首页搜索钮：鼠标原位展开、A 开屏幕键盘）；nil = 同 activate。
@@ -66,6 +72,7 @@ extension PadRingShaped { package var padRingOutset: CGFloat { 0 }; package var 
 private struct PadRingRadiusKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct PadRingOutsetKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct PadRingBoxKey: EnvironmentKey { static let defaultValue: PadRingBox? = nil }
+private struct PadRowLeadKey: EnvironmentKey { static let defaultValue: String? = nil }
 /// A operates the focused control; the right trigger submits the current page.
 /// Hints follow the controller that was used last: its family, hold and face-button mapping.
 package enum PadShortcut: String, CaseIterable {
@@ -105,6 +112,7 @@ extension EnvironmentValues {
     package var padRingRadius: CGFloat? { get { self[PadRingRadiusKey.self] } set { self[PadRingRadiusKey.self] = newValue } }
     package var padRingOutset: CGFloat? { get { self[PadRingOutsetKey.self] } set { self[PadRingOutsetKey.self] = newValue } }
     package var padRingBox: PadRingBox? { get { self[PadRingBoxKey.self] } set { self[PadRingBoxKey.self] = newValue } }
+    package var padRowLead: String? { get { self[PadRowLeadKey.self] } set { self[PadRowLeadKey.self] = newValue } }
     package var padControlScope: String { get { self[PadControlScopeKey.self] } set { self[PadControlScopeKey.self] = newValue } }
     package var padPreferred: Bool { get { self[PadPreferredKey.self] } set { self[PadPreferredKey.self] = newValue } }
     package var padShortcuts: [PadShortcut] { get { self[PadShortcutsKey.self] } set { self[PadShortcutsKey.self] = newValue } }
@@ -121,6 +129,8 @@ extension View {
     package func controllerRingRadius(_ radius: CGFloat, outset: CGFloat = 0) -> some View {
         environment(\.padRingRadius, radius).environment(\.padRingOutset, outset)
     }
+    /// 选项右边的按钮：上下走到这一列先停在选项（`id`）上，往右才到这颗
+    package func controllerRowLead(_ id: String) -> some View { environment(\.padRowLead, id) }
     /// 整行能点的勾选项：手柄和键盘的框都只圈左边的 `LauncherCheckmark`。`line` 是勾选框所在那一行的高，不给就是整行居中
     package func controllerRingOnCheckmark(size: CGFloat = 16, line: CGFloat? = nil) -> some View {
         controllerRingRadius(LauncherTheme.Focus.checkboxRadius, outset: LauncherTheme.Focus.checkboxOutset)
@@ -188,8 +198,10 @@ private struct LauncherKeyboardFocus: ViewModifier {
 /// 系统的 `.plain` 按下会把整块调暗、放开再变回来，大块的控件看起来像闪了一下
 package struct LauncherSteadyButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
-    package init() {}
-    package func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(enabled ? 1 : 0.5).environment(\.launcherPressed, configuration.isPressed) }
+    /// 停用时的深浅；自己画停用样子的控件传 1
+    let disabledOpacity: Double
+    package init(disabledOpacity: Double = 0.5) { self.disabledOpacity = disabledOpacity }
+    package func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(enabled ? 1 : disabledOpacity).environment(\.launcherPressed, configuration.isPressed) }
 }
 extension ButtonStyle where Self == LauncherSteadyButtonStyle {
     package static var launcherSteady: LauncherSteadyButtonStyle { LauncherSteadyButtonStyle() }
@@ -286,6 +298,7 @@ private struct PadControlModifier: ViewModifier {
     var keyboardRing = true
     @Environment(\.padRingOutset) private var ringOutsetOverride
     @Environment(\.padRingBox) private var ringBox
+    @Environment(\.padRowLead) private var rowLead
     @State private var token = UUID()
     @Environment(\.padRingRadius) private var ringRadius
     @Environment(\.padControls) private var registry
@@ -307,11 +320,7 @@ private struct PadControlModifier: ViewModifier {
     /// 按钮的游标由系统管（15 起）：控件自己重画（百分比在跳）时也不会闪回箭头。输入框由 CursorArea 换，滑杆自己换
     private var systemCursor: Bool { if #available(macOS 15.0, *) { keyboardRing && !editsText && !shortcutOnly } else { false } }
     @ViewBuilder private func cursor<V: View>(_ view: V) -> some View {
-        if #available(macOS 15.0, *), systemCursor {
-            view.launcherHandCursor(enabled).overlay {   // 置灰的控件自己设的游标系统不认：上面盖一层没置灰的透明区来设
-                if !enabled { Color.clear.contentShape(Rectangle()).pointerStyle(.launcherNotAllowed).environment(\.isEnabled, true).accessibilityHidden(true) }
-            }
-        } else if keyboardRing, !editsText, !shortcutOnly { view.launcherHandCursor(enabled) } else { view }
+        if systemCursor { view.launcherControlCursor(enabled) } else if keyboardRing, !editsText, !shortcutOnly { view.launcherHandCursor(enabled) } else { view }
     }
     func body(content: Content) -> some View {
         cursor(focusStyled(content).environment(\.padToken, token)).background { if !enabled, !shortcutOnly, !systemCursor { CursorArea(cursor: .operationNotAllowed) } else if editsText { CursorArea(cursor: .pointingHand) } }.background {
@@ -319,9 +328,19 @@ private struct PadControlModifier: ViewModifier {
                 PadControlFrame(registry: registry, id: explicitID ?? identifier ?? "control." + token.uuidString,
                     scope: scope, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred && !shortcutOnly, shortcuts: forcedShortcuts ?? shortcuts,
                     shortcutsRequireFocus: shortcutsRequireFocus, ringRadius: radius,
-                    ringOutset: outset, ringTint: styleTint, ringBox: ringBox, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: token)
+                    ringOutset: outset, ringTint: styleTint, ringBox: ringBox, rowLead: rowLead, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: token)
             }
         }
+    }
+}
+package extension View {
+    /// 控件的游标：能点是手指，置灰是「禁止」。`controllerButtonStyle` / `controllerControl` 已经带上，外面不要再包 `launcherHandCursor`，会把「禁止」盖回箭头
+    @ViewBuilder func launcherControlCursor(_ enabled: Bool) -> some View {
+        if #available(macOS 15.0, *) {
+            launcherHandCursor(enabled).overlay {   // 置灰的控件自己设的游标系统不认：上面盖一层没置灰的透明区来设
+                if !enabled { Color.clear.contentShape(Rectangle()).pointerStyle(.launcherNotAllowed).environment(\.isEnabled, true).accessibilityHidden(true) }
+            }
+        } else { launcherHandCursor(enabled).background { if !enabled { CursorArea(cursor: .operationNotAllowed) } } }
     }
 }
 @available(macOS 15.0, *) extension PointerStyle {
@@ -379,6 +398,7 @@ private struct PadControlFrame: NSViewRepresentable {
     let ringOutset: CGFloat
     let ringTint: Color?
     let ringBox: PadRingBox?
+    let rowLead: String?
     let shortcutOnly: Bool
     var pointer: (() -> Void)? = nil
     var editsText = false
@@ -395,10 +415,17 @@ private struct PadControlFrame: NSViewRepresentable {
     func updateNSView(_ view: Host, context: Context) {
         if let previous = view.registry, previous !== registry { previous.removeControl(view.token) }
         view.registry = registry
-        registry?.register(PadControl(token: view.token, id: id, scope: scope, view: view, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred, shortcuts: shortcuts, shortcutsRequireFocus: shortcutsRequireFocus, ringRadius: ringRadius, ringOutset: ringOutset, ringTint: ringTint, ringBox: ringBox, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: owner))
+        registry?.register(PadControl(token: view.token, id: id, scope: scope, view: view, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred, shortcuts: shortcuts, shortcutsRequireFocus: shortcutsRequireFocus, ringRadius: ringRadius, ringOutset: ringOutset, ringTint: ringTint, ringBox: ringBox, rowLead: rowLead, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: owner))
     }
     static func dismantleNSView(_ view: Host, coordinator: ()) {
         view.registry?.removeControl(view.token)
+    }
+}
+
+extension PadControl {
+    /// `registerGroup` 里的一颗
+    package init(id: String, view: NSView, area: CGRect, ringRadius: CGFloat, ringOutset: CGFloat, activate: @escaping () -> Void) {
+        self.init(token: UUID(), id: id, scope: PadControlScopeKey.defaultValue, view: view, area: area, enabled: true, activate: activate, adjust: nil, preferred: false, ringRadius: ringRadius, ringOutset: ringOutset)
     }
 }
 
@@ -433,7 +460,7 @@ private struct PadCheckboxToggleBody<Style: ToggleStyle>: View {
             if labelsVisibility != .hidden {
                 configuration.label
                     .contentShape(Rectangle())
-                    .onTapGesture { configuration.isOn.toggle() }.launcherHandCursor(enabled)
+                    .onTapGesture { configuration.isOn.toggle() }.launcherControlCursor(enabled)
             }
         }
         .opacity(enabled ? 1 : 0.45)

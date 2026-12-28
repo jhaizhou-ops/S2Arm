@@ -253,31 +253,43 @@ package struct LauncherSpinner: View {
     @MainActor private static var arcs: [Arc: CGImage] = [:]
 }
 
+/// 单选一项：标题和下面的说明都能点。滑过时圆圈变亮、外面一圈淡白；焦点框圈在圆圈外面。停用时说明照常看得清（多半是写为什么不能选）
 package struct LauncherRadioRow<Label: View>: View {
     package let selected: Bool
     package let action: () -> Void
     package let label: Label
+    let note: String, noteColor: Color
     @Environment(\.isEnabled) private var enabled
-    package init(selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
-        self.selected = selected; self.action = action; self.label = label()
+    @State private var hovered = false
+    /// 圆圈占的宽，加上和标题之间的空：说明从这里开始，和标题对齐
+    package static var indent: CGFloat { side + LauncherTheme.Space.small }
+    private static var side: CGFloat { 16 }
+    package init(selected: Bool, note: String = "", noteColor: Color? = nil, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
+        self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary
     }
     package var body: some View {
-        HStack(spacing: 8) {
-            Button(action: action) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
-                    .frame(width: 16, height: 16)
-                    .foregroundStyle(selected ? LauncherPalette.cream : .secondary)
+        let lit = hovered && enabled && !selected
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+            HStack(spacing: LauncherTheme.Space.small) {
+                Button(action: action) {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                        .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
+                        .frame(width: Self.side, height: Self.side)
+                        .foregroundStyle(selected ? LauncherPalette.cream : lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
+                        .background { Circle().fill(LauncherTheme.Colors.hover).padding(-LauncherTheme.Focus.radioOutset).opacity(lit ? 1 : 0) }
+                }
+                .controllerButtonStyle(.launcherSteady)
+                .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
+                label
+                Spacer(minLength: 0)
             }
-            .controllerButtonStyle(.launcherSteady)
-            .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
-            label
-            Spacer(minLength: 0)
+            .opacity(enabled ? 1 : 0.45)
+            if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(noteColor).launcherWrap().padding(.leading, Self.indent) }
         }
         .contentShape(Rectangle())
         .onTapGesture { if enabled { action() } }
-        .launcherHandCursor(enabled)
-        .opacity(enabled ? 1 : 0.45)
+        .onHover { hovered = $0 }
+        .launcherControlCursor(enabled)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
     }

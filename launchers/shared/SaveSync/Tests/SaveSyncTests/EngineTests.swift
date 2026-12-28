@@ -217,3 +217,21 @@ final class Box<T>: @unchecked Sendable { var value: T; init(_ v: T) { value = v
     #expect(try await mac.engine(root, clock: 2).sync { $0.first { $0.isLocal } } == .keptLocal)
     #expect(mac.kept.isEmpty)
 }
+
+/// 启动器删游戏时连存档一起删：这台的存档没了、上次同步到哪也忘掉。同步文件夹里一个字节都不动，再同步一次云端那份还在
+@Test(arguments: [true, false]) func deletingLocalSavesLeavesTheCloudAlone(otherDevice: Bool) async throws {
+    let root = try scratch(), work = try scratch()
+    let mac = FakeDevice("mac", save: ["a": "1"], work: work), phone = FakeDevice("phone", save: nil, work: work)
+    _ = try await mac.engine(root, clock: 1).sync { _ in nil }
+    if otherDevice { _ = try await phone.engine(root, clock: 2).sync { _ in nil }; phone.save = ["a": "2"]; _ = try await phone.engine(root, clock: 3).sync { _ in nil } }
+    func content() -> [String: Data] { Dictionary(uniqueKeysWithValues: files(root).map { ($0, (try? Data(contentsOf: gameDir(root).appendingPathComponent($0))) ?? Data()) }) }
+    let before = content()
+    #expect(!before.isEmpty)
+    mac.save = nil; mac.base = nil
+    #expect(content() == before)
+    let result = try await mac.engine(root, clock: 4).sync { _ in nil }
+    #expect(result == (otherDevice ? .downloaded(from: "phone") : .upToDate))
+    let after = content()
+    #expect(before.keys.filter { !$0.hasPrefix("head") }.allSatisfy { after[$0] == before[$0] }, "云端的存档本身还在、没变")
+    if !otherDevice { #expect(after == before) }
+}

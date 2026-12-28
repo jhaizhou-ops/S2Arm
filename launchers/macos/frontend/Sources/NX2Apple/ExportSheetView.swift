@@ -91,7 +91,7 @@ struct ExportSheetView: View {
     private var form: some View {
             VStack(alignment: .leading, spacing: 0) {
             LauncherFormStep(t("exportsheet.sign.title")) {
-                SignChoiceList(model: model, selection: sign, id: "exportsheet.sign", host: "exportSheet", installing: true) { sign = $0; seeded = true }
+                ExportSigning(model: model, sign: sign) { sign = $0; seeded = true }
             }
             InstallLayoutRow(model: model, gameId: id, refreshOnAppear: false, selection: $layout, exportSign: sign, title: t("exportsheet.layout.title"))
             LauncherFormStep(t("exportsheet.devices.title"), last: true) {
@@ -208,5 +208,53 @@ struct ExportSheetView: View {
                                alsoFolder: exportsFolder, folder: exportsFolder ? folder : nil)
         dismiss()
         if game.iphoneExportable { model.openTasks(kind: .install, gameID: game.id) }   // 要先出 iPhone 包的，export() 已经打开那件出包
+    }
+}
+
+/// ① 怎么签名。团队只显示：这里拿不到账号的团队清单
+private struct ExportSigning: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @EnvironmentObject var loc: Localizer
+    /// appleId / devCert / none
+    let sign: String
+    let choose: (String) -> Void
+    @State private var importing: Bool?
+    /// 证书弹窗里点了「改用 Apple ID 登录」：等它收起再开登录面板（同一层同一时刻只能弹一个）
+    @State private var loginAfter = false
+    @State private var importedBefore = false
+
+    var body: some View {
+        let a = model.appleAccount, note = certNote
+        SigningMethods(mode: sign == "none" ? .external : sign == "devCert" ? .devCert : .appleId,
+                       account: .init(name: a?.account ?? "", team: a.flatMap { $0.team.isEmpty ? nil : .init(id: $0.team, name: $0.teamName.isEmpty ? $0.team : $0.teamName, free: $0.free) }),
+                       cert: .init(imported: model.devCert?.imported == true, note: note.text, color: note.color, importTitle: BackendText.launcherText("exportsheet.sign.importCert", language: loc.lang.sharedCode)),
+                       externalNote: loc.t(sign == "none" ? "s2arm.sign.externalNote" : "exportsheet.sign.none.note"), id: "exportsheet.sign",
+                       pick: { choose($0 == .external ? "none" : $0.rawValue) }, login: { model.openAppleLogin(host: "exportSheet") },
+                       openCert: { importedBefore = model.devCert?.imported == true; importing = !importedBefore })
+            .sheet(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } }), onDismiss: closed) {
+                Group {
+                    if importing == false { DevCertDetailsSheet(model: model, onAppleLogin: { loginAfter = true }) } else { DevCertSheet(model: model, onAppleLogin: { loginAfter = true }) }
+                }
+                .environmentObject(loc)
+            }
+            .onChange(of: importing) { model.showDevCertImport = $0 != nil }
+    }
+
+    private func closed() {
+        if loginAfter { loginAfter = false; choose("appleId"); model.openAppleLogin(host: "exportSheet"); return }
+        let imported = model.devCert?.imported == true
+        if !importedBefore, imported, sign != "devCert" { choose("devCert") }   // 刚导好：选上它
+        if !imported, sign == "devCert" { choose("appleId") }                   // 证书删光了
+    }
+
+    /// 证书那一行：签不了写红字，有提醒写黄字，都没有写团队和到期日
+    private var certNote: (text: String, color: Color?) {
+        guard model.devCert?.imported == true, let c = model.devCert?.cert else { return (loc.t("s2arm.sign.noCert"), nil) }
+        if let why = c.blocking.first { return (loc.backend(why), LauncherPalette.danger) }
+        if c.deviceListed == false, !c.allDevices { return (loc.t("s2arm.sign.notThisDevice"), LauncherPalette.warning) }
+        if let why = c.warnings.first { return (loc.backend(why), LauncherPalette.warning) }
+        let until = [c.certExpires, c.profileExpires].filter { !$0.isEmpty }.min() ?? ""   // 先到期的那个
+        return ([c.teamName.isEmpty ? c.teamId : c.teamName, until.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: until)]
+            .filter { !$0.isEmpty }.joined(separator: " · "), nil)
     }
 }

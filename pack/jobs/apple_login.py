@@ -16,7 +16,7 @@
   signing_server_unreachable、apple_server_unreachable（连不上）/ 其余 job_failed + plumesign 原句。
 冷却（#1864）：苹果回 5xx 拒收后，下一次登录先等够冷却再连（30 秒起、连续拒收翻倍、封顶 5 分钟，成功或别的结果清零），等的时候发 appleLogin.wait。
   请求带 reportCooldown（Mac 登录面板）：冷却没过就不等、不连苹果，直接回 {account: None, wait: 还要等几秒}，由玩家倒数完自己再按。
-作业 appleAccount：当前登录的账号 → {account, team, teamName}；没登录 → {account: None}。
+作业 appleAccount：当前登录的账号 → {account, team, teamName, free（不知道 = None）}；没登录 → {account: None}。
 通用壳开关关着（0.6.0 前缺省）两个作业都只回 {enabled: False}，什么都不做。"""
 import json, os, re, subprocess, sys, threading, time
 from pathlib import Path
@@ -122,7 +122,8 @@ def _classify(text):
 def _account_result(c, W):
     import install
     got = install.plume_account(c, W)
-    return dict(got, enabled=True) if got else dict(account=None, team=None, teamName="", enabled=True)
+    import signing
+    return dict(got, enabled=True, free=signing._team_free(c, {}).get(got["team"])) if got else dict(account=None, team=None, teamName="", enabled=True)
 
 
 def _select_again(exe, W, before, account):
@@ -212,6 +213,8 @@ def login(c):
     if c.r.get("reportCooldown") and (left := _cool_left(c)):
         return dict(account=None, team=None, teamName="", enabled=True, wait=left)
     before = W.impactor.selected_account() if c.r.get("keepSelected") else None
+    import signing
+    was = next((a for a in signing.accounts(c) if a["account"].lower() == account.lower()), None)
     _cool_wait(c)
     c.check()   # 等冷却时取消了：照作业取消收尾，不连苹果
     try:
@@ -223,6 +226,7 @@ def login(c):
     log.write_text(text, encoding="utf-8")   # plumesign 不回显密码，正文只有它的提示与报错
     if rc == 0 and LOGIN_OK in text:
         _cool_after(c, None)
+        signing.keep_team(c, was)
         got = _account_result(c, W)
         _select_again(exe, W, before, account)
         return got

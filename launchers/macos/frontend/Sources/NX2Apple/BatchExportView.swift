@@ -10,7 +10,6 @@ import S2ArmAppleAdapter
 struct BatchExportView: View {
     @ObservedObject var model: S2ArmLauncherModel
     @EnvironmentObject var loc: Localizer
-    @EnvironmentObject var navigation: LauncherPadNavigation
     @ObservedObject var covers: CoverCache
     let uiLanguage: String
     @State private var tab = Tab.all
@@ -30,7 +29,7 @@ struct BatchExportView: View {
                     VStack(alignment: .leading, spacing: LauncherTheme.Space.page) {
                         header
                         HStack(alignment: .top, spacing: 0) {
-                            LauncherScroll { side(cells).padding(.vertical, LauncherTheme.Space.xSmall) }.frame(width: Self.sideWidth)
+                            LauncherScroll { side(cells).padding(.vertical, LauncherTheme.Space.xSmall).launcherScrollContent() }.launcherScrollGutter().frame(width: Self.sideWidth)
                             Rectangle().fill(LauncherTheme.Colors.divider).frame(width: 1).frame(maxHeight: .infinity)
                                 .padding(.horizontal, LauncherTheme.Space.page).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
@@ -39,7 +38,7 @@ struct BatchExportView: View {
                                     CardDivider(always: true)
                                     tableHead(rows, cells, columns)
                                     CardDivider(always: true)
-                                    LauncherScroll { list(rows, cells, columns).padding(.bottom, LauncherTheme.Space.section) }
+                                    LauncherScroll { list(rows, cells, columns).padding(.bottom, LauncherTheme.Space.section).launcherScrollContent() }.launcherScrollGutter()
                                 }
                             }
                         }
@@ -67,6 +66,7 @@ struct BatchExportView: View {
         }
         .onChange(of: cells) { _ in model.seedBatch() }
         .onAppear { model.loadLocations() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.checkOriginals() }
         .onChange(of: model.locations) { _ in model.fillBatchLocation() }
         .onExitCommand { model.leaveBatch() }
         .accessibilityElement(children: .contain).accessibilityIdentifier("batch.page")
@@ -78,7 +78,11 @@ struct BatchExportView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-            Text(loc.t("task.batch")).font(LauncherTheme.TypeStyle.hero).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 0) {
+                Text(loc.t("task.batch")).font(LauncherTheme.TypeStyle.hero).fixedSize().accessibilityAddTraits(.isHeader)
+                Spacer(minLength: LauncherTheme.Space.large)
+                OriginalsStatus(model: model)
+            }
             Text(t("lead")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
         }
     }
@@ -107,12 +111,33 @@ struct BatchExportView: View {
                     .launcherWrap().accessibilityIdentifier("batch.location.slack")
             }
             Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)
+            rebuildSwitch
+            Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 legend("checkmark", LauncherPalette.ready, t("legend.installed"))
                 legend("arrow.clockwise", LauncherPalette.warning, t("legend.update"))
                 legend("shippingbox", LauncherPalette.warning, loc.t("home.hint.rebuild"))
             }
             .accessibilityElement(children: .combine)
+        }
+    }
+
+    static func rebuildTip(_ loc: Localizer) -> LauncherTipContent {
+        let t = { loc.t("batch.rebuild" + $0) }
+        var tip = LauncherTipContent(title: t(""), foot: t(".foot"), rows: [(t(".off"), t(".off.note")), (t(".on"), t(".on.note"))])
+        tip.footRule = false
+        return tip
+    }
+
+    /// 整批一个：关着只重做建议的，开着勾选的全部重做
+    private var rebuildSwitch: some View {
+        let tip = Self.rebuildTip(loc)
+        return HStack(spacing: LauncherTheme.Space.info) {
+            Text(t("rebuild")).font(LauncherTheme.TypeStyle.section).launcherWrap()
+            LauncherInfoTip(text: tip.text, id: "batch.rebuild.info", content: tip)
+            Spacer(minLength: LauncherTheme.Space.small)
+            Toggle("", isOn: $model.batchRebuild).toggleStyle(LauncherSwitchStyle()).labelsHidden()
+                .controllerID("batch.rebuild").accessibilityIdentifier("batch.rebuild").accessibilityLabel(t("rebuild"))
         }
     }
 
@@ -198,19 +223,19 @@ struct BatchExportView: View {
 
     private func searchField(_ width: CGFloat) -> some View {
         HomeSearchControl(isExpanded: .constant(true), text: $search, width: width, fixed: true) { finished in
-            navigation.focus("home.search.field")
-            navigation.editText(value: search, label: loc.t("home.search.compact"), hint: loc.t("home.search"), onClose: finished) { search = $0 }
+            model.gamepad.focus("home.search.field")
+            model.gamepad.editText(value: search, label: loc.t("home.search.compact"), hint: loc.t("home.search"), onClose: finished) { search = $0 }
         }
     }
 
     // ---- 清单 ----
 
-    /// 勾选框那几栏的宽。平台名只写在表头，下面每一格和它左缘对齐
+    /// 勾选框那几栏的宽：几栏等距，最后一栏右边不用留。平台名只写在表头，下面每一格和它左缘对齐
     struct Columns {
-        var rebuild: CGFloat = 116, platforms: [ExportPlatform: CGFloat] = [.ios: 104, .tvos: 112, .android: 108, .mac: 84]
+        var platforms: [ExportPlatform: CGFloat] = [.ios: 112, .tvos: 112, .android: 112, .mac: 84]
         /// 一般大小的窗口收窄，留给游戏名和状态
         init(_ width: CGFloat) {
-            if width < BatchExportView.twoColumns + 240 { rebuild = 112; platforms = [.ios: 88, .tvos: 96, .android: 92, .mac: 60] }
+            if width < BatchExportView.twoColumns + 240 { platforms = [.ios: 96, .tvos: 96, .android: 96, .mac: 60] }
         }
     }
 
@@ -220,14 +245,13 @@ struct BatchExportView: View {
             Text(rows.count == total ? t(total == 1 ? "count.one" : "count", "\(total)") : t("count.of", "\(rows.count)", "\(total)"))
                 .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).accessibilityIdentifier("batch.count")
             Spacer(minLength: LauncherTheme.Space.medium)
-            Text(loc.t("androidsheet.rebuild")).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).minimumScaleFactor(0.8)
-                .padding(.trailing, LauncherTheme.Space.small).frame(width: columns.rebuild, alignment: .leading)
             ForEach(model.batchColumns) { p in
                 let open = rows.filter { row in
-                    guard !model.batchLocked(row.id), let c = cells[row.id]?[p], !c.busy else { return false }
-                    return c.look != .installed || row.picked.contains(p)
+                    guard !model.batchLocked(row.id), let c = cells[row.id]?[p], !c.busy, !row.stopped(c) else { return false }
+                    return c.look != .installed || model.batchRebuild || row.picked.contains(p)   // 全部重做：已安装的也一起勾
                 }
-                headBox(Self.name(p), t("all", Self.name(p)), id: p.rawValue, width: columns.platforms[p] ?? 0,
+                let ready = open.isEmpty && rows.contains { row in !model.batchLocked(row.id) && cells[row.id]?[p].map { !$0.busy && $0.look == .installed } == true }
+                headBox(Self.name(p), t("all", Self.name(p)), ready ? t("all.latest") : nil, id: p.rawValue, width: columns.platforms[p] ?? 0,
                         on: open.filter { $0.picked.contains(p) }.count, of: open.count) { on in edit(open) { $0.set(p, on, $1) } }
             }
         }
@@ -240,8 +264,9 @@ struct BatchExportView: View {
         for i in model.batchDraft.indices where ids.contains(model.batchDraft[i].id) { change(&model.batchDraft[i], cells[model.batchDraft[i].id] ?? [:]) }
     }
 
-    private func headBox(_ title: String, _ spoken: String, id: String, width: CGFloat, on: Int, of total: Int, set: @escaping (Bool) -> Void) -> some View {
-        BatchBox(look: on == 0 ? .empty : on == total ? .on : .mixed, id: "batch.all." + id, spoken: spoken, tip: spoken, disabled: total == 0, action: { set(on != total) }) {
+    /// `ready` = 都是最新的，现在没有能勾的：不变淡，滑过时说怎样才能重做
+    private func headBox(_ title: String, _ spoken: String, _ ready: String?, id: String, width: CGFloat, on: Int, of total: Int, set: @escaping (Bool) -> Void) -> some View {
+        BatchBox(look: on == 0 ? .empty : on == total ? .on : .mixed, id: "batch.all." + id, spoken: spoken, tip: ready ?? spoken, disabled: total == 0, steady: true, action: { set(on != total) }) {
             Text(title).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1)
         }
         .frame(width: width, alignment: .leading)
@@ -289,7 +314,7 @@ struct BatchExportView: View {
     static let rowHeight: CGFloat = 72
 
     private func gameRow(_ row: BatchRow, _ cells: Cells, _ columns: Columns) -> some View {
-        let locked = model.batchLocked(row.id), note = status(row, cells)
+        let locked = model.batchLocked(row.id), note = status(row, cells), missing = originals(row, cells), away = note.text == missing?.text ? missing : nil
         return HStack(spacing: 0) {
             GameArtwork(covers: covers, cover: model.games.first(where: { $0.id == row.id })?.cover)
                 .frame(width: 70, height: 40).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control)).accessibilityHidden(true)
@@ -297,15 +322,11 @@ struct BatchExportView: View {
                 Text(row.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).launcherTooltip(row.name)
                 HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.info) {
                     if let symbol = note.symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).accessibilityHidden(true) }
-                    Text(note.text).font(LauncherTheme.TypeStyle.caption).lineLimit(2)
+                    (Text(note.text) + Text(away?.rest ?? "").foregroundColor(LauncherTheme.Colors.secondary)).font(LauncherTheme.TypeStyle.caption).lineLimit(2)
                 }
-                .foregroundStyle(note.color).launcherTooltip(note.text)
+                .foregroundStyle(note.color).launcherTooltip(note.text + (away?.rest ?? ""), content: away == nil ? nil : row.originals.tip(loc))
             }
             .padding(.horizontal, LauncherTheme.Space.large).frame(maxWidth: .infinity, alignment: .leading)
-            Group {
-                if BatchRow.canRebuild(cells) { rebuildBox(row, cells, locked) } else { Color.clear.frame(height: 1).accessibilityHidden(true) }
-            }
-            .frame(width: columns.rebuild, alignment: .leading)
             ForEach(model.batchColumns) { p in
                 box(row, p, cells[p] ?? BatchCell(), locked).frame(width: columns.platforms[p] ?? 0, alignment: .leading)
             }
@@ -314,17 +335,11 @@ struct BatchExportView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func rebuildBox(_ row: BatchRow, _ cells: Cells, _ locked: Bool) -> some View {
-        let stale = Self.names(cells.filter(\.value.stale).map(\.key), loc)
-        return BatchBox(look: row.rebuild ? .on : .empty, mark: stale.isEmpty ? nil : "shippingbox", id: "batch.rebuild." + row.id,
-                        spoken: row.name + "，" + loc.t("androidsheet.rebuild"), tip: stale.isEmpty ? t("rebuild.tip") : t("stale", stale), disabled: locked,
-                        action: { edit([row]) { $0.setRebuild(!row.rebuild, $1) } }) { EmptyView() }
-    }
-
     private func box(_ row: BatchRow, _ p: ExportPlatform, _ c: BatchCell, _ locked: Bool) -> some View {
-        let on = row.picked.contains(p)
-        return BatchBox(look: c.busy || on ? .on : c.look == .installed ? .installed : .empty, mark: c.look == .update && !c.busy ? "arrow.clockwise" : nil,
-                        id: "batch.\(p.rawValue).\(row.id)", spoken: row.name + "，" + Self.name(p), tip: tip(row, p, c), disabled: locked || c.busy,
+        let on = row.picked.contains(p), stopped = row.stopped(c)
+        return BatchBox(look: c.busy || on ? .on : c.look == .installed ? .installed : .empty, mark: c.busy ? nil : c.stale ? "shippingbox" : c.look == .update ? "arrow.clockwise" : nil,
+                        id: "batch.\(p.rawValue).\(row.id)", spoken: row.name + "，" + Self.name(p), tip: stopped ? row.originals.sentence(loc) : tip(row, p, c), disabled: locked || c.busy || stopped,
+                        why: stopped ? row.originals.tip(loc) : nil,
                         action: { edit([row]) { $0.set(p, !on, $1) } }) { EmptyView() }
     }
 
@@ -353,12 +368,25 @@ struct BatchExportView: View {
     private func tip(_ row: BatchRow, _ p: ExportPlatform, _ c: BatchCell) -> String {
         if c.busy { return t("busy", Self.name(p)) }
         if p == .mac { return t(c.packed ? "tip.mac.ready" : "tip.mac") }
+        if c.packed, !row.lacks {   // 勾了会重做的，不说成只安装
+            if model.batchRebuild { return t("rebuild.tip") }
+            if c.stale, !c.current { return t("stale", Self.name(p)) }
+        }
         guard let device = device(p) else { return t(c.packed ? "tip.pick" : "tip.pack", Self.name(p)) }
         switch c.look {
         case .installed: return t("tip.latest", device)
         case .update: return t(c.stale && c.current ? "tip.stale" : "tip.old", device)
         case .fresh: return t(c.packed ? "tip.install" : "tip.packInstall", device)
         }
+    }
+
+    /// 原件不在：盘没接上，或盘在、文件被挪走了。rest 是后半句（还能装到哪些平台），颜色不同
+    private func originals(_ row: BatchRow, _ cells: Cells) -> (text: String, rest: String)? {
+        guard !row.originals.isEmpty else { return nil }
+        let lost = row.originals.drives.isEmpty, installs = BatchRow.installs(cells)
+        if let old = model.relink?.step.older[row.id.uppercased()] { return (loc.t("batch.originals.away"), loc.t("relink.older").replacingOccurrences(of: "{0}", with: old)) }
+        guard !installs.isEmpty else { return (loc.t(lost ? "originals.moved" : "batch.originals.away"), "") }
+        return (loc.t(lost ? "batch.originals.lost" : "batch.originals.away"), t("originals.installs", Self.names(installs, loc)))
     }
 
     /// 名字下面那一行：只写一件最要紧的
@@ -369,6 +397,8 @@ struct BatchExportView: View {
         if model.playHolds(row.id) { return ("gamecontroller", t("playing"), plain) }
         let busy = having(\.busy)
         if !busy.isEmpty { return ("shippingbox", t("busy", busy), plain) }
+        if let r = model.relink, r.running, r.step.found.contains(row.id.uppercased()) { return ("checkmark", loc.t("relink.rowFound"), LauncherPalette.ready) }
+        if let away = originals(row, cells) { return ("exclamationmark.triangle", away.text, LauncherPalette.danger) }
         if let problem = row.problem { return ("exclamationmark.triangle", problem == "keys" ? BackendText.launcherText("batch.keys", language: uiLanguage) : loc.backend(problem), warning) }
         if let phone = model.phoneSession, model.phoneBusy, phone.gameID == row.id || phone.pushes.contains(where: { $0.id.uppercased() == row.id.uppercased() }) {
             return ("clock", t("wait", phone.device?.name ?? "iPhone"), plain)
@@ -386,25 +416,23 @@ struct BatchExportView: View {
     // ---- 底栏 ----
 
     private func footer(_ cells: [String: Cells]) -> some View {
-        let work = model.batchDraft.filter { !model.batchLocked($0.id) }.map { $0.work(cells[$0.id] ?? [:]) }.filter { !$0.isEmpty }
-        let counts: [(String, Int)] = [("pack", work.filter { $0.kind == .pack }.count), ("install", work.filter { $0.kind == .install }.count), ("update", work.filter { $0.kind == .update }.count)]
+        let work = model.batchDraft.filter { !model.batchLocked($0.id) }.map { $0.work(cells[$0.id] ?? [:], all: model.batchRebuild) }.filter { !$0.isEmpty }
+        let sum = BatchWork.Kind.allCases.compactMap { kind in let n = work.filter { $0.kind == kind }.count; return n > 0 ? t("sum." + kind.rawValue, "\(n)") : nil }.joined(separator: " · ")
         return HStack(spacing: LauncherTheme.Space.section) {
-            BatchLocationButton(model: model, language: uiLanguage).frame(maxWidth: .infinity, alignment: .leading)
+            if let why = model.batchError.map(loc.backend) {
+                BatchLocationButton(model: model, language: uiLanguage).frame(maxWidth: .infinity, alignment: .leading)
+                Text(why).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).lineLimit(1).launcherTooltip(why).accessibilityIdentifier("batch.error")
+            } else {
+                BatchLocationButton(model: model, language: uiLanguage, sum: sum).frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(spacing: LauncherTheme.Space.small) {
-                if let why = model.batchError {
-                    Text(loc.backend(why)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).lineLimit(1).accessibilityIdentifier("batch.error")
-                } else if !work.isEmpty {
-                    Text(counts.filter { $0.1 > 0 }.map { t("sum." + $0.0, "\($0.1)") }.joined(separator: " · "))
-                        .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).monospacedDigit().accessibilityIdentifier("batch.sum")
-                }
                 Button { model.leaveBatch() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).controllerID("batch.library").controllerShortcut(.back)
-                    .padding(.leading, LauncherTheme.Space.small)
                 Button { model.startBatch() } label: {
                     Label(work.isEmpty ? t("go.none") : t(work.count == 1 ? "go.one" : "go", "\(work.count)"), systemImage: "shippingbox.fill")
                 }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).disabled(work.isEmpty || model.batchStarting)
-                .keyboardShortcut(.defaultAction).controllerID("batch.start").controllerShortcut(.rightTrigger)
+                .keyboardShortcut(.defaultAction).controllerID("batch.start").controllerShortcut(.rightTrigger).launcherTooltip(sum)
             }
             .lineLimit(1).fixedSize()
         }
@@ -421,6 +449,10 @@ private struct BatchBox<Title: View>: View {
     let spoken: String
     let tip: String
     let disabled: Bool
+    /// 停用时也照平常的颜色（表头）
+    var steady = false
+    /// 原件不在而停用：悬停提示换成找不到原件那张
+    var why: LauncherTipContent?
     let action: () -> Void
     @ViewBuilder let title: Title
     @State private var hovered = false
@@ -436,10 +468,10 @@ private struct BatchBox<Title: View>: View {
             }
             .frame(minWidth: 32, minHeight: 32, alignment: .leading).contentShape(Rectangle())
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingOnCheckmark()
-        .disabled(disabled).opacity(disabled ? 0.45 : 1)
-        .onHover { hovered = $0 }.launcherHandCursor(!disabled)
-        .launcherTooltip(tip)
+        .controllerButtonStyle(LauncherSteadyButtonStyle(disabledOpacity: 1)).controllerRingOnCheckmark()
+        .disabled(disabled).opacity(!disabled || steady || (why != nil && look == .installed) ? 1 : why != nil ? 0.35 : 0.225)   // 已安装的绿勾是现状，不变淡
+        .onHover { hovered = $0 }
+        .launcherTooltip(tip, content: why)
         .controllerID(id).accessibilityIdentifier(id)
         .accessibilityLabel(spoken).accessibilityValue(tip).accessibilityAddTraits(look == .on ? .isSelected : [])
     }
@@ -448,8 +480,8 @@ private struct BatchBox<Title: View>: View {
     @ViewBuilder private var face: some View {
         if look == .installed {
             ZStack {
-                if hovered { LauncherCheckmark(false) }
-                Image(systemName: "checkmark").font(.system(size: hovered ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.button, weight: .bold)).foregroundStyle(LauncherPalette.ready)
+                if hovered, !disabled { LauncherCheckmark(false) }
+                Image(systemName: "checkmark").font(.system(size: hovered && !disabled ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.button, weight: .bold)).foregroundStyle(LauncherPalette.ready)
             }
             .frame(width: 16, height: 16)
         } else { LauncherCheckmark(look != .empty, mixed: look == .mixed) }
@@ -487,10 +519,11 @@ private struct BatchBox<Title: View>: View {
     }
 }
 
-/// 批量页底栏最左边的存放位置：没有外框，整段可点。放不下时依次缩路径、收掉名称、只留图标和剩余空间
+/// 批量页底栏左边：存放位置（没有外框，整段可点）和各做几款。放不下时先收掉剩余空间、缩路径、收掉名称，还不够再收掉款数（开始按钮的提示里还有）
 private struct BatchLocationButton: View {
     @ObservedObject var model: S2ArmLauncherModel
     let language: String
+    var sum = ""
     @EnvironmentObject var loc: Localizer
     @State private var hovered = false
     private enum PathRoom { case full, short, none }
@@ -505,11 +538,24 @@ private struct BatchLocationButton: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            button(title: true, path: .full); button(title: true, path: .short); button(title: false, path: .short); button(title: false, path: .none)
+            line(title: true, path: .full, free: true, sum: true)
+            line(title: true, path: .full, free: false, sum: true); line(title: true, path: .short, free: false, sum: true); line(title: false, path: .short, free: false, sum: true)
+            line(title: true, path: .full, free: false, sum: false); line(title: true, path: .short, free: false, sum: false); line(title: false, path: .short, free: false, sum: false)
+            line(title: false, path: .none, free: true, sum: false)
         }
     }
 
-    private func button(title: Bool, path room: PathRoom) -> some View {
+    private func line(title: Bool, path: PathRoom, free: Bool, sum shown: Bool) -> some View {
+        HStack(spacing: 0) {
+            button(title: title, path: path, free: free)
+            Spacer(minLength: LauncherTheme.Space.large)
+            if shown, !sum.isEmpty {
+                Text(sum).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize().accessibilityIdentifier("batch.sum")
+            }
+        }
+    }
+
+    private func button(title: Bool, path room: PathRoom, free showsFree: Bool) -> some View {
         let menu = StorageLocationMenu(model: model, language: language, loc: loc, selection: model.batchLocation) { model.batchLocation = $0 }
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Focus.plainRadius, style: .continuous)
         return LauncherDropdown(options: menu.options, selection: model.batchLocation, label: menu.x("title") + "，" + path + (free.map { "，" + $0 } ?? ""), face: AnyView(
@@ -521,7 +567,7 @@ private struct BatchLocationButton: View {
                 case .short: Text(path).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.middle).frame(minWidth: Self.leastPath, idealWidth: Self.leastPath)
                 case .none: EmptyView()
                 }
-                if let free { Text(free).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).monospacedDigit().fixedSize() }
+                if showsFree || room == .none, let free { Text(free).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).monospacedDigit().fixedSize() }
                 Image(systemName: "chevron.down").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).foregroundStyle(LauncherTheme.Colors.secondary)
             }
             .frame(height: 20)

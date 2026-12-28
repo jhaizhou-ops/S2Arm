@@ -477,16 +477,18 @@ public struct AppleAccount: Equatable, Sendable {
     public let account: String
     public let team: String
     public let teamName: String
+    /// 免费团队；nil = 不知道，界面不写
+    public let free: Bool?
     public let enabled: Bool
     /// 苹果刚拒收过，还要等几秒才能再登录；这次没有送出。0 = 不用等
     public let wait: Int
     public var signedIn: Bool { !account.isEmpty }
-    public init(account: String = "", team: String = "", teamName: String = "", enabled: Bool = true, wait: Int = 0) {
-        self.account = account; self.team = team; self.teamName = teamName; self.enabled = enabled; self.wait = wait
+    public init(account: String = "", team: String = "", teamName: String = "", free: Bool? = nil, enabled: Bool = true, wait: Int = 0) {
+        self.account = account; self.team = team; self.teamName = teamName; self.free = free; self.enabled = enabled; self.wait = wait
     }
     init(result r: [String: Any]) {
         self.init(account: r["account"] as? String ?? "", team: r["team"] as? String ?? "", teamName: r["teamName"] as? String ?? "",
-                  enabled: r["enabled"] as? Bool ?? true, wait: (r["wait"] as? NSNumber)?.intValue ?? 0)
+                  free: r["free"] as? Bool, enabled: r["enabled"] as? Bool ?? true, wait: (r["wait"] as? NSNumber)?.intValue ?? 0)
     }
 }
 

@@ -79,6 +79,28 @@ import S2ArmAppleAdapter
         XCTAssertEqual(s.step, .team); XCTAssertEqual(s.draft?.account, "new@example.com"); XCTAssertEqual(s.info?.account, "player@example.com")
     }
 
+    // ---- 新设备的默认 ----
+
+    /// 改了才能套用、套用了才存，请求里不带设备；也不问「手机上会多出一个 S2Arm」
+    func testNewDeviceDefaultIsSavedOnlyWhenApplied() async throws {
+        let f = try fixture(), m = f.model
+        f.runner.overrides["signingInfo"] = Self.fresh
+        m.openDefaultSigning()
+        let s = DeviceSigningState(model: m, target: try XCTUnwrap(m.signingFor))
+        s.load(); try await waitForUI { !s.loading && s.draft != nil }
+        let read = try XCTUnwrap(sent(f, "signingInfo").last)
+        XCTAssertEqual(read["default"] as? Bool, true); XCTAssertNil(read["device"])
+        XCTAssertFalse(s.changed)
+        s.draft?.team = "FGHIJ67890"; s.draft?.teamName = "Example Studio"
+        XCTAssertTrue(s.changed); XCTAssertFalse(s.moves); XCTAssertTrue(sent(f, "signingSet").isEmpty)
+        s.apply()
+        try await waitForUI { m.signingFor == nil }
+        let saved = try XCTUnwrap(sent(f, "signingSet").last)
+        XCTAssertEqual(saved["default"] as? Bool, true); XCTAssertNil(saved["device"]); XCTAssertEqual(saved["team"] as? String, "FGHIJ67890")
+    }
+
+    static let fresh = phone.merging(["device": "", "apps": [[String: Any]]()]) { $1 }
+
     // ---- 删除 ----
 
     /// 备份不成：停在哪一款、什么都没删；重试不跳过它，「仍然删除」才跳过这一款

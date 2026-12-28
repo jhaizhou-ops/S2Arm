@@ -45,6 +45,7 @@ import S2ArmAppleAdapter
             switch b {
             case .noPlatform: return .bad("没选平台")
             case .game(let why): return .bad(why)
+            case .originals: return .bad(game().map(S2ArmLauncherModel.requirementsText) ?? "找不到原件")
             case .keys: return .bad("还没放密钥：s2armctl keys <prod.keys>")
             case .busy: return .bad("有作业在跑：等它结束或 cancel 再来", code: 409)
             case .alreadyQueued: return .bad("这款已在出包或排队，没有新建任务：等它结束再发", code: 409)

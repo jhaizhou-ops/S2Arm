@@ -100,7 +100,8 @@ def save(private_root, batch):
 def options(raw, platforms):
     """一款自己的出法（都可以不带，旧批次文件和 Windows 启动器没有这几项）：
     sgrade = false 不带社区补丁与金手指；update = 先只补变了的部分、补不齐才整款重出的平台（只有 iPhone 有这条路）；
-    androidPackage = keep 沿用现有的包 / rebuild 重出；androidSerial = 安卓包出好传到哪台（空 = 不传），不带就用计划顶层那台"""
+    androidPackage = keep 沿用现有的包 / rebuild 重出；androidSerial = 安卓包出好传到哪台（空 = 不传），不带就用计划顶层那台；
+    rebuild = 以前出过、这次重做的平台，只给任务清单写「重新出包」用，不影响怎么出"""
     out = {"sgrade": False} if raw.get("sgrade") is False else {}
     if "iphone" in platforms and "iphone" in (raw.get("update") or []):
         out["update"] = ["iphone"]
@@ -109,6 +110,9 @@ def options(raw, platforms):
             out["androidPackage"] = raw["androidPackage"]
         if isinstance(raw.get("androidSerial"), str):
             out["androidSerial"] = raw["androidSerial"]
+    again = [p for p in platforms if p in (raw.get("rebuild") or [])]
+    if again:
+        out["rebuild"] = again
     return out
 
 
@@ -146,6 +150,10 @@ def append(batch, items, location=None):
         added = [p for p in new["platforms"] if p not in old["results"] or old["results"][p]["state"] not in ("pending", "running")]
         old["platforms"] = [p for p in PLATFORMS if p in old["platforms"] or p in added]
         old["results"].update({p: new["results"][p] for p in added})
+        again = [p for p in old["platforms"] if p in (new if p in added else old).get("rebuild", [])]
+        old.pop("rebuild", None)
+        if again:
+            old["rebuild"] = again
         for key, platform in (("update", "iphone"), ("androidPackage", "android"), ("androidSerial", "android")):   # 新排的平台按新选的出，已经排着的不改
             if platform in added:
                 old.pop(key, None)

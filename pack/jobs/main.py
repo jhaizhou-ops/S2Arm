@@ -37,6 +37,7 @@ import diag_upload
 import downstream
 import embedded
 import export_plan
+import game_delete
 import host_update
 import install
 import tvos
@@ -44,6 +45,7 @@ import ipa
 import layout
 import patches
 import library
+import relink
 import winproc
 import saves
 import save_previous
@@ -159,8 +161,8 @@ def _run_request(request_path, *, context_class=Context, operation_overrides=Non
                 c.emit("heartbeat")
     threading.Thread(target=supervise, daemon=True).start()
     operations = {"preflight": toolchain.preflight, "prepareEngine": toolchain.prepare, "downloadMetal": toolchain.download_metal, "downloadIosPlatform": toolchain.download_ios_platform,
-                  "setup": library.setup, "keys": library.keys, "import": library.import_games,
-                  "catalog": library.catalog, "customize": library.customize, "remove": library.remove, "delete": library.delete, "clean": library.clean,
+                  "setup": library.setup, "keys": library.keys, "import": library.import_games, "relink": relink.relink,
+                  "catalog": library.catalog, "customize": library.customize, "remove": library.remove, "delete": library.delete, "deletePlan": game_delete.plan, "clean": library.clean,
                   "spaceSurvey": library.space_survey, "spaceFree": library.space_free, "storageOverview": sizes.overview,
                   "phoneSaves": install.phone_saves,
                   "phoneSaveBackup": install.backup_phone_save,

@@ -42,6 +42,8 @@ struct FreeSpaceView: View {
     private var game: GameSummary? { model.games.first { $0.id == gameID } }
     private var space: GameSpace? { model.space?.gameId == gameID ? model.space : nil }
     private var total: Int64 { space?.bytes(of: chosen) ?? 0 }
+    /// 正在删、或刚删完的这一款；别款的不在这页显示
+    private var run: S2ArmLauncherModel.SpaceRun? { model.spaceRun?.gameID == gameID ? model.spaceRun : nil }
     private var canFree: Bool { !chosen.isEmpty && total > 0 && !model.busy && !model.spaceFreeing && !model.spaceLoading }
 
     var body: some View {
@@ -53,9 +55,21 @@ struct FreeSpaceView: View {
                                      game: overviewMode ? loc.t("home.group.all") : game?.name ?? space?.name ?? picked?.name ?? gameID)
                 Spacer(minLength: 12)
                 if model.spaceFreeing, let note = model.lockWaitNote { Text(loc.backend(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary) }
-                if let error = model.spaceError { LauncherSheetStatus(text: loc.t(space == nil ? "sheet.status.read" : "sheet.status.free"), reason: error, hint: model.hints[error] ?? "", id: "space.status") }
-                else if let freed = model.spaceFreed { LauncherSheetStatus(text: String(format: loc.t("s2arm.space.freed"), Self.size(freed)), ok: true, id: "space.status") }
-                else if model.spaceLoading || model.spaceFreeing || model.overviewLoading { LauncherSpinner() }
+                if overviewMode {
+                    if model.overviewLoading {
+                        let step = model.overviewStep
+                        LauncherSheetProgress(text: step.map { fill("storage.counting", $0.index, $0.count) } ?? storage("loading"), value: step.map { Double($0.index) / Double(max(1, $0.count)) }, id: "space.status")
+                    } else if let error = model.overviewError {
+                        LauncherSheetStatus(text: loc.t("sheet.status.count"), reason: error, hint: model.hints[error] ?? "", id: "space.status")
+                    }
+                }
+                else if let run, run.running {
+                    LauncherSheetProgress(text: fill("space.deleting", min(run.index, run.parts.count), run.parts.count), value: Double(run.index) / Double(max(1, run.parts.count)), id: "space.status")
+                }
+                else if let run, !run.failed.isEmpty { LauncherSheetStatus(text: fill("space.failed", run.failed.count), reason: run.reason, hint: model.hints[run.reason] ?? "", id: "space.status") }
+                else if let error = model.spaceError { LauncherSheetStatus(text: loc.t(space == nil ? "sheet.status.read" : "sheet.status.free"), reason: error, hint: model.hints[error] ?? "", id: "space.status") }
+                else if let run { LauncherSheetStatus(text: String(format: loc.t("s2arm.space.freed"), Self.size(run.freed)), ok: true, id: "space.status") }
+                else if model.spaceLoading { LauncherSpinner() }
             }
             // 切换单独一行，与页头和内容左对齐。两段都是固定的短词，不放游戏名。
             if tabbed {
@@ -79,13 +93,7 @@ struct FreeSpaceView: View {
                                         CardRow(loc.backend(part.title), detail: ["android", "shaders"].contains(part.id) ? loc.t("s2arm.space.\(part.id).detail") : loc.backend(part.rebuild),
                                                 accessory: part.id == "android" ? AnyView(LauncherInfoTip(text: loc.t("s2arm.space.android.info"), id: "space.android.info",
                                                                                                                           content: LauncherTipContent(title: loc.backend(part.title), note: loc.t("s2arm.space.android.info")))) : nil) {
-                                            HStack(spacing: 12) {
-                                                Text(Self.size(part.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit()
-                                                    .foregroundStyle(part.bytes > 0 ? .primary : .secondary)
-                                                Toggle("", isOn: binding(part.id)).toggleStyle(PadToggleStyle(.checkbox)).labelsHidden()
-                                                    .disabled(part.bytes == 0 || model.spaceFreeing)
-                                                    .accessibilityLabel(loc.backend(part.title))
-                                            }
+                                            trailing(part)
                                         }
                                         if part.id != space.parts.last?.id { CardDivider() }
                                     }
@@ -130,8 +138,16 @@ struct FreeSpaceView: View {
                     }
                 } else if !overviewMode {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(String(format: loc.t("s2arm.space.total"), Self.size(total))).font(LauncherTheme.TypeStyle.section).monospacedDigit()
-                        Text(loc.t("s2arm.space.warn")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(chosen.isEmpty ? LauncherTheme.Colors.secondary : LauncherPalette.danger)   // 选了要删的才标红
+                        if let run, run.running {
+                            Text(fill("space.total.deleting", Self.size(run.total))).font(LauncherTheme.TypeStyle.section).monospacedDigit().launcherProcessing()
+                            Text(loc.t("space.leave")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary)
+                        } else if retry {
+                            Text(String(format: loc.t("s2arm.space.freed"), Self.size(run?.freed ?? 0))).font(LauncherTheme.TypeStyle.section).monospacedDigit()
+                            Text(loc.t("space.retry.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary)
+                        } else {
+                            Text(String(format: loc.t("s2arm.space.total"), Self.size(total))).font(LauncherTheme.TypeStyle.section).monospacedDigit()
+                            Text(loc.t("s2arm.space.warn")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(chosen.isEmpty ? LauncherTheme.Colors.secondary : LauncherPalette.danger)   // 选了要删的才标红
+                        }
                         if model.busy { Text(loc.t("s2arm.space.busy")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary) }
                     }
                 }
@@ -144,8 +160,13 @@ struct FreeSpaceView: View {
                 }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back, focused: !overviewMode && !savesMode).controllerID("space.close")
                 if !overviewMode, !savesMode {
-                    Button { confirming = true } label: { Label(loc.t("s2arm.space.free"), systemImage: "trash") }
-                        .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(!canFree).controllerShortcut(.rightTrigger)
+                    if retry, let run {
+                        Button { model.freeSpace(gameID, parts: Set(run.failed)) } label: { Label(loc.t("space.retry"), systemImage: "arrow.clockwise") }
+                            .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(model.busy || model.spaceFreeing).controllerShortcut(.rightTrigger).controllerID("space.retry")
+                    } else {
+                        Button { confirming = true } label: { Label(loc.t("s2arm.space.free"), systemImage: "trash") }
+                            .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(!canFree).controllerShortcut(.rightTrigger)
+                    }
                 }
             }
         }
@@ -180,8 +201,36 @@ struct FreeSpaceView: View {
 
     private func storage(_ id: String) -> String { BackendText.launcherText("storage." + id, language: loc.lang.sharedCode) }
 
+    private func fill(_ key: String, _ values: any CustomStringConvertible...) -> String {
+        values.enumerated().reduce(loc.t(key)) { $0.replacingOccurrences(of: "{\($1.offset)}", with: $1.element.description) }
+    }
+
+    /// 有没删完的，而且没有另外勾选：主按钮只重试没删完的
+    private var retry: Bool { run?.running == false && run?.failed.isEmpty == false && chosen.isEmpty }
+
+    /// 一项右边：平常是大小和勾选框；正在删、删好了、没删完各写各的。全部删完就回到大小（0 KB）
+    @ViewBuilder private func trailing(_ part: SpacePart) -> some View {
+        let state = run.flatMap { $0.running || !$0.failed.isEmpty ? $0.steps[part.id] : nil }, bytes = Self.size(run?.bytes[part.id] ?? part.bytes)
+        switch state {
+        case .deleting: HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(fill("space.row.deleting", bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing() }
+        case .done: outcome(fill("space.row.deleted", bytes), "checkmark", LauncherPalette.ready)
+        case .failed: outcome(loc.t("space.row.failed"), "exclamationmark.triangle", LauncherPalette.danger)
+        case nil:
+            HStack(spacing: 12) {
+                Text(Self.size(part.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit()
+                    .foregroundStyle(part.bytes > 0 ? .primary : .secondary)
+                Toggle("", isOn: binding(part.id)).toggleStyle(PadToggleStyle(.checkbox)).labelsHidden()
+                    .disabled(part.bytes == 0 || model.spaceFreeing)
+                    .accessibilityLabel(loc.backend(part.title))
+            }
+        }
+    }
+    private func outcome(_ text: String, _ symbol: String, _ color: Color) -> some View {
+        Label(text, systemImage: symbol).font(LauncherTheme.TypeStyle.detail).monospacedDigit().labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small)).foregroundStyle(color)
+    }
+
     private func binding(_ id: String) -> Binding<Bool> {
-        Binding(get: { chosen.contains(id) }, set: { on in if on { chosen.insert(id) } else { chosen.remove(id) } })
+        Binding(get: { chosen.contains(id) || run?.running == true && run?.parts.contains(id) == true }, set: { on in if on { chosen.insert(id) } else { chosen.remove(id) } })
     }
 
     /// 勾选的几项（显示名）+「直接删除、不能撤销」。

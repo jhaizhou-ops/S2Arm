@@ -47,6 +47,8 @@ struct ExportRun: Equatable {
         var installReason: String? = nil
         var installSerial: String? = nil
     }
+    /// 这几个平台以前都出过，这次是重做
+    var rebuild = false
     var platforms: [ExportPlatform]
     /// 正在做的那个平台（platforms 的下标）。
     var index = 0
@@ -68,11 +70,14 @@ struct ExportIncomplete: Error {}
 /// 出包页底栏「为什么还不能出包」。
 enum ExportBlocker: Equatable {
     case noPlatform, game(String), keys, busy
+    /// 原件不在、也没有解包可用。sure = 刚核对过确实不在；还在核对、核对不出来时不停用
+    case originals([MissingFile], sure: Bool)
     /// 这款已在出包或排队（同一款再点一次 / 控制口重发）：原先静默当成功、什么也不做，控制口回 ok 却没建任务
     case alreadyQueued
     /// 挡不挡开始：缺文件 / 缺 keys 只提示、不挡（v0.3.1 维护者「拿不准不停」）——这两项来自游戏库读数，可能是旧的（刚插上盘、刚导入 keys），
-    ///   出包作业开头自己核（library.requirement_errors：找不到原件 input_missing、缺 prod.keys keys_missing），真缺才停、说清怎么办
-    var stopsStart: Bool { switch self { case .game, .keys: return false; default: return true } }
+    ///   出包作业开头自己核（library.requirement_errors：找不到原件 input_missing、缺 prod.keys keys_missing），真缺才停、说清怎么办。
+    ///   原件刚核对过确实不在的才挡：按下去只会开工再失败。打开出包页、切回窗口、外接盘接上或退出都会重新核对（checkOriginals），不靠旧读数
+    var stopsStart: Bool { switch self { case .game, .keys: return false; case .originals(_, let sure): return sure; default: return true } }
 }
 
 /// 正在跑 / 刚结束的一个作业（一局、出包、准备运行、装到 iPhone、导入、一键处理环境、换游戏库）。主槽 / 手机槽 / 游戏槽同一时刻各一个，按款作业槽可以几个（见 Slot）。
@@ -222,6 +227,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published private(set) var libraryOffline = false
     /// 库页上的列表是上次读到的快照（启动时先显示的，或这次刷新没成）：库页要标明，并在刷新失败时给重试（审计 P1-148）。
     @Published private(set) var showingSnapshot = false
+    /// 原件在不在是刚核对过的（checkOriginals 起到读完之间是 false；上次的快照不算）
+    @Published var originalsChecked = false
     /// 刷新没成、库页仍显示上次的列表：这时的失败原因（没能刷新提示用；第一次就没读成、列表是空的走欢迎页的报错）。
     var staleLibraryError: String? { showingSnapshot && !games.isEmpty ? libraryError : nil }
     @Published var selectedID: String?
@@ -479,7 +486,15 @@ public final class S2ArmLauncherModel: ObservableObject {
     ///   后端批次（pack/jobs/batch.py show 的结果，出包中途关掉启动器也在）；这批是不是正在一款接一款地出；放进来但认不出的
     @Published var batchShown = false
     @Published var batchDraft: [BatchRow] = []
+    /// 刚接回来的外接盘（批量页那一条绿字），过几秒收起
+    @Published var batchDrivesBack: [BatchDrive] = []
+    @Published var relink: RelinkRun?
+    var relinking: Task<Void, Never>?, relinkKey: UUID?
+    /// 换过位置才找回的，不是盘接回来了
+    var relocated: Set<String> = []
     @Published var batchLocation = ""
+    /// 「全部重新出包」：只管这一批，离开清单页就回到关
+    @Published var batchRebuild = false
     /// 清单页选的 iPhone / iPad、Apple TV（设备标识）：nil = 没动过，按缺省挑；"" = 不安装
     @Published var batchPhoneChoice: String?
     @Published var batchTVChoice: String?
@@ -585,18 +600,34 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published private(set) var spaceLoading = false
     @Published private(set) var spaceFreeing = false
     @Published private(set) var spaceError: String?
-    /// 上一次释放了多少（字节）；换一款或重新打开时清掉。
-    @Published private(set) var spaceFreed: Int64?
+    /// 一次释放：每一项到哪了、一共腾出多少。做完留着给标题写结果，换一款或关掉窗口时清掉；还在删的不清，关了窗口也继续
+    struct SpaceRun: Equatable {
+        let gameID: String, parts: [String], total: Int64
+        var steps: [String: SpaceStep.State] = [:], bytes: [String: Int64] = [:]
+        var index = 0, freed: Int64 = 0, running = true, reason = ""
+        var failed: [String] { parts.filter { steps[$0] == .failed } }
+    }
+    @Published private(set) var spaceRun: SpaceRun?
+    /// 每删完一项加一：读占用的作业拿它认出「读到的是删之前的」
+    private var spaceSteps = 0
     private var spaceGameID: String?
     /// 游戏库页顶部一条操作提示（删除游戏 / 清除缓存）：点下就有「正在…」，结束换成「已…」或失败原因；有别的作业在跑时说清楚在等什么
     struct LibraryNotice: Equatable { enum Kind { case running, done, failed, queued, waiting }; let kind: Kind; let key: String; let name: String; var detail: String = ""; var gameID: String? = nil; var action = "" }
     @Published var libraryNotice: LibraryNotice?
+    /// 删除窗口开在哪一款；各款删到哪了（窗口关掉照样记，再打开接着看）
+    @Published var deleteFor: GameSummary?
+    @Published var deleteRuns: [String: DeleteRun] = [:]
     /// 读不到设备列表的原因（targetDevice 的 connectedError / 探测出错）：出包页设备那一行显示它，而不是「把 iPhone 插上」
     @Published var deviceProbeError: String?
     // 存储总览（storageOverview，FreeSpaceView 的「总览」）
     @Published private(set) var overview: StorageOverview?
     @Published private(set) var overviewLoading = false
     @Published private(set) var overviewError: String?
+    /// 统计到第几款 / 一共几款
+    @Published private(set) var overviewStep: (index: Int, count: Int)?
+    @Published private(set) var overviewOrder: [String] = []
+    /// 统计途中释放空间扣过的几款：统计结果不能盖掉它们
+    private var freedWhileCounting: [String: GameSizes] = [:]
 
     let provider: S2ArmEngineProvider
     let controller: NS2LauncherController
@@ -648,6 +679,7 @@ public final class S2ArmLauncherModel: ObservableObject {
             ? preferredXboxSocket
             : URL(fileURLWithPath: "/tmp/s2arm-xbox-gip-\(getuid()).sock")
         exportChoice = provider.settings.exportTargets
+        watchVolumes()
         // 启动首帧即先载入上次列表快照，避免先闪出加载占位页再切换成首页卡片排
         if let known = provider.library.lastKnownGames(), !known.isEmpty {
             games = known
@@ -851,6 +883,8 @@ public final class S2ArmLauncherModel: ObservableObject {
             switch result {
             case .success(let games):
                 self.games = games; self.libraryError = nil; self.showingSnapshot = false
+                self.originalsChecked = true; self.syncBatchOriginals()
+                self.offerPendingDeletes()
                 self.phoneUpdates = self.provider.library.phoneUpdates
                 self.phoneDevices = self.provider.library.phoneDevices
                 if !self.startupLoopsStarted {
@@ -989,53 +1023,118 @@ public final class S2ArmLauncherModel: ObservableObject {
     // ---- free space ----
 
     /// 读这款的占用（spaceSurvey）。换了一款先清掉上一款的。
-    func clearSpaceFreed() { spaceFreed = nil }
+    func clearSpaceFreed() { if !spaceFreeing { spaceRun = nil } }
 
+    /// 各款大小的显示顺序：占得最多的在前。统计途中不动（一款一款换数字时列不能一直跳），量完、删完才重排
+    private func sortOverview() { if let overview { overviewOrder = StorageOverviewSection.largestFirst(overview.games).map(\.id) } }
+
+    /// 存储总览：各款先用游戏清单里记着的大小（和「更多」菜单同一份），公共文件和各位置合计先用上次的，再一款一款换成新量的；存放位置和公共文件等全部量完
     func loadOverview() {
         guard !overviewLoading else { return }
-        overviewLoading = true; overviewError = nil
+        overviewLoading = true; overviewError = nil; overviewStep = nil; freedWhileCounting = [:]
+        overview = StorageOverview(locations: overview?.locations ?? [], shared: overview?.shared ?? [], games: games.map { .init(gameId: $0.id, name: $0.name, sizes: $0.sizes) })
+        sortOverview()
         Task {
-            do { overview = try await provider.space.overview() }
-            catch { overviewError = error.localizedDescription }
-            overviewLoading = false
+            do {
+                var done = try await follow({ [provider] in try await provider.space.overview(events: $0) }) { [weak self] event in
+                    guard let self, let step = StorageStep(event) else { return }
+                    overviewStep = (step.index, step.count)
+                    if let last = step.last { overview?.locations = last.locations; overview?.shared = last.shared }
+                    if let game = step.game { setSizes(game.id, freedWhileCounting[game.id] ?? game.sizes) }
+                }
+                for (id, sizes) in freedWhileCounting { if let i = done.games.firstIndex(where: { $0.id == id }) { done.games[i].sizes = sizes } }   // 统计途中删掉的，以扣过的为准
+                overview = done
+            } catch {
+                if overview?.counted != true { overview = nil }
+                overviewError = error.localizedDescription
+            }
+            overviewLoading = false; overviewStep = nil; sortOverview()
         }
     }
 
+    /// 起一个作业，途中的事件一条一条按顺序在主线程处理，全部处理完才回结果
+    func follow<T>(_ run: @escaping (EventSink) async throws -> T, _ each: (EngineEvent) -> Void) async throws -> T {
+        let (events, feed) = AsyncStream<EngineEvent>.makeStream()
+        let work = Task { defer { feed.finish() }; return try await run(EventSink { feed.yield($0) }) }
+        for await event in events { each(event) }
+        return try await work.value
+    }
+
+    /// 一款的大小换了：总览和游戏库里记的一起换，显示它的地方都跟着变
+    private func setSizes(_ gameID: String, _ sizes: GameSizes) {
+        if let i = overview?.games.firstIndex(where: { $0.id == gameID }) { overview?.games[i].sizes = sizes }
+        if let i = games.firstIndex(where: { $0.id == gameID }) { games[i].sizes = sizes }
+    }
+
     func loadSpace(_ gameID: String) {
-        if spaceGameID != gameID { spaceGameID = gameID; space = nil; spaceFreed = nil }
+        if spaceGameID != gameID { spaceGameID = gameID; space = nil; clearSpaceFreed() }
         spaceError = nil
         // 还在读上一款：读完按现在要的这款再读（原先直接返回，上一款的结果因游戏号对不上被丢，这一款永远读不出来，「释放」按钮一直灰着）
         guard !spaceLoading else { return }
+        if spaceFreeing, spaceRun?.gameID == gameID, space != nil { return }   // 正在删这一款：手上的数字跟着每一项扣，不用重读
         spaceLoading = true
+        let steps = spaceSteps
         Task {
             do {
                 let list = try await provider.space.survey(gameId: gameID)
-                if spaceGameID == gameID { space = list.first { $0.gameId == gameID } }
+                if spaceGameID == gameID, steps == spaceSteps { space = list.first { $0.gameId == gameID } }
             } catch {
                 if spaceGameID == gameID { spaceError = explain(error) }
             }
             spaceLoading = false
-            if let want = spaceGameID, want != gameID { loadSpace(want) }
+            // 换了一款，或者读的时候刚好删完一项（读到的是删之前的）：再读一次
+            if let want = spaceGameID, want != gameID || steps != spaceSteps { loadSpace(want) }
         }
     }
 
-    /// 删勾选的部件（spaceFree，直接删、不进废纸篓）。有作业在跑不让点；作业层拒绝（别的任务在用游戏库）显示它的原话。删完重读占用与游戏库。
     func freeSpace(_ gameID: String, parts: Set<String>) {
         guard !busy, !spaceFreeing, !parts.isEmpty, spaceGameID == gameID else { return }
-        spaceFreeing = true; spaceError = nil; spaceFreed = nil
-        // 按作业层部件顺序交
-        let ordered = (space?.parts.map(\.id) ?? []).filter { parts.contains($0) }
+        // 按作业层部件顺序交；重试时没删完的那项可能已经不在清单里（剩下的在中转里），照样交
+        let listed = (space?.parts.map(\.id) ?? []).filter { parts.contains($0) }, ordered = listed + parts.subtracting(listed).sorted()
+        spaceFreeing = true; spaceError = nil
+        spaceRun = SpaceRun(gameID: gameID, parts: ordered, total: space?.bytes(of: Set(listed)) ?? 0)
         Task {
-            var failed: String?
             do {
-                let freed = try await provider.space.free(gameId: gameID, parts: ordered, events: lockWaitSink())
-                if spaceGameID == gameID { spaceFreed = freed.freedBytes }
-            } catch { failed = explain(error) }
-            spaceFreeing = false; lockWaitNote = nil
-            loadSpace(gameID)
-            if let failed, spaceGameID == gameID { spaceError = failed }   // 重新读取会先清掉上一次的错误，没删成的原因留着
+                let freed = try await follow({ [provider] in try await provider.space.free(gameId: gameID, parts: ordered, events: $0) }) { [weak self] event in
+                    if event.ev == "progress" { self?.lockWaitNote = event.fields["phase"] as? String == "waiting_lock" ? event.message : nil }
+                    if let step = SpaceStep(event) { self?.lockWaitNote = nil; self?.apply(step, to: gameID) }
+                }
+                spaceRun?.freed = freed.freedBytes
+            } catch {
+                spaceRun?.reason = explain(error)
+                if spaceRun?.steps.isEmpty == true { spaceRun = nil }   // 一项都没开始（别的任务在用游戏库）
+                if spaceGameID == gameID { spaceError = explain(error) }
+            }
+            spaceFreeing = false; lockWaitNote = nil; spaceRun?.running = false
+            if spaceRun?.failed.isEmpty == false, let failed = spaceError {   // 没删完的那项还剩多少不知道：只重读这一款；原因留着
+                loadSpace(gameID); spaceError = failed
+            }
+            sortOverview()
             refresh()   // 删了 Mac 运行版本，这款要重新准备
-            if overview != nil { loadOverview() }
+        }
+    }
+
+    /// 整款删掉：总览里拿掉这一款，所在的盘当场扣，不等重新统计。后台还在删的（freeing）不加进剩余空间
+    func dropFromOverview(_ game: GameSummary, freed: Int64, freeing: Int64) {
+        overview?.games.removeAll { $0.id == game.id }
+        guard let i = overview?.locations.firstIndex(where: { $0.path == game.location.path }) else { return }
+        if let used = overview?.locations[i].usedBytes { overview?.locations[i].usedBytes = max(0, used - freed - freeing) }
+        if let free = overview?.locations[i].freeBytes { overview?.locations[i].freeBytes = free + freed }
+    }
+
+    /// 删完一项当场扣，不等重新统计
+    private func apply(_ step: SpaceStep, to gameID: String) {
+        guard spaceRun?.gameID == gameID else { return }
+        let before = spaceRun?.freed ?? 0
+        spaceRun?.steps[step.part] = step.state; spaceRun?.bytes[step.part] = step.bytes
+        spaceRun?.index = step.index; spaceRun?.freed = step.freedBytes
+        guard step.state != .deleting else { return }
+        spaceSteps += 1
+        if let sizes = step.sizes { setSizes(gameID, sizes); if overviewLoading { freedWhileCounting[gameID] = sizes } }
+        if let row = step.game, spaceGameID == gameID { space = row }
+        if let i = overview?.locations.firstIndex(where: { $0.path == step.location }) {
+            if let used = overview?.locations[i].usedBytes { overview?.locations[i].usedBytes = max(0, used - (step.freedBytes - before)) }
+            if let free = step.diskFreeBytes { overview?.locations[i].freeBytes = free }
         }
     }
 
@@ -1263,10 +1362,15 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     /// 现在不能出包的原因（nil = 能出）。顺序同旧启动器导出页：没勾平台 → 游戏缺文件 → 缺 keys → 有任务在跑。
     ///   环境不挡（剃刀 M4）：前端的检查结果可能是旧的（玩家在外面修好 Xcode 回来仍被挡），作业层开头自己校验环境、缺什么回真实原因
-    func exportBlocker(_ game: GameSummary, platforms chosen: [ExportPlatform]? = nil) -> ExportBlocker? {
+    func exportBlocker(_ game: GameSummary, platforms chosen: [ExportPlatform]? = nil, androidKeep: Bool? = nil) -> ExportBlocker? {
         let platforms = chosen ?? exportTargets
         if platforms.isEmpty { return .noPlatform }
         if deleting(game.id) { return .busy }
+        if !game.missingFiles.isEmpty {
+            if platforms == [.android], androidKeep == true { return nil }   // 只把现有的包推过去，用不到原件
+            // 安卓出过包、没说重出：作业层判没变就直接推，变了才要原件，所以不先挡
+            return .originals(game.missingFiles, sure: originalsChecked && !(platforms == [.android] && game.androidReady && androidKeep == nil))
+        }
         if !game.buildable { return .game(Self.requirementsText(game)) }
         if game.needsKeys, provider.library.keysReady == false { return .keys }
         // 别的出包在跑可以排队（出包锁 .produce.lock 一次一个）；手机槽（装机等）在跑不挡出包。
@@ -1284,7 +1388,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     @discardableResult
     func export(_ game: GameSummary, platforms chosen: [ExportPlatform]? = nil, deviceTarget: [String: Any]? = nil, spaceOverride: Bool = false, location: String? = nil,
                 mode: String? = nil, androidSerial: String? = nil, androidKeep: Bool? = nil) -> ExportBlocker? {
-        if let blocker = exportBlocker(game, platforms: chosen), blocker.stopsStart { return blocker }
+        if let blocker = exportBlocker(game, platforms: chosen, androidKeep: androidKeep), blocker.stopsStart { return blocker }
         // 这款有下游深度方案、玩家还没选过、这次要出 iPhone：先问一次（选完 chooseDownstream 接着导出）。选过就照选的走，作业层按记下的选择分流
         // 明确沿用现有的包：不出包，不用问
         if androidKeep != true, game.downstream != nil, game.downstream?.choice == nil,
@@ -2162,23 +2266,20 @@ public final class S2ArmLauncherModel: ObservableObject {
         libraryNotice = LibraryNotice(kind: .waiting, key: "s2arm.notice.waitBusy", name: busySession?.name ?? "", detail: busySession?.kind.rawValue ?? "", action: action)
     }
 
-    /// 删这款（IPA / 资源包 / 中间产物 / 缓存；存档与原始游戏文件保留）。
+    /// 删这款（IPA / 资源包 / 中间产物 / 缓存）。存档与原始游戏文件缺省保留，`options` 勾了的移到废纸篓。
     /// 这款还有任务在做或排着、或别的作业占着：排在最后，等它们都结束再删；`stopping`：先停下、取消那些任务
-    func deleteGame(_ game: GameSummary, stopping: Bool = false) {
+    func deleteGame(_ game: GameSummary, stopping: Bool = false, options: DeleteOptions = .init(), bytes: Int64 = 0) {
+        if stopping { deleteRuns[game.id] = DeleteRun(game: game, options: options, bytes: bytes) }   // 窗口留着，等任务停下来
         if stopping { gameTasks(game.id).sorted { $0.state == .queued && $1.state != .queued }.forEach { endTask($0.id) } }
-        if waitsToDelete(game.id) { queueDelete(game); return }
+        if waitsToDelete(game.id) { queuedDeleteOptions[game.id] = options; queueDelete(game); return }
         dropLeftovers(game.id)
-        failAction(nil, game: nil)
-        libraryNotice = LibraryNotice(kind: .running, key: "s2arm.notice.delete", name: game.name)
-        start(.delete, game: game, name: game.name) { [weak self] sink in
-            try await self?.provider.deleteGame(game.id, events: sink)
-            if self?.selectedID == game.id { self?.selectedID = nil }
-            return nil
-        }
+        runDelete(DeleteRun(game: game, options: options, bytes: max(bytes, deleteRuns[game.id]?.bytes ?? 0)), game: game)
     }
 
     /// 点了删、还轮不到的：等这款的任务都结束就删（游戏号 → 点删除时的那款）
     @Published private(set) var queuedDeletes: [String: GameSummary] = [:]
+    /// 排着的那几款点删除时勾了什么
+    private var queuedDeleteOptions: [String: DeleteOptions] = [:]
 
     /// 排进去（同一款再点不重复排），顶部那条提示说「出完包就删」、带取消
     private func waitsToDelete(_ id: String) -> Bool { !gameTasks(id).isEmpty || packHolds(id) || gameJobHeld(id) }
@@ -2197,7 +2298,8 @@ public final class S2ArmLauncherModel: ObservableObject {
         cancelQueuedDelete(id)
     }
     func cancelQueuedDelete(_ id: String) {
-        queuedDeletes[id] = nil
+        queuedDeletes[id] = nil; queuedDeleteOptions[id] = nil
+        if deleteRuns[id]?.steps.isEmpty == true { deleteRuns[id] = nil }
         guard libraryNotice?.kind == .queued else { return }
         libraryNotice = queuedDeletes.values.first.map { LibraryNotice(kind: .queued, key: "s2arm.notice.delete", name: $0.name, gameID: $0.id) }
     }
@@ -2207,7 +2309,8 @@ public final class S2ArmLauncherModel: ObservableObject {
         guard let game = queuedDeletes.values.first(where: { !waitsToDelete($0.id) }) else { return }
         queuedDeletes[game.id] = nil
         if libraryNotice?.kind == .queued { libraryNotice = nil }   // 让正常删除 / 拒绝的提示接上这一条
-        deleteGame(games.first { $0.id == game.id } ?? game)
+        let options = queuedDeleteOptions.removeValue(forKey: game.id) ?? .init()
+        deleteGame(games.first { $0.id == game.id } ?? game, options: options)
     }
 
     /// 改名字 / 换封面（nil 不动，空字符串恢复默认）：很快，不进作业页，失败写在出包页上。
@@ -2464,8 +2567,9 @@ public final class S2ArmLauncherModel: ObservableObject {
         if session.isPhoneJob || (session.kind == .export && !installAfterQueue.isEmpty) { Task { pumpQueue() } }   // 手机作业结束：排着的装机 / 等它的出包接上   // 导出模式出完包排了导出（runExport / exportSink）
         if case .side = slot { Task { pumpQueue() } } else if slot == .main, Self.sideKinds.contains(session.kind) || session.kind == .downloadIosPlatform { Task { pumpQueue() } }   // 按款作业槽的删 / 搬做完：主槽那单出包结束时没接上的下一单（等它）接着出
         if [.delete, .clearCache].contains(session.kind), let n = libraryNotice, n.kind == .running {   // 删除 / 清缓存的结果写进游戏库页顶部那条提示
-            libraryNotice = LibraryNotice(kind: state == .completed ? .done : .failed, key: n.key, name: n.name,
-                                          detail: state == .completed ? "" : (session.message.isEmpty ? JobOutcome.interruptedMessage : session.message))
+            libraryNotice = session.kind == .delete && session.gameID != nil ? deleteNotice(session, state) :
+                LibraryNotice(kind: state == .completed ? .done : .failed, key: n.key, name: n.name,
+                              detail: state == .completed ? "" : (session.message.isEmpty ? JobOutcome.interruptedMessage : session.message))
         }
         if batchWaiting || !tvAfterPack.isEmpty { Task { pumpQueue() } }
         // 一局结束：开了 iCloud 存档就上传这局的进度（失败写在出包页错误行上，本地存档不动）

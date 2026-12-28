@@ -1377,6 +1377,25 @@ import S2ArmAppleAdapter
         }
     }
 
+    /// 批量页的搜索框用手柄确认要打开屏幕键盘。旧写法向环境要导航物件、又没人提供，一按就闪退
+    func testBatchSearchOpensTheScreenKeyboardFromAController() async throws {
+        let fixture = try SettingsFixture()
+        defer { fixture.remove() }
+        let model = fixture.model, pad = model.gamepad
+        model.batchDraft = [BatchRow(id: "a", name: "示例")]
+        let page = BatchExportView(model: model, covers: CoverCache(), uiLanguage: "zh").environment(\.padControls, pad).frame(width: 1200, height: 720)
+        let (_, window) = try await render(AnyView(page), fixture: fixture, language: .zh)
+        defer { window.close() }
+        pad.source.controllers = { [] }
+        pad.attach(window)
+        defer { pad.detach() }
+        try await waitUntil { pad.controlTargets(in: window).contains { $0.id == "home.search" } }
+        pad.focus("home.search"); pad.handle(.confirm)
+        let keyboard = try XCTUnwrap(pad.keyboard)
+        keyboard.value = "示例"
+        keyboard.close(apply: true)
+    }
+
     func testHomeSearchDismissesOutsideClicksAndFocusLossWithoutClearingTheQuery() async throws {
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
@@ -3026,6 +3045,13 @@ final class SettingsRunner: JobProcessRunner {
                 "kept": [["id": "saves", "bytes": 12_000_000], ["id": "logs", "bytes": 3_400_000]]]]]
         }
         if let op = request["operation"] as? String, let fixed = overrides[op] { result = fixed }
+        let events = try (result["events"] as? [[String: Any]] ?? []).map { try JSONSerialization.data(withJSONObject: ["schema": 1, "taskId": request["taskId"] ?? "", "message": ""].merging($0) { $1 }) }
+        if result["stays"] as? Bool == true {   // 发完这几条就停住（出「进行中」的图），按取消才退
+            let handle = Handle()
+            handle.stopped = { DispatchQueue.main.async { onExit(130) } }
+            DispatchQueue.main.async { events.forEach(onLine) }
+            return handle
+        }
         if let part = result["stayAt"] as? Double {   // 停在这个进度不结束（出「进行中」的图），按取消才退
             var event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "progress", "message": "", "done": Int(part * 100), "total": 100, "overall": part]
             event.merge(result["event"] as? [String: Any] ?? [:]) { _, given in given }
@@ -3043,7 +3069,7 @@ final class SettingsRunner: JobProcessRunner {
         let data = try JSONSerialization.data(withJSONObject: event)
         lock.withLock { pending += 1 }
         let before = try (result["event"] as? [String: Any]).map { try JSONSerialization.data(withJSONObject: ["schema": 1, "taskId": request["taskId"] ?? "", "type": "message", "message": ""].merging($0) { $1 }) }
-        DispatchQueue.main.async { if let before { onLine(before) }; onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
+        DispatchQueue.main.async { if let before { onLine(before) }; events.forEach(onLine); onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
         return Handle()
     }
 }

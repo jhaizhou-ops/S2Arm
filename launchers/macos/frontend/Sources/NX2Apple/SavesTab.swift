@@ -438,19 +438,37 @@ struct SaveRowBox: ViewModifier {
     }
 }
 
-/// 行尾 24 见方的图标按钮（文件夹、设置）
+/// 行尾 24 见方的图标按钮（文件夹、设置、删除一份备份）
 private struct SaveRowIcon: View {
     let symbol: String, title: String, id: String
+    /// 危险色：平常淡一档，指到或导航停在上面才全亮、垫一层同色的底，框也是这个颜色
+    var tint: Color? = nil
+    /// false = 先不画出来，旁白和导航照样找得到
+    var shown = true
+    /// 导航停在上面
+    var focused = false
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
     @State private var over = false
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).frame(width: 24, height: 24)
-                .foregroundStyle(over && enabled ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).opacity(shown ? 1 : 0)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Radius.small, outset: 2).controllerID(id)
+        .controllerButtonStyle(SaveRowIconStyle(tint: tint, lit: (over || focused) && enabled)).controllerID(id)
         .opacity(enabled ? 1 : 0.4).onHover { over = $0 }.launcherTooltip(title).accessibilityLabel(title)
+    }
+}
+private struct SaveRowIconStyle: ButtonStyle, PadRingShaped {
+    let tint: Color?
+    let lit: Bool
+    var padRingRadius: CGFloat { LauncherTheme.Radius.small }
+    var padRingOutset: CGFloat { 2 }
+    var padRingTint: Color? { tint }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.frame(width: 24, height: 24)
+            .foregroundStyle(tint.map { $0.opacity(lit ? 1 : 0.8) } ?? (lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary))
+            .background { if let tint, lit { RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous).fill(tint.opacity(configuration.isPressed ? 0.3 : 0.18)) } }
+            .contentShape(Rectangle())
     }
 }
 
@@ -515,7 +533,7 @@ private struct SavePlaceRow<Actions: View>: View {
 }
 
 /// 一份备份：平常右边写大小，指到或导航停在这一行换成垃圾桶；选取时整列是一个勾选项
-private struct SaveBackupRow: View {
+struct SaveBackupRow: View {
     static let height: CGFloat = 32
     static func controlID(_ id: SavesTab.Row.ID) -> String { "saves.row." + (id.mac ? "mac." : "phone.") + id.backup }
     @EnvironmentObject var loc: Localizer
@@ -531,28 +549,46 @@ private struct SaveBackupRow: View {
     @State private var focused = false
     @FocusState private var key: Bool
 
+    private var landed: Bool { over || focused || key }
+    private var spoken: String { [title, row.tag].filter { !$0.isEmpty }.joined(separator: " · ") }
+
     var body: some View {
-        let landed = over || focused || key
-        Button(action: act) {
-            HStack(spacing: 0) {
-                Group { if let checked { LauncherCheckmark(checked) } else { Color.clear } }.frame(width: 16, height: 16)
-                Text(title).font(LauncherTheme.TypeStyle.detail).monospacedDigit().padding(.leading, LauncherTheme.Space.small)
-                if !row.tag.isEmpty { Text(row.tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail).padding(.leading, LauncherTheme.Space.medium) }
-                Spacer(minLength: LauncherTheme.Space.small)
-                ZStack(alignment: .trailing) {
-                    Text(FreeSpaceView.size(row.bytes)).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).opacity(landed && checked == nil && enabled ? 0 : 1)
-                    if checked == nil, enabled { Image(systemName: "trash").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).opacity(landed ? 1 : 0) }
+        Group { if let checked { pick(checked) } else { plain } }
+            .onHover { over = $0 }
+            .background { if let navigation { LauncherFocusWatch(navigation: navigation, id: Self.controlID(row.id), focused: $focused) } }
+    }
+
+    /// 选取时：整列一颗，点哪里都是勾选
+    private func pick(_ checked: Bool) -> some View {
+        Button(action: act) { words(checked).modifier(SaveRowBox(height: Self.height, lit: landed && enabled)) }
+            .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
+            .environment(\.padRingBox, PadRingBox(height: Self.height, leading: LauncherTheme.Space.small, trailing: LauncherTheme.Space.small))
+            .controllerID(Self.controlID(row.id)).focused($key).disabled(!enabled)
+            .accessibilityLabel(spoken).accessibilityValue(FreeSpaceView.size(row.bytes))
+            .accessibilityAddTraits(checked ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// 平常：这一列只是文字，点了没有反应；只有右边的垃圾桶会问要不要删
+    private var plain: some View {
+        words(nil).accessibilityElement(children: .ignore).accessibilityLabel(spoken).accessibilityValue(FreeSpaceView.size(row.bytes))
+            .modifier(SaveRowBox(height: Self.height))
+            .overlay(alignment: .trailing) {
+                if enabled {
+                    SaveRowIcon(symbol: "trash", title: loc.t("save.delete.short"), id: Self.controlID(row.id), tint: LauncherPalette.danger, shown: landed, focused: focused || key, action: act)
+                        .focused($key).accessibilityLabel(loc.t("save.delete.short") + " · " + title)
                 }
-                .fixedSize()
             }
-            .modifier(SaveRowBox(height: Self.height, lit: landed && enabled))
+    }
+
+    private func words(_ checked: Bool?) -> some View {
+        HStack(spacing: 0) {
+            Group { if let checked { LauncherCheckmark(checked) } else { Color.clear } }.frame(width: 16, height: 16)
+            Text(title).font(LauncherTheme.TypeStyle.detail).monospacedDigit().padding(.leading, LauncherTheme.Space.small)
+            if !row.tag.isEmpty { Text(row.tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail).padding(.leading, LauncherTheme.Space.medium) }
+            Spacer(minLength: LauncherTheme.Space.small)
+            Text(FreeSpaceView.size(row.bytes)).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).fixedSize()
+                .opacity(landed && checked == nil && enabled ? 0 : 1)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
-        .environment(\.padRingBox, PadRingBox(height: Self.height, leading: LauncherTheme.Space.small, trailing: LauncherTheme.Space.small))
-        .controllerID(Self.controlID(row.id)).focused($key).disabled(!enabled).onHover { over = $0 }
-        .background { if let navigation { LauncherFocusWatch(navigation: navigation, id: Self.controlID(row.id), focused: $focused) } }
-        .accessibilityLabel([checked == nil ? loc.t("save.delete.short") : "", title, row.tag].filter { !$0.isEmpty }.joined(separator: " · ")).accessibilityValue(FreeSpaceView.size(row.bytes))
-        .accessibilityAddTraits(checked == true ? [.isButton, .isSelected] : .isButton)
     }
 }
 

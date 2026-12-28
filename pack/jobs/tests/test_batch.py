@@ -201,6 +201,13 @@ class BatchCli(unittest.TestCase):
         self.assertEqual([i["gameId"] for i in got["batch"]["items"]], [B, C, A])
         self.assertEqual(got["batch"]["items"][2]["results"], {"mac": {"state": "pending"}})
 
+    def test_rebuilt_platforms_are_remembered(self):   # 任务清单靠它写「重新出包」；只记这一款要出的平台，接着加时按平台并
+        add = lambda *items: self.run_cli("append", "--json", json.dumps({"items": list(items)}))[1]["batch"]["items"]
+        items = add({"gameId": A, "platforms": ["iphone"], "rebuild": ["iphone", "mac"]}, {"gameId": B, "platforms": ["mac"]})
+        self.assertEqual((items[0]["rebuild"], items[1].get("rebuild")), (["iphone"], None))
+        self.assertEqual(add({"gameId": A, "platforms": ["android"]})[0]["rebuild"], ["iphone"])
+        self.assertEqual(sorted(add({"gameId": A, "platforms": ["iphone", "mac"], "rebuild": ["mac"]})[0]["rebuild"]), ["iphone", "mac"])
+
     def test_append_continues_a_paused_batch_and_keeps_own_location(self):
         self.run_cli("create", "--json", json.dumps({"items": [{"gameId": A, "platforms": ["iphone"]}, {"gameId": B, "platforms": ["iphone"]}], "location": "/a"}))
         self.run_cli("mark", "--game", A, "--platform", "iphone", "--state", "failed", "--code", "disk_full")

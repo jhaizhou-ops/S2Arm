@@ -278,7 +278,7 @@ package struct LauncherDropdownList: View {
     private func row(_ option: (value: String, label: String), index: Int) -> some View {
         let selected = option.value == selection
         return Button { choose(option.value) } label: {
-            Group { if compact { compactFace(option, selected: selected) } else {
+            Group { if compact { compactFace(option, selected: selected, lit: highlighted == index) } else {
             HStack(spacing: 8) {
                 if let artwork { artwork(option.value) }
                 else {
@@ -314,14 +314,14 @@ package struct LauncherDropdownList: View {
         .controllerPreferredFocus(selected)
     }
 
-    private func compactFace(_ option: (value: String, label: String), selected: Bool) -> some View {
+    private func compactFace(_ option: (value: String, label: String), selected: Bool, lit: Bool) -> some View {
         let mark = marks[option.value], other = option.value.hasPrefix("__")
         return HStack(spacing: 6) {
             Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).frame(width: 14).opacity(selected ? 1 : 0).accessibilityHidden(true)
             if let icon = mark?.icon { icon.frame(width: 14).accessibilityHidden(true) }
             (Text(option.label) + warning(option.value)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: LauncherTheme.Space.small)
-            if other { Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).foregroundStyle(LauncherTheme.Colors.secondary) }
+            if other { Image(systemName: "square.and.arrow.up").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary).accessibilityHidden(true) }
             else if let words = mark?.trailing { Text(words).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).fixedSize() }
         }
         .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.text)

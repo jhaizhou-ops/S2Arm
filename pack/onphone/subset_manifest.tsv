@@ -725,6 +725,7 @@
 文件	pack/jobs/errors.py
 文件	pack/jobs/export_plan.py
 文件	pack/jobs/filelock.py
+文件	pack/jobs/game_delete.py
 文件	pack/jobs/host_update.py
 文件	pack/jobs/impactor.py
 文件	pack/jobs/install.py
@@ -743,6 +744,7 @@
 文件	pack/jobs/program_pack.py
 文件	pack/jobs/programs.py
 文件	pack/jobs/progress_activity.py
+文件	pack/jobs/relink.py
 文件	pack/jobs/report.py
 文件	pack/jobs/rewrite_refresh.py
 文件	pack/jobs/save_formats.py

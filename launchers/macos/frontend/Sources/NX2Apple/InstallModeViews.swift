@@ -1,5 +1,5 @@
 // S2Arm（不是上游文件）：一键装到 iPhone 的签名身份（v0.3.0；11-15 维护者：导出不再是装法，游戏库「导出自签包」按钮常驻，设置里没有切换）。
-//   InstallModeCard：设置里的一张卡——一键装到 iPhone 用谁签名（Apple ID / 我的证书 / 自签，SignChoiceList）。0.6.0 Mac 的 Apple ID 是 S2Arm 自己登录的（登录面板），不看 Xcode。
+//   InstallModeCard：设置里的一张卡——一键装到 iPhone 用谁签名（Apple ID / 我的证书 / 自签，SigningMethods）。0.6.0 Mac 的 Apple ID 是 S2Arm 自己登录的（登录面板），不看 Xcode。
 //   AppleTVXcodeTeam：Apple TV 用的 Xcode 团队（引导项目 + 手填团队号），放在出包页 Apple TV 那一行下面。
 //   InstallModeLine：出包页一行只读签名身份 + 「更改」（打开设置）。
 //   PhoneUpdateButton：游戏库右上角「更新 iPhone 上的 S2Arm」（壳比本版旧才出现），有要重新出包的款先三选一。
@@ -15,12 +15,11 @@ private func ix(_ loc: Localizer, _ id: String) -> String { BackendText.launcher
 struct InstallModeCard: View {
     @ObservedObject var model: S2ArmLauncherModel
     @EnvironmentObject var loc: Localizer
-    @State private var managing = false
 
     @ViewBuilder var body: some View {
         CardGroup(loc.t("sign.default")) {
             CardRow(loc.t(way == .devCert ? "s2arm.sign.cert" : way == .external ? "exportsheet.sign.none.title" : "sign.mode.appleId"), detail: summary) {
-                Button(loc.t("sign.manage"), icon: "signature") { managing = true }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign.default")
+                Button(loc.t("sign.manage"), icon: "signature") { model.openDefaultSigning() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign.default")
             }
             CardDivider()
             // 免费签名到期提醒（11-20，缺省开）：游戏库顶部横幅点「×」即关，在这里重新打开
@@ -32,7 +31,7 @@ struct InstallModeCard: View {
             }
         }
         .onAppear { model.refreshInstallMode(silent: true); model.refreshDevCert(); model.refreshAppleAccount(); model.loadAppleTVs() }
-        .sheet(isPresented: $managing) { DefaultSigningSheet(model: model).environmentObject(loc) }
+        .background(Color.clear.signingSheet(model, host: "signDefault"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("env.installMode")
         if !phones.isEmpty || !model.appleTVs.isEmpty { devices.background(Color.clear.signingSheet(model, host: "settings")) }

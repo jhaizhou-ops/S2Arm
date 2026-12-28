@@ -49,6 +49,10 @@ extension S2ArmLauncherModel {
             guard let game = games.first(where: { $0.id.uppercased() == id.uppercased() }) else { continue }
             if let b = export(game, platforms: [.android], androidSerial: serial ?? "", androidKeep: keep) { blocked[game.id] = b }
         }
+        // 原件不在：同导出 iPhone（runExportPlan），带去出包页看原因
+        if let id = ids.compactMap({ id in blocked.first { $0.key.uppercased() == id.uppercased() } }).first(where: { if case .originals = $0.value { return true }; return false })?.key {
+            exportFor = id
+        }
         return blocked
     }
 

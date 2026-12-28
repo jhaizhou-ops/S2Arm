@@ -289,6 +289,65 @@ class Settings(PhoneCase):
             self.c.device_sign = "appleId"
             self.assertFalse(devcert.active(self.c))
 
+    def test_new_device_default_is_the_shared_choice(self):
+        self.ask(default=True, device=None)
+        got = signing.info(self.c)
+        self.assertEqual((got["mode"], got["account"], got["team"], got["apps"]), ("appleId", "a@example.com", T1, []))
+        self.ask(default=True, device=None, mode="appleId", account="b@example.com", team=T1, teamName="甲团队")
+        signing.apply(self.c)
+        s = self.on_disk()
+        self.assertEqual((s["selected_account"], s["accounts"]["b@example.com"]["team_id"], s["accounts"]["a@example.com"]), ("b@example.com", T1, self.store["accounts"]["a@example.com"]))
+        self.assertEqual((self.place / "accounts.json").stat().st_mode & 0o777, 0o600)
+        self.ask(default=True, device=None, mode="external", account=None, team=None)
+        signing.apply(self.c)
+        self.assertEqual(install.chosen_sign_mode(self.c), "external")
+
+    def test_new_device_default_refuses_what_cannot_be_used(self):
+        for sent, code in ((dict(mode="appleId", account="nobody@example.com", team=T1), "apple_not_signed_in"), (dict(mode="devCert", account=None, team=None), "devcert_missing")):
+            self.ask(default=True, device=None, **sent)
+            self.fails(signing.apply, code)
+        self.assertEqual(self.on_disk(), self.store)
+
+    def test_new_device_default_leaves_configured_devices_alone(self):
+        """自己设过的、只装过没设过的、设过还没更新的三台：换掉默认的账号、团队、签名方式，每一台要用的设置都不变"""
+        layout.save_device(self.c, "SET", dict(self.rec(), signing=dict(mode="appleId", account="a@example.com", team=T1, teamName="甲团队")))
+        layout.save_device(self.c, "WAITING", dict(self.rec(), signing=dict(mode="appleId", account="b@example.com", team=T2, teamName="乙团队")))
+        self.c.operation = "install"
+        look = lambda: [signing.wanted(self.c, layout.load_device(self.c, k), k) for k in (KEY, "SET", "WAITING")]
+        records = lambda: [layout.load_device(self.c, k) for k in (KEY, "SET", "WAITING")]
+        before, kept = look(), records()
+        self.ask(default=True, device=None, mode="appleId", account="b@example.com", team=T2, teamName="乙团队")
+        signing.apply(self.c)
+        self.assertEqual((look(), records()), (before, kept))
+        with patch.object(devcert, "store", return_value=dict(active=True, entries=dict(E={}), devices={devcert._udid("WAITING"): "E"})):
+            self.assertEqual(look()[1:], before[1:], "默认改成证书，设过的两台也不跟着换")
+
+    def test_installed_phone_keeps_its_team_after_the_default_changes(self):
+        self.ask(default=True, device=None, mode="appleId", account="a@example.com", team=T2, teamName="乙团队")
+        signing.apply(self.c)
+        W = install.win_install_mod(self.c)
+        self.addCleanup(W.impactor.use_team, None)
+        with patch.object(W, "team_arg", return_value=True), patch.object(W, "team_reachable", return_value=True), patch.object(W, "plumesign_path", return_value="/x/plumesign"):
+            signing.adopt(self.c, KEY)
+            self.assertEqual(install.keep_installed_team(self.c, W, KEY), T1)
+            layout.save_device(self.c, "NEW", {})
+            signing.adopt(self.c, "NEW")
+            install.keep_installed_team(self.c, W, "NEW")
+            self.assertEqual(W.impactor.selected_team(), T2, "新设备用默认的团队")
+
+    def test_signing_in_again_keeps_the_chosen_team(self):
+        was = signing.accounts(self.c)[1]
+        s = self.on_disk()
+        s["accounts"]["b@example.com"]["team_id"] = "CCCCCCCCCC"
+        atomic(self.place / "accounts.json", s)
+        with patch.object(signing, "list_teams", return_value=([dict(id="CCCCCCCCCC", name="丙"), dict(id=T2, name="乙团队")], None)):
+            signing.keep_team(self.c, was)
+        self.assertEqual(self.on_disk(), self.store)
+        atomic(self.place / "accounts.json", s)
+        with patch.object(signing, "list_teams", return_value=([dict(id="CCCCCCCCCC", name="丙")], None)):
+            signing.keep_team(self.c, was)
+        self.assertEqual(self.on_disk(), s, "已经进不去原来的团队：照登录后的")
+
     def test_adopt_does_nothing_off_the_mac(self):
         with patch.object(install, "host_platform", return_value="windows"):
             signing.adopt(self.c, KEY)

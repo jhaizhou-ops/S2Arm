@@ -69,7 +69,7 @@ struct CreditsSheet: View {
                 Spacer(minLength: 0)
                 Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerID("credits.close").controllerShortcut(.rightTrigger, .back)
-                    .controllerPreferredFocus(true)   // 打开时焦点先在这里：停在头像上名单就不走了
+                    .controllerPreferredFocus(true)   // 打开时焦点先在这里
             }
         }
         .onExitCommand { dismiss() }
@@ -91,11 +91,12 @@ struct CreditsSheet: View {
     }
 }
 
-/// 点头像先问一句，再用浏览器打开
+/// 点头像：看是谁、复制主页链接
 struct CreditsLinkSheet: View {
     @EnvironmentObject var loc: Localizer
     @Environment(\.dismiss) private var dismiss
     let person: CreditsPerson
+    @State private var copied = false
     var body: some View {
         VStack(spacing: 0) {
             LauncherSheetHeading(loc.t(person.link.hasPrefix("https://x.com/") ? "credits.ask.x" : "credits.ask.github")).launcherSheetHeader()
@@ -109,10 +110,10 @@ struct CreditsLinkSheet: View {
             .launcherSheetBody()
             LauncherSheetFooter {
                 Spacer(minLength: 0)
-                Button(loc.t("credits.ask.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
-                    .keyboardShortcut(.cancelAction).controllerID("credits.ask.cancel").controllerShortcut(.back)
-                Button(loc.t("credits.ask.open"), icon: "arrow.up.right.square") { URL(string: person.link).map { _ = NSWorkspace.shared.open($0) }; dismiss() }
-                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerID("credits.ask.open").controllerShortcut(.rightTrigger)
+                Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction).controllerID("credits.ask.close").controllerShortcut(.back)
+                Button(loc.t(copied ? "diag.copied" : "credits.ask.copy"), icon: copied ? "checkmark" : "doc.on.doc") { copied = SystemClipboard().write(person.link) }
+                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerID("credits.ask.copy").controllerShortcut(.rightTrigger)
             }
         }
         .onExitCommand { dismiss() }

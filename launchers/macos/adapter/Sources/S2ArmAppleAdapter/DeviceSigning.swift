@@ -65,9 +65,10 @@ public struct DeviceSigning: Equatable {
 }
 
 extension S2ArmEngineProvider {
-    /// online：向苹果问团队、现查手机上装了哪几个；不带只读本机，立刻有
+    /// online：向苹果问团队、现查手机上装了哪几个；不带只读本机，立刻有。`device` 空 = 新设备的默认
     public func signingInfo(device: String, tv: Bool = false, account: String? = nil, teamId: String? = nil, online: Bool) async throws -> DeviceSigning {
-        var extra: [String: Any] = ["device": device, "tv": tv, "online": online]
+        var extra: [String: Any] = ["tv": tv, "online": online]
+        if device.isEmpty { extra["default"] = true } else { extra["device"] = device }
         if let account { extra["account"] = account }
         if let teamId, !teamId.isEmpty { extra["teamId"] = teamId }
         return DeviceSigning(result: try await client.perform("signingInfo", extra: extra).result)
@@ -75,7 +76,8 @@ extension S2ArmEngineProvider {
 
     /// 套用 → 手机上的 S2Arm 要不要更新一次才换过去
     public func signingSet(device: String, tv: Bool = false, _ s: DeviceSigning) async throws -> Bool {
-        var extra: [String: Any] = ["device": device, "tv": tv, "mode": s.mode.rawValue]
+        var extra: [String: Any] = ["tv": tv, "mode": s.mode.rawValue]
+        if device.isEmpty { extra["default"] = true } else { extra["device"] = device }
         if s.mode == .appleId || tv { extra["account"] = s.account; extra["team"] = s.team; extra["teamName"] = s.chosen?.name ?? "" }
         if s.mode == .devCert, !s.cert.isEmpty { extra["cert"] = s.cert }
         return try await client.perform("signingSet", extra: extra).result["pending"] as? Bool == true

@@ -54,20 +54,23 @@ extension S2ArmLauncherModel {
     func openBatch(_ added: [String] = [], unrecognized: [ImportSource] = []) {
         let kept = batchShown ? Dictionary(uniqueKeysWithValues: batchDraft.filter(\.touched).map { ($0.id, $0) }) : [:]
         let first = added.compactMap { id in games.first { $0.id == id } }
+        let cells = batchCells()
         batchDraft = (first + games.filter { !added.contains($0.id) }).map { g in
             var row = kept[g.id] ?? BatchRow(id: g.id, name: g.name)
-            row.problem = !g.buildable ? Self.requirementsText(g) : (g.needsKeys && provider.library.keysReady == false) ? "keys" : nil
+            row.problem = batchProblem(g)
+            row.setOriginals(g.missingFiles, cells[g.id] ?? [:])
             if added.contains(g.id) { row.wanted = exportTargets.isEmpty ? [.ios] : Set(exportTargets) }
             return row
         }
         batchUnrecognized = unrecognized
         batchError = nil
-        if !batchShown { batchPhoneChoice = nil; batchTVChoice = nil }
+        if !batchShown { batchRebuild = false; batchPhoneChoice = nil; batchTVChoice = nil; relocated = []; if relink?.running != true { relink = nil } }
         fillBatchLocation()
         seedBatch()
         exportFor = nil
         batchShown = true
         refreshUpdateHints()
+        checkOriginals()
         Task { await refreshBatchPhones() }
     }
 
@@ -137,14 +140,14 @@ extension S2ArmLauncherModel {
     /// 按开始：先把要出的接到批次后面，再排好要装的；不用出包的直接去装。做什么在任务页看
     func startBatch() {
         guard !batchStarting else { return }
-        let cells = batchCells(), phone = batchPhoneTarget, tv = batchTVTarget
+        let cells = batchCells(), phone = batchPhoneTarget, tv = batchTVTarget, all = batchRebuild
         var items: [BatchItem] = [], installs: [(id: String, name: String, phone: Bool, tv: Bool, work: BatchWork)] = []
         for row in batchDraft where !batchLocked(row.id) {
             guard let c = cells[row.id] else { continue }
-            let work = row.work(c)
+            let work = row.work(c, all: all)
             guard !work.isEmpty else { continue }
             var item = BatchItem(id: row.id, name: row.name, platforms: work.pack.compactMap(Self.batchPlatform))
-            item.update = work.pack.contains(.ios) && c[.ios]?.stale == true
+            item.update = !all && work.pack.contains(.ios) && c[.ios]?.stale == true   // 要全部重做就不走只补变了的部分
             if work.install.contains(.android) {
                 item.androidSerial = androidPhone ?? ""
                 if !work.pack.contains(.android) { item.platforms.append("android"); item.androidPackage = "keep" }
@@ -240,6 +243,8 @@ extension S2ArmLauncherModel {
                 if let package = i.androidPackage { item["androidPackage"] = package }
             }
             if !sgradeOn(i.id) { item["sgrade"] = false }
+            let again = repacked(i)
+            if !again.isEmpty { item["rebuild"] = again }
             return item }
         let place = location ?? batchLocation
         guard let data = try? JSONSerialization.data(withJSONObject: ["items": rows, "location": place.isEmpty ? NSNull() : place] as [String: Any]),
@@ -248,6 +253,19 @@ extension S2ArmLauncherModel {
         guard state["batch"] != nil else { return state["error"] as? String ?? "建批次失败" }
         batchState = state
         return nil
+    }
+
+    /// 这一款里早就出过、这次重做的平台：批次记着，任务清单写「重新出包」。沿用现有 Android 包的不算
+    private func repacked(_ item: BatchItem) -> [String] {
+        guard let g = games.first(where: { $0.id.uppercased() == item.id.uppercased() }) else { return [] }
+        let packed = ["iphone": g.iphoneReady, "appletv": g.appleTvReady, "mac": g.playable, "android": g.androidReady && item.androidPackage == "rebuild"]
+        return item.platforms.filter { packed[$0] == true }
+    }
+
+    /// 要出的这几个平台是不是全都重做；有第一次出的就写「出包」。旧的批次记录没有这一项
+    static func batchRepacks(_ item: [String: Any], _ platforms: [String]) -> Bool {
+        let again = item["rebuild"] as? [String] ?? [], packs = platforms.filter { $0 != "android" || item["androidPackage"] as? String != "keep" }
+        return !packs.isEmpty && packs.allSatisfy(again.contains)
     }
 
     /// 不经过清单页直接出这几款（控制口、「更新并重新出」、整款重新出包）→ nil；没建成 → 原因（控制口 POST /batch 据此回 409，审计 P1-166）
@@ -272,7 +290,10 @@ extension S2ArmLauncherModel {
     private func extendBatchSession() {
         guard let gid = session?.gameID, session?.export != nil, let item = batchItems.first(where: { $0["gameId"] as? String == gid }) else { return }
         let platforms = (item["platforms"] as? [String] ?? []).compactMap(Self.exportPlatform)
-        if session?.export?.platforms != platforms { session?.export?.platforms = platforms }
+        if session?.export?.platforms != platforms {
+            session?.export?.platforms = platforms
+            session?.export?.rebuild = Self.batchRepacks(item, item["platforms"] as? [String] ?? [])
+        }
     }
 
     /// 按批次文件起出包编排作业（剃刀 H13，pack/jobs/export_plan.py）：下一个出谁、记账、磁盘满暂停、这台电脑出不了的平台都在作业层；
@@ -331,6 +352,7 @@ extension S2ArmLauncherModel {
         guard let item = batchItems.first(where: { $0["gameId"] as? String == gid }) else { return }
         var s = JobSession(kind: .export, gameID: gid, name: item["name"] as? String ?? gid)
         s.export = ExportRun(platforms: (item["platforms"] as? [String] ?? []).compactMap(Self.exportPlatform))
+        s.export?.rebuild = Self.batchRepacks(item, item["platforms"] as? [String] ?? [])
         s.device = batchSendDevice(item)
         session = s
     }
@@ -375,7 +397,7 @@ extension S2ArmLauncherModel {
     }
 
     /// 离开这一页：清单只是勾选，不留
-    func leaveBatch() { batchShown = false; batchDraft = []; batchUnrecognized = [] }
+    func leaveBatch() { batchShown = false; batchDraft = []; batchUnrecognized = []; batchDrivesBack = [] }
 
     /// 启动器刚打开：上次没出完的批次读回来（正在出的那款记成被打断、重新排队），出包页顶部提示继续
     func recoverBatch(_ done: @escaping () -> Void = {}) {

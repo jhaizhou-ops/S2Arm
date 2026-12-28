@@ -1,8 +1,14 @@
 import XCTest
+import LauncherPadBridge
+import TestPixels
+import NXCore
+import NXLauncher
+import NXModel
+@testable import SaveSync
 @testable import NX2AppleUI
 @testable import S2ArmAppleAdapter
 
-/// 批量出包/安装的勾选规则（N30）。期望照规格手写：绿勾点一下 = 重新安装，建议重做的先勾好，取消了就沿用现有的包
+/// 批量出包/安装的勾选规则（N30）。期望照规格手写：绿勾点一下 = 重新安装，建议重做的勾了就重做，开着全部重新出包就都重做
 final class BatchPickerTests: XCTestCase {
     private typealias Cells = [ExportPlatform: BatchCell]
     private func row(_ cells: Cells, wanted: Set<ExportPlatform> = []) -> BatchRow {
@@ -17,7 +23,6 @@ final class BatchPickerTests: XCTestCase {
         let cells: Cells = [.ios: BatchCell(device: true), .mac: BatchCell(mac: true)]
         var r = row(cells)
         XCTAssertTrue(r.picked.isEmpty); XCTAssertTrue(r.work(cells).isEmpty)
-        XCTAssertFalse(BatchRow.canRebuild(cells), "没有出好的包：没有重新出包这一格")
         r.set(.ios, true, cells); r.set(.mac, true, cells)
         XCTAssertEqual(r.work(cells), BatchWork(pack: [.ios, .mac], install: [.ios], kind: .pack))
         XCTAssertEqual(row(cells, wanted: [.ios]).picked, [.ios], "刚加入的先勾好上次的平台")
@@ -29,8 +34,7 @@ final class BatchPickerTests: XCTestCase {
         XCTAssertEqual(r.work(ready), BatchWork(pack: [], install: [.ios], kind: .install))
         let nowhere: Cells = [.ios: BatchCell(packed: true)]
         XCTAssertTrue(r.work(nowhere).isEmpty, "没选设备、又不重出：没事可做，不算进款数")
-        r.setRebuild(true, nowhere)
-        XCTAssertEqual(r.work(nowhere), BatchWork(pack: [.ios], install: [], kind: .pack))
+        XCTAssertEqual(r.work(nowhere, all: true), BatchWork(pack: [.ios], install: [], kind: .rebuild))
     }
 
     func testLatestTurnsIntoReinstall() {
@@ -38,54 +42,66 @@ final class BatchPickerTests: XCTestCase {
         var r = row(cells)
         XCTAssertEqual(latest.look, .installed); XCTAssertTrue(r.picked.isEmpty)
         r.set(.ios, true, cells)
-        XCTAssertFalse(r.rebuild); XCTAssertEqual(r.work(cells), BatchWork(pack: [], install: [.ios], kind: .install))
+        XCTAssertEqual(r.work(cells), BatchWork(pack: [], install: [.ios], kind: .install))
+        XCTAssertEqual(r.work(cells, all: true), BatchWork(pack: [.ios], install: [.ios], kind: .rebuild), "开着全部重新出包：绿勾也重做")
         r.set(.ios, false, cells); XCTAssertTrue(r.work(cells).isEmpty)
     }
 
     func testMacReadyMeansExportAgain() {
         let cells: Cells = [.mac: macReady, .ios: BatchCell(packed: true, device: true)]
         var r = row(cells)
-        r.set(.mac, true, cells); XCTAssertTrue(r.rebuild, "Mac 没有安装：点绿勾就是重出")
-        r.set(.ios, true, cells)
-        XCTAssertEqual(r.work(cells), BatchWork(pack: [.mac], install: [.ios], kind: .install), "自动勾上的重出不牵连别的平台")
-        r.set(.mac, false, cells); XCTAssertFalse(r.rebuild)
+        r.set(.mac, true, cells); r.set(.ios, true, cells)
+        XCTAssertEqual(r.work(cells), BatchWork(pack: [.mac], install: [.ios], kind: .rebuild), "Mac 没有安装：点绿勾就是重出，不牵连别的平台")
+        r.set(.mac, false, cells); XCTAssertEqual(r.work(cells), BatchWork(pack: [], install: [.ios], kind: .install))
     }
 
     func testOutdatedOnDeviceIsAnUpdate() {
         let cells: Cells = [.ios: outdated]
         var r = row(cells)
-        XCTAssertEqual(r.picked, [.ios]); XCTAssertFalse(r.rebuild)
+        XCTAssertEqual(r.picked, [.ios])
         XCTAssertEqual(r.work(cells), BatchWork(pack: [], install: [.ios], kind: .update))
         r.set(.ios, false, cells)
         XCTAssertEqual(cells[.ios]?.look, .update, "取消了，更新图标还在"); XCTAssertTrue(r.work(cells).isEmpty)
     }
 
-    func testStaleIsRebuiltByDefault() {
+    func testSwitchOffOnlyRedoesTheSuggested() {
         let cells: Cells = [.ios: staleOnDevice, .android: BatchCell(packed: true, old: true, device: true)]
         var r = row(cells)
-        XCTAssertTrue(r.rebuild); XCTAssertEqual(r.picked, [.ios, .android])
-        XCTAssertEqual(r.work(cells), BatchWork(pack: [.ios], install: [.ios, .android], kind: .update), "只重做建议重做的")
-        r.setRebuild(false, cells)
-        XCTAssertEqual(r.picked, [.android], "设备上已经是这一包：没有新东西可传；更旧的照装")
-        XCTAssertEqual(r.work(cells), BatchWork(pack: [], install: [.android], kind: .update))
-        r.setRebuild(true, cells)
         XCTAssertEqual(r.picked, [.ios, .android])
-        XCTAssertEqual(r.work(cells).pack, [.ios, .android], "玩家自己勾的：勾着的平台都重出")
+        XCTAssertEqual(r.work(cells), BatchWork(pack: [.ios], install: [.ios, .android], kind: .rebuild), "只重做建议重做的")
+        XCTAssertEqual(r.work(cells, all: true), BatchWork(pack: [.ios, .android], install: [.ios, .android], kind: .rebuild))
+        r.set(.ios, false, cells)
+        XCTAssertEqual(r.work(cells), BatchWork(pack: [], install: [.android], kind: .update))
     }
 
-    func testAutomaticRebuildFollowsThePlatforms() {
-        let cells: Cells = [.ios: staleOnDevice]
-        var auto = row(cells); auto.set(.ios, false, cells)
-        XCTAssertFalse(auto.rebuild); XCTAssertTrue(auto.work(cells).isEmpty)
-        var mine = row(cells); mine.setRebuild(false, cells); mine.setRebuild(true, cells); mine.set(.ios, false, cells)
-        XCTAssertTrue(mine.rebuild, "玩家自己勾的不动")
-        XCTAssertEqual(mine.work(cells), BatchWork(pack: [.ios], install: [], kind: .pack), "只重做，不安装")
+    /// 没勾的不动：建议重做的、出过的，开着全部重新出包也一样
+    func testUntickedIsLeftAlone() {
+        let cells: Cells = [.ios: BatchCell(packed: true, stale: true, device: true), .android: latest, .mac: macReady]
+        var r = row(cells)
+        XCTAssertTrue(r.picked.isEmpty); XCTAssertTrue(r.work(cells).isEmpty); XCTAssertTrue(r.work(cells, all: true).isEmpty)
+        r.set(.ios, true, cells); XCTAssertEqual(r.work(cells), BatchWork(pack: [.ios], install: [.ios], kind: .rebuild), "勾了才重做")
     }
 
-    func testRebuildAloneWithoutSuggestion() {
-        let cells: Cells = [.ios: latest, .android: BatchCell(packed: true), .mac: BatchCell(mac: true)]
-        var r = row(cells); r.setRebuild(true, cells)
-        XCTAssertEqual(r.work(cells).pack, [.ios, .android], "没有建议：重做已出好的平台")
+    /// 一款只算一种：出包、重新出包、安装、更新，排前面的优先
+    func testEachGameCountsOnce() {
+        let cells: Cells = [.ios: outdated, .tvos: BatchCell(packed: true, device: true), .android: staleOnDevice, .mac: BatchCell(mac: true)]
+        var r = row(cells); XCTAssertEqual(r.work(cells).kind, .rebuild)
+        r.set(.android, false, cells); XCTAssertEqual(r.work(cells).kind, .update)
+        r.set(.tvos, true, cells); XCTAssertEqual(r.work(cells).kind, .install)
+        r.set(.mac, true, cells); XCTAssertEqual(r.work(cells).kind, .pack)
+        XCTAssertEqual(r.work(cells, all: true).kind, .pack)
+    }
+
+    /// 批次记录里哪些是重做；旧记录没有这一项、有第一次出的平台，都写「出包」
+    @MainActor func testRebuildsAreNamed() {
+        let loc = Localizer(Lang.all.first { $0.code == "zh-Hant" }!)
+        func noun(_ item: [String: Any], _ left: [String]) -> String {
+            TaskText(loc: loc).status(LauncherTask(id: "a", kind: .export, gameID: "a", name: "示例", device: nil, state: .queued, place: .batch, rebuild: S2ArmLauncherModel.batchRepacks(item, left)))
+        }
+        XCTAssertEqual(noun(["rebuild": ["iphone", "mac"]], ["iphone", "mac"]), "等待重新出包")
+        XCTAssertEqual(noun(["rebuild": ["iphone"]], ["iphone", "mac"]), "等待出包")
+        XCTAssertEqual(noun(["rebuild": ["iphone"], "androidPackage": "keep"], ["iphone", "android"]), "等待重新出包", "只装现有 Android 包的不算")
+        XCTAssertEqual(noun([:], ["iphone"]), "等待出包")
     }
 
     func testBusyPlatformsStayOut() {

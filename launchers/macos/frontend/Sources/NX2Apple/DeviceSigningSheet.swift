@@ -21,7 +21,7 @@ struct DeviceSigningSheet: View {
     init(model: S2ArmLauncherModel, target: SigningTarget) {
         self.model = model
         let empty = model.phoneOverview?.phones.first { $0.device == target.id }?.installed == false
-        height = target.tv ? 335 : empty ? 420 : LauncherTheme.Metrics.settingsHeight
+        height = target.tv ? 335 : target.fresh || empty ? 488 : LauncherTheme.Metrics.signingHeight
         _state = StateObject(wrappedValue: DeviceSigningState(model: model, target: target))
     }
 
@@ -33,7 +33,7 @@ struct DeviceSigningSheet: View {
     var body: some View {
         let inUse = model.deviceInUse(target.id)
         VStack(alignment: .leading, spacing: 0) {
-            LauncherSheetHeading(loc.t("sign.title"), game: target.device.name).launcherSheetHeader()
+            LauncherSheetHeading(loc.t("sign.title"), game: target.fresh ? loc.t("sign.default") : target.device.name).launcherSheetHeader()
             LauncherSheetScroll {
                 if let draft = state.draft {
                     if target.tv { tvTeams(draft) } else { phoneContent(draft) }
@@ -44,11 +44,14 @@ struct DeviceSigningSheet: View {
                 }
             }
             LauncherSheetFooter {
-                Button(loc.t("sign.remove"), icon: "minus.circle") { state.ask(.device) }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("sign.remove").disabled(inUse || state.saving)
+                if !target.fresh {
+                    Button(loc.t("sign.remove"), icon: "minus.circle") { state.ask(.device) }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("sign.remove").disabled(inUse || state.saving)
+                }
                 if state.draft != nil, let why = state.problem {
                     Text(LauncherCopy.note(loc.backend(why))).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
-                } else if inUse { LauncherSheetNote(loc.t("sign.inUse")) }
+                } else if target.fresh { LauncherSheetNote(loc.t("sign.default.note")) }
+                else if inUse { LauncherSheetNote(loc.t("sign.inUse")) }
                 Spacer(minLength: 0)
                 Button(loc.t("sign.cancel"), icon: "xmark") { model.closeSigning() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("sign.cancel")
@@ -72,7 +75,7 @@ struct DeviceSigningSheet: View {
         .background(Color.clear.sheet(isPresented: $details, onDismiss: certsClosed) {
             Group {
                 if model.devCert?.imported == true { DevCertDetailsSheet(model: model, onAppleLogin: { loginAfter = true }) }
-                else { DevCertSheet(model: model, device: target.id, onAppleLogin: { loginAfter = true }) }
+                else { DevCertSheet(model: model, device: target.fresh ? nil : target.id, onAppleLogin: { loginAfter = true }) }
             }
             .environmentObject(loc)
         })
@@ -86,19 +89,11 @@ struct DeviceSigningSheet: View {
     @ViewBuilder private func phoneContent(_ draft: DeviceSigning) -> some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             heading(loc.t("s2arm.sign.title"))
-            SigningOption(selected: draft.mode == .appleId, title: "Apple ID", note: loc.t("sign.appleId.note"), id: "sign.appleId") { state.draft?.mode = .appleId }
-            if draft.mode == .appleId { account(draft).padding(.leading, SigningOption<EmptyView>.indent) }
-            SigningOption(selected: draft.mode == .devCert, title: loc.t("s2arm.sign.cert"), note: certNote(draft).text, color: certNote(draft).color, id: "sign.devCert") {
-                if draft.certs.isEmpty { details = true } else { state.draft?.mode = .devCert }
-            } trailing: {
-                if draft.certs.count > 1 { button("sign.cert.change", "arrow.left.arrow.right") { state.step = .cert } }
-                button(draft.certs.isEmpty ? "sign.cert.import" : "s2arm.sign.details", draft.certs.isEmpty ? "square.and.arrow.down" : "doc.text") { details = true }
-            }
-            SigningOption(selected: draft.mode == .external, title: loc.t("exportsheet.sign.none.title"), note: loc.t("s2arm.sign.externalNote"), id: "sign.external") { state.draft?.mode = .external }
+            methods(draft)
             if !draft.apps.isEmpty {
                 LauncherSheetRule()
                 heading(text("sign.apps"))
-                ForEach(draft.apps) { appRow($0, only: draft.apps.count == 1) }
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) { ForEach(draft.apps) { appRow($0, only: draft.apps.count == 1) } }
                 LauncherSheetRule()
                 identity
             }
@@ -111,22 +106,13 @@ struct DeviceSigningSheet: View {
         Button(loc.t(key), icon: icon, action: action).controllerButtonStyle(LauncherSecondaryButtonStyle(accent: accent)).controllerID(id ?? key).fixedSize()
     }
 
-    /// 只有一个团队时不另列一行，团队写在账号下面
-    @ViewBuilder private func account(_ draft: DeviceSigning) -> some View {
-        let expired = draft.problem == "apple_session_expired", team = text.team(draft.chosen), many = draft.teams.count > 1
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-            SigningLine(title: loc.t("sign.account"),
-                        note: draft.account.isEmpty ? loc.t("s2arm.sign.noAccount") : [draft.account, expired ? loc.t("login.expired") : many ? "" : team].filter { !$0.isEmpty }.joined(separator: " · "),
-                        color: expired || draft.account.isEmpty ? LauncherPalette.warning : nil) {
-                if expired || draft.account.isEmpty { button("sign.login", "person.crop.circle") { login(draft.account, expired: expired) } }
-                else { button("sign.account.change", "arrow.left.arrow.right") { login("", expired: false) } }
-            }
-            if many, !expired {
-                SigningLine(title: loc.t("sign.team"), note: team) { button("sign.team.change", "person.2") { state.step = .team } }
-            } else if state.loading {
-                HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("sign.checking")).font(LauncherTheme.TypeStyle.caption).launcherProcessing() }
-            }
-        }
+    private func methods(_ draft: DeviceSigning) -> some View {
+        let expired = draft.problem == "apple_session_expired", new = state.checking, note = certNote(draft)
+        return SigningMethods(mode: draft.mode, account: .init(name: new.isEmpty ? draft.account : new, team: draft.chosen, expired: expired && new.isEmpty, checking: !new.isEmpty || state.loading && draft.chosen == nil && !draft.account.isEmpty),
+                              cert: .init(imported: !draft.certs.isEmpty, note: note.text, color: note.color, importTitle: loc.t("sign.cert.import")), externalNote: loc.t("s2arm.sign.externalNote"), id: "sign",
+                              pick: { state.draft?.mode = $0 }, login: { login(expired ? draft.account : "", expired: expired) },
+                              changeTeam: draft.teams.count > 1 ? { state.step = .team } : nil,
+                              changeCert: draft.certs.count > 1 && !target.fresh ? { state.step = .cert } : nil, openCert: { details = true })
     }
 
     /// 登录好只放进草稿；这台原来的账号重新登录的，团队照旧
@@ -157,7 +143,7 @@ struct DeviceSigningSheet: View {
         let title = loc.t(S2ArmLauncherModel.installedKey(.init(bundleId: app.bundleId, team: app.team, mine: app.mine), mode: phone?.signMode))
         return Group {
             if only { SigningLine(title: title, note: note) { deleteButton(app) } }
-            else { SigningOption(selected: state.app == app.bundleId, title: title, note: note, id: "sign.app." + app.bundleId, action: { state.app = app.bundleId }) { deleteButton(app) } }
+            else { SigningOption(selected: state.app == app.bundleId, title: title, note: note, id: "sign.app." + app.bundleId, strong: true, action: { state.app = app.bundleId }) { deleteButton(app) } }
         }
         .help(app.bundleId)
     }
@@ -221,30 +207,26 @@ struct DeviceSigningSheet: View {
     }
 }
 
-/// 单选一项：名字在上，说明在下面、和名字对齐，按钮在右
+/// 单选一项：名字在上，说明在下面、和名字对齐，按钮在右。`strong`：名字用半粗（签名方式、手机上的 S2Arm）
 struct SigningOption<Trailing: View>: View {
-    static var indent: CGFloat { LauncherTheme.Space.large + LauncherTheme.Space.small }
+    static var indent: CGFloat { LauncherRadioRow<Text>.indent }
     let selected: Bool, title: String, note: String
-    let color: Color?, id: String
+    let color: Color?, id: String, strong: Bool
     let action: () -> Void
     let trailing: Trailing
-    @Environment(\.isEnabled) private var enabled
-    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, action: @escaping () -> Void, @ViewBuilder trailing: () -> Trailing) {
-        self.selected = selected; self.title = title; self.note = note; self.color = color; self.id = id; self.action = action; self.trailing = trailing()
+    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, strong: Bool = false, action: @escaping () -> Void, @ViewBuilder trailing: () -> Trailing) {
+        self.selected = selected; self.title = title; self.note = note; self.color = color; self.id = id; self.strong = strong; self.action = action; self.trailing = trailing()
     }
     var body: some View {
         HStack(spacing: LauncherTheme.Space.medium) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                LauncherRadioRow(selected: selected, action: action) { Text(title).font(LauncherTheme.TypeStyle.body) }.controllerID(id)
-                if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(color ?? LauncherTheme.Colors.secondary).launcherWrap().padding(.leading, Self.indent) }
-            }
+            LauncherRadioRow(selected: selected, note: note, noteColor: color, action: action) { Text(title).font(strong ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body) }.controllerID(id)
             trailing
         }
     }
 }
 extension SigningOption where Trailing == EmptyView {
-    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, action: @escaping () -> Void) {
-        self.init(selected: selected, title: title, note: note, color: color, id: id, action: action) { EmptyView() }
+    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, strong: Bool = false, action: @escaping () -> Void) {
+        self.init(selected: selected, title: title, note: note, color: color, id: id, strong: strong, action: action) { EmptyView() }
     }
 }
 
@@ -289,7 +271,7 @@ struct SigningPickSheet: View {
                         ForEach(state.draft?.teams ?? []) { t in
                             SigningOption(selected: pick == t.id, title: t.name,
                                           note: [t.free.map { loc.t($0 ? "sign.team.free" : "sign.team.paid") } ?? t.id,
-                                                 state.info?.team == t.id ? loc.t("sign.team.used").replacingOccurrences(of: "{0}", with: state.target.device.name) : ""].filter { !$0.isEmpty }.joined(separator: " · "),
+                                                 state.info?.team == t.id && !state.target.fresh ? loc.t("sign.team.used").replacingOccurrences(of: "{0}", with: state.target.device.name) : ""].filter { !$0.isEmpty }.joined(separator: " · "),
                                           id: "sign.pick." + t.id) { pick = t.id }
                         }
                     }
@@ -509,27 +491,6 @@ struct DeviceRemovalSheet: View {
                 }
             }
         }
-    }
-}
-
-/// 新设备用什么签：装第一次时照它，之后每台各改各的
-struct DefaultSigningSheet: View {
-    @ObservedObject var model: S2ArmLauncherModel
-    @EnvironmentObject var loc: Localizer
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LauncherSheetHeading(loc.t("sign.title"), game: loc.t("sign.default")).launcherSheetHeader()
-            LauncherSheetScroll { DevCertRow(model: model, host: "signDefault") }
-            LauncherSheetFooter {
-                LauncherSheetNote(loc.t("sign.default.note"))
-                Spacer()
-                Button(loc.t("action.close"), icon: "xmark") { dismiss() }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("sign.default.close")
-            }
-        }
-        .background(Color.clear.appleLoginSheet(model, host: "signDefault"))
-        .launcherSheet(.form, height: 360)
     }
 }
 

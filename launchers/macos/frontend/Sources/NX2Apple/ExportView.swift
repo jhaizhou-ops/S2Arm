@@ -38,9 +38,10 @@ struct ExportView: View {
             LauncherView.fileURLs(providers) { urls in model.batchSeed = game.id; model.importGames(urls, partialResults: true) }
             return true
         }
-        .onAppear { if model.missingMetal != nil || model.missingIOS != nil || model.checks.isEmpty { model.checkEnvironment() } }
+        .onAppear { model.checkOriginals(); if model.missingMetal != nil || model.missingIOS != nil || model.checks.isEmpty { model.checkEnvironment() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in   // 在外面装好了切回来：不留着旧的提示
             if model.missingMetal != nil || model.missingIOS != nil { model.checkEnvironment() }
+            model.checkOriginals()
         }
     }
 
@@ -120,7 +121,8 @@ struct ExportView: View {
             LauncherRowIcon("appletv")
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 Text(loc.t("export.tv.pick")).font(LauncherTheme.TypeStyle.section)
-                Text(loc.t(options.isEmpty ? "export.tv.none" : "export.tv.pick.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+                if noTV { warning(loc.t("export.tv.none")) }
+                else { Text(loc.t("export.tv.pick.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
             }
             Spacer(minLength: 12)
             LauncherDropdown(options: options, selection: model.preferredAppleTV ?? "", label: loc.t("export.tv.pick"), none: loc.t("dropdown.none")) { model.appleTVChoice = $0 }
@@ -129,6 +131,18 @@ struct ExportView: View {
         }
         .launcherRow().launcherList()
         .onAppear { model.loadAppleTVs() }
+    }
+
+    /// 找过了、一台配对过的电视都没有。还在找不算
+    private var noTV: Bool { model.appleTVsLoaded && model.appleTVs.isEmpty }
+
+    /// 行里、底栏里带三角的一句：提醒用黄，出不了用红
+    private func warning(_ text: String, _ color: Color = LauncherPalette.warning) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).accessibilityHidden(true)
+            Text(text).font(LauncherTheme.TypeStyle.captionStrong).launcherWrap()
+        }
+        .foregroundStyle(color)
     }
 
     /// 存放位置（游戏库结构 v3，像 Steam 的库文件夹）：这款游戏的文件夹放在哪；换了位置，出包前先整个搬过去（存档跟着走）。
@@ -222,16 +236,22 @@ struct ExportView: View {
         case .noPlatform: return loc.t("s2arm.export.block.noPlatform")
         case .game(let text): return loc.backend(text)
         case .keys: return loc.t("s2arm.export.block.keys")
+        case .originals(let files, _): return files.sentence(loc)
         case .busy: return loc.t("s2arm.export.block.busy")
         case .alreadyQueued: return loc.t("s2arm.export.block.alreadyQueued")
         }
     }
+
+    /// 正在找这一款的原件，或刚找完
+    private var searching: Bool { model.relink.map { $0.export && $0.ids == [game.id.uppercased()] && ($0.running || $0.failure != nil || !$0.step.found.isEmpty) } ?? false }
 
     private var actionBar: some View {
         let targets = model.readyTargets, blocker = model.exportBlocker(game, platforms: targets), queues = model.mustQueue(game.id)
         return HStack(spacing: LauncherTheme.Space.small) {
             if model.missingMetal != nil {   // 上面那条已经写了缺什么、怎么补
                 EmptyView()
+            } else if searching || { if case .originals = blocker { true } else { false } }() {
+                OriginalsStatus(model: model, game: game)
             } else if let blocker {
                 Label(LauncherCopy.note(reason(blocker)), systemImage: "info.circle").font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
                     .launcherWrap()
@@ -243,10 +263,12 @@ struct ExportView: View {
                     Button { model.showAddGames = true } label: { Label(x("fix.readd"), systemImage: "plus") }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                 }
             } else {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    let absent = targets.contains(.tvos) && noTV   // 出包不用连电视，照样能开始
+                    if absent { warning(loc.t("export.tv.absent")).accessibilityIdentifier("export.noTV") }
                     let ahead = queues ? model.exportQueue.last?.game.name ?? model.mainJobs.first?.name : nil
                     Text(ahead.map { loc.t("s2arm.export.hint.ahead").replacingOccurrences(of: "{0}", with: $0) } ?? loc.t("s2arm.export.hint")).foregroundStyle(.secondary).launcherWrap()
-                    Text(loc.t(queues ? "s2arm.export.hint.next" : "s2arm.export.hint.batch")).foregroundStyle(LauncherTheme.Colors.tertiary).launcherWrap()
+                    if !absent { Text(loc.t(queues ? "s2arm.export.hint.next" : "s2arm.export.hint.batch")).foregroundStyle(LauncherTheme.Colors.tertiary).launcherWrap() }
                 }
                 .font(LauncherTheme.TypeStyle.caption).fixedSize(horizontal: false, vertical: true)
             }
@@ -259,7 +281,7 @@ struct ExportView: View {
                 Label(queues && model.missingMetal == nil ? loc.t("s2arm.export.queue") : startTitle, systemImage: "shippingbox.fill")
             }
             .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true))
-            .disabled(blocker?.stopsStart == true || model.missingMetal != nil)   // 确定缺 Metal 元件什么都出不了；缺文件 / 缺 keys 只在左边提示，不置灰（作业层核实）
+            .disabled(blocker?.stopsStart == true || model.missingMetal != nil)   // 确定缺 Metal 元件什么都出不了；原件刚核对过不在也停；缺 keys 只在左边提示，不置灰（作业层核实）
             .busyHint(model, disabled: blocker == .busy)   // 别的任务（非出包）在跑：说在等谁（出包在跑时这里是「排队」，不置灰）
             .keyboardShortcut(.defaultAction)
             .controllerID("export.start").controllerShortcut(.rightTrigger)

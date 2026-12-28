@@ -30,7 +30,9 @@ import S2ArmAppleAdapter
         default: return "tool"
         }
     }
-    func noun(_ t: LauncherTask) -> String { loc.t("task.verb." + Self.verb(t)) }
+    /// 重做的出包单独叫「重新出包」
+    private static func word(_ t: LauncherTask) -> String { let v = verb(t); return v == "pack" && t.rebuild ? "rebuild" : v }
+    func noun(_ t: LauncherTask) -> String { loc.t("task.verb." + Self.word(t)) }
     /// 「{0}」换成这件事的名字；拼音文字的动作名放在句子中间时小写
     func about(_ key: String, _ t: LauncherTask) -> String {
         let s = loc.t(key), n = noun(t)
@@ -46,14 +48,18 @@ import S2ArmAppleAdapter
     /// 清单那一行小字
     func status(_ t: LauncherTask) -> String {
         switch t.state {
-        case .running: return t.fraction.map { noun(t) + " \(Int($0 * 100))%" } ?? about("task.doing", t)
+        case .running: return items(t) ?? t.fraction.map { noun(t) + " \(Int($0 * 100))%" } ?? about("task.doing", t)
         case .stopping: return loc.t("task.stopping")
         case .waiting(let w): return loc.t("task.wait." + w.reason.rawValue)
-        case .queued: return loc.t(!t.note.isEmpty ? t.note : Self.verb(t) == "pack" ? "task.queued.pack" : "task.queued")
+        case .queued: return loc.t(!t.note.isEmpty ? t.note : Self.verb(t) == "pack" ? "task.queued." + Self.word(t) : "task.queued")
         case .completed: return about("task.done.verb", t)
         case .failed: return t.session?.wrong(in: t) == .reconnect ? loc.t("task.wait.lost") : about("task.failed", t)
         case .cancelled: return loc.t(t.note.isEmpty ? "task.cancelled" : t.note)
         }
+    }
+    /// 「正在删除… 2 / 3 项」
+    func items(_ t: LauncherTask) -> String? {
+        t.items.map { loc.t("space.deleting").replacingOccurrences(of: "{0}", with: "\($0.done)").replacingOccurrences(of: "{1}", with: "\($0.count)") }
     }
     func color(_ t: LauncherTask) -> Color {
         switch t.state {
@@ -313,6 +319,7 @@ private struct TaskRow: View {
     let day: Date
     let open: () -> Void
     @State private var over = false
+    @State private var overEnd = false
     @FocusState private var key: Part?
     private enum Part { case row, end }
 
@@ -320,7 +327,10 @@ private struct TaskRow: View {
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous) }
     private var rowID: String { "task." + task.id }
     private var endID: String { "task.end." + task.id }
-    private var landed: Bool { over || key != nil || navigation.visible && [rowID, endID].contains(navigation.focusedID) }
+    private func holds(_ part: Part) -> Bool { key == part || navigation.visible && navigation.focusedID == (part == .row ? rowID : endID) }
+    /// 亮的那一块就是按下去会执行的：在右边那颗上时只亮它，列不亮；在列上时右边那颗变暗
+    private var onEnd: Bool { overEnd || holds(.end) }
+    private var onRow: Bool { !onEnd && (over || holds(.row)) }
 
     /// 右边那颗按下去做什么；nil = 没有按钮（正在装进手机、正在停止）
     private var end: (symbol: String, title: String, run: () -> Void)? {
@@ -340,7 +350,7 @@ private struct TaskRow: View {
     }
 
     var body: some View {
-        let end = end, time = LauncherClock.short(task.time, now: max(day, Date()), locale: LauncherClock.locale(loc.lang.code))
+        let end = end, stops = task.action == .stop, time = LauncherClock.short(task.time, now: max(day, Date()), locale: LauncherClock.locale(loc.lang.code))
         Button(action: open) {
             HStack(spacing: LauncherTheme.Space.medium) {
                 artwork
@@ -351,11 +361,11 @@ private struct TaskRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).minimumScaleFactor(0.85)
-                    .opacity(end != nil && (landed || task.action == .stop) ? 0 : 1)
+                    .opacity(end != nil && (onRow || onEnd || stops) ? 0 : 1)
                     .frame(width: 64, alignment: .trailing)
             }
             .padding(LauncherTheme.Space.small)
-            .background(selected ? LauncherTheme.Colors.active : landed ? LauncherTheme.Colors.control : .clear, in: shape)
+            .background(selected ? LauncherTheme.Colors.active : onRow ? LauncherTheme.Colors.control : .clear, in: shape)
             .contentShape(shape)
         }
         .controllerButtonStyle(.launcherSteady).controllerID(rowID).controllerRingRadius(LauncherTheme.Metrics.controlRadius).focused($key, equals: .row)
@@ -364,9 +374,9 @@ private struct TaskRow: View {
         .accessibilityActions { if let end { Button(end.title, action: end.run) } }
         .overlay(alignment: .trailing) {
             if let end {
-                Button(action: end.run) { Image(systemName: end.symbol) }.controllerButtonStyle(TaskRowButtonStyle(framed: task.action == .stop))
-                    .controllerID(endID).focused($key, equals: .end).launcherTooltip(end.title).accessibilityLabel(end.title + " · " + text.name(task))
-                    .opacity(landed || task.action == .stop ? 1 : 0).padding(.trailing, LauncherTheme.Space.small)
+                Button(action: end.run) { Image(systemName: end.symbol) }.controllerButtonStyle(TaskRowButtonStyle(stops: stops, lit: onEnd, dim: onRow))
+                    .onHover { overEnd = $0 }.controllerID(endID).focused($key, equals: .end).launcherTooltip(end.title).accessibilityLabel(end.title + " · " + text.name(task))
+                    .opacity(onRow || onEnd || stops ? 1 : 0).padding(.trailing, LauncherTheme.Space.small)
             }
         }
         .onHover { over = $0 }
@@ -447,16 +457,19 @@ private struct PlatformPill: View {
 
 /// 清单行右边的小按钮：停止是有圆框的方块，取消和清掉是没有框的 ×，指到才有底
 private struct TaskRowButtonStyle: ButtonStyle, PadRingShaped {
-    let framed: Bool
+    /// 停止用危险色，一直看得到；叉是白的，因为取消会先问、清除不删文件
+    let stops: Bool
+    let lit: Bool
+    let dim: Bool
     var padRingRadius: CGFloat { .infinity }
-    @State private var over = false
+    var padRingTint: Color? { stops ? LauncherPalette.danger : nil }
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: framed ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))
-            .foregroundStyle(LauncherTheme.Colors.text).frame(width: 28, height: 28)
-            .background(framed ? LauncherTheme.Colors.control : over ? LauncherTheme.Colors.hover : .clear, in: Circle())
-            .overlay { if framed { Circle().strokeBorder(LauncherTheme.Colors.border) } }
-            .launcherHoverEdge(Circle(), on: over && framed)
-            .opacity(configuration.isPressed ? 0.6 : 1).contentShape(Circle()).onHover { over = $0 }
+        let tint = stops ? LauncherPalette.danger : LauncherTheme.Colors.text
+        configuration.label.font(.system(size: stops ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))
+            .foregroundStyle(tint.opacity(dim ? 0.45 : 1)).frame(width: 28, height: 28)
+            .background(lit ? stops ? tint.opacity(0.18) : LauncherTheme.Colors.hover : stops && !dim ? LauncherTheme.Colors.control : .clear, in: Circle())
+            .overlay { if stops, !dim { Circle().strokeBorder(lit ? tint : LauncherTheme.Colors.border) } }
+            .opacity(configuration.isPressed ? 0.6 : 1).contentShape(Circle())
     }
 }
 
@@ -525,55 +538,6 @@ struct TaskConfirmSheet: View {
         }
         .launcherSheet(.compact, height: nil)
         .accessibilityElement(children: .contain).accessibilityIdentifier("task.confirm")
-    }
-}
-
-/// 删除一款还有任务的游戏：等它们做完再删，或先停下
-struct DeleteGameSheet: View {
-    @ObservedObject var model: S2ArmLauncherModel
-    @EnvironmentObject var loc: Localizer
-    @Environment(\.dismiss) private var dismiss
-    let game: GameSummary
-    @State private var stopping = false
-    private var text: TaskText { TaskText(loc: loc) }
-
-    var body: some View {
-        let left = model.gameTasks(game.id)
-        VStack(alignment: .leading, spacing: 0) {
-            LauncherSheetHeading(loc.t("task.delete.title"), game: game.name).launcherSheetHeader()
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-                Text(left.count == 1 ? loc.t("task.delete.left.one") : loc.t("task.delete.left").replacingOccurrences(of: "{0}", with: "\(left.count)")).font(LauncherTheme.TypeStyle.section)
-                option(false, "task.delete.wait", loc.t("task.delete.wait.note").replacingOccurrences(of: "{0}", with: names(left)))
-                option(true, "task.delete.stop", loc.t("task.delete.stop.note").replacingOccurrences(of: "{0}", with: names(left)))
-                if game.onPhone { Text(loc.t("home.delete.onPhone")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap() }
-            }
-            .launcherSheetBody()
-            LauncherSheetFooter {
-                Text(loc.t("home.delete.body")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
-                Spacer(minLength: LauncherTheme.Space.medium)
-                Button(loc.t("task.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
-                    .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("delete.cancel")
-                Button(loc.t("task.delete.go"), icon: "trash") { model.deleteGame(game, stopping: stopping); dismiss() }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("delete.go")
-            }
-        }
-        .launcherSheet(.compact, height: nil)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("delete.sheet")
-    }
-
-    /// 出包、安装到 iPhone……同一句的不重复写
-    private func names(_ tasks: [LauncherTask]) -> String {
-        var seen = Set<String>()
-        return tasks.map { $0.device == nil ? text.noun($0) : text.sub($0) }.filter { seen.insert($0).inserted }.joined(separator: loc.t("task.and"))
-    }
-    private func option(_ value: Bool, _ key: String, _ note: String) -> some View {
-        LauncherRadioRow(selected: stopping == value, action: { stopping = value }) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(loc.t(key)).font(LauncherTheme.TypeStyle.body)
-                Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
-            }
-        }
-        .controllerID(key)
     }
 }
 

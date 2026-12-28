@@ -41,9 +41,6 @@ struct LauncherView: View {
     @State var dropCard: String?
     @State var displayFor: String?
     @State var inputFor: String?
-    @State var deleteFor: GameSummary?
-    /// 点删除的那一刻这款还有没有任务：问着的时候任务做完了，弹窗不换样子
-    @State var deleteAsks = false
     @State var clearFor: GameSummary?   // 清除缓存：先说清会连带清掉什么
     @State var removeFor: GameSummary?   // 从 iPhone 删除：先问
     /// 「找不到游戏文件」的那款（点了卡片）：重新指定文件夹 / 从游戏库移除
@@ -197,11 +194,7 @@ struct LauncherView: View {
         .background(PhoneRestoreHost(model: model, ask: $restoreAsk).background(Color.clear.signingSheet(model, host: "main")))   // 手机上的 S2Arm 装回上一版：确认框和进度弹窗
         .background(CloudConflictHost(model: model))   // iCloud 和这台 Mac 的存档都改过：选一份
         .background(PreviousSavePromptHost(model: model))   // 上一局读存档出事：开始前问要不要回到上一份存档；回过去后提示可以换回来       // 上次开着金手指 / 补丁时异常退出：已当场关掉，开局时通知关了哪几条
-        .alert(txt("game.delete.title").replacingOccurrences(of: "{0}", with: deleteFor?.name ?? ""), isPresented: Binding(get: { deleteFor != nil && !deleteAsks }, set: { if !$0 { deleteFor = nil } })) {
-            Button(txt("game.cancel"), role: .cancel) { deleteFor = nil }
-            Button(txt("game.delete.confirm"), role: .destructive) { if let g = deleteFor { model.deleteGame(g) }; deleteFor = nil }
-        } message: { Text(loc.t("home.delete.body") + (deleteFor?.onPhone == true ? "\n\n" + loc.t("home.delete.onPhone") : "")) }
-        .sheet(item: Binding(get: { deleteAsks ? deleteFor : nil }, set: { if $0 == nil { deleteFor = nil } })) { game in   // 还有任务：先问等它们做完还是停下
+        .sheet(item: $model.deleteFor) { game in
             DeleteGameSheet(model: model, game: game).environmentObject(loc)
         }
         .alert(loc.t("home.clear.title").replacingOccurrences(of: "{0}", with: clearFor?.name ?? ""), isPresented: Binding(get: { clearFor != nil }, set: { if !$0 { clearFor = nil } }), presenting: clearFor) { game in
@@ -329,7 +322,7 @@ struct LauncherView: View {
 
     /// 删除游戏 / 清除缓存的进行中与结果。
     @ViewBuilder private var libraryNoticeToast: some View {
-        if let n = model.libraryNotice {
+        if let n = model.libraryNotice, n.gameID == nil || n.kind == .queued || n.gameID != model.deleteFor?.id {   // 删除窗口开着时，那款的进度和结果写在窗口里
             let text = n.kind == .waiting ? waitTitle(n) : loc.t(n.key + "." + { switch n.kind { case .running: "running"; case .done: "done"; case .failed: "failed"; case .queued: "queued"; case .waiting: "title" } }())
                 .replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: loc.backend(n.detail))
             HStack(spacing: 12) {
@@ -349,7 +342,11 @@ struct LauncherView: View {
                     Button(loc.t("s2arm.job.cancel"), icon: "xmark") { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .accessibilityIdentifier("notice.library.cancel")
                 } else if n.kind != .running {
-                    ToastCloseButton(label: txt("notice.close")) { model.libraryNotice = nil }
+                    if n.kind == .failed, let id = n.gameID, model.deleteRuns[id] != nil {
+                        Button(loc.t("s2arm.import.show"), icon: "list.bullet") { model.openDelete(id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                            .accessibilityIdentifier("notice.library.open")
+                    }
+                    ToastCloseButton(label: txt("notice.close")) { model.closeLibraryNotice() }
                         .accessibilityIdentifier("notice.library.close")
                 }
             }

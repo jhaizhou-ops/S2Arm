@@ -96,6 +96,8 @@ package enum LauncherTheme {
         /// 整页内容（作业进度、手机总控台）的最大宽度：大窗口里进度条和说明不拉成一整条
         package static let pageWidth: CGFloat = 860
         package static let settingsHeight: CGFloat = 700
+        /// 签署管理：三种签名方式、手机上的 S2Arm 和传送身份都放得下
+        package static let signingHeight: CGFloat = 709
         package static let readingPaneHeight: CGFloat = 320
         package static let readingPaneMinHeight: CGFloat = 80
         /// 更新说明只有几条时，弹窗也不缩成一小条
@@ -152,7 +154,7 @@ package enum LauncherTheme {
         package static let creamOutset: CGFloat = 3
         package static let checkboxRadius: CGFloat = 4
         package static let checkboxOutset: CGFloat = 2
-        package static let radioOutset: CGFloat = 0
+        package static let radioOutset: CGFloat = 4
         package static let plainPaddingX: CGFloat = 8
         package static let plainPaddingY: CGFloat = 5
         package static let plainRadius: CGFloat = 8
@@ -995,6 +997,7 @@ private struct LauncherFieldChrome: ViewModifier {
 
 package struct LauncherSearchField: View {
     let title: String
+    private static let clearWidth: CGFloat = 24
     let clearTitle: String
     @Binding var text: String
     @FocusState private var focused: Bool
@@ -1009,11 +1012,14 @@ package struct LauncherSearchField: View {
                 .overlay(alignment: .leading) {   // 自己画提示字：输入框的 prompt 会被外层的文字颜色盖成和正文一样亮
                     if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
                 }
-                .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Radius.small)
+                .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Metrics.controlRadius)
+                // 焦点框圈整个外框：左边放大镜，右边留白，有清除钮再加它的位置
+                .environment(\.padRingBox, PadRingBox(height: LauncherTheme.Metrics.controlHeight, leading: LauncherTheme.Space.medium + LauncherTheme.Metrics.icon + LauncherTheme.Space.small,
+                                                      trailing: LauncherTheme.Space.medium + (text.isEmpty ? 0 : Self.clearWidth + LauncherTheme.Space.small)))
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(width: 24, height: 28).contentShape(Rectangle())
+                        .frame(width: Self.clearWidth, height: 28).contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).accessibilityLabel(clearTitle)
             }

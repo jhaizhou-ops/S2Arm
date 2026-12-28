@@ -499,6 +499,9 @@ package extension View {
             .overlay(shape.strokeBorder(LauncherTheme.Colors.border, lineWidth: 1))
     }
 
+    /// 弹窗里挂在某个选项下面的一小块（Apple ID 的账号和团队）：只铺一层淡白，弹窗自己已经是毛玻璃
+    func launcherInset() -> some View { background(LauncherTheme.Colors.card, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous)) }
+
     /// 要用户看一眼或动手的话：左边一道色条。琥珀 = 要你处理，红 = 出错了；别的内容不用
     func launcherNotice(_ color: Color = LauncherPalette.warning) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)

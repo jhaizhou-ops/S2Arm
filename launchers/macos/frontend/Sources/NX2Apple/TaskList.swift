@@ -135,6 +135,11 @@ struct LauncherTask: Identifiable, Equatable {
     var note = ""
     /// 出包：要出的平台（还没开始的也列得出来）
     var platforms: [ExportPlatform] = []
+    /// 出包：这几个平台都是重做
+    var rebuild = false
+    /// 按项数走的（删除游戏）：做完几项、一共几项，和删除窗口同一份
+    struct Items: Equatable { let done: Int, count: Int }
+    var items: Items?
     var ended = Date.distantPast
     /// 排着的：什么时候加进来的
     var added = Date.distantPast
@@ -149,13 +154,14 @@ struct LauncherTask: Identifiable, Equatable {
         case .queued: return .cancel
         case .stopping, .completed, .failed, .cancelled: return .none
         case .running, .waiting:
-            guard let session else { return .none }
+            guard let session, kind != .delete else { return .none }   // 删除：已经从清单拿掉，停下来也回不去
             if session.installing { return .none }
             return device == nil || session.wrote ? .stop : .cancel
         }
     }
     /// 这一款的进度；还算不出为 nil
     var fraction: Double? {
+        if let items { return state.live ? Double(items.done) / Double(max(1, items.count)) : nil }
         guard let session else { return nil }
         if let push { return push.state == .running ? session.progress.unit == "B" ? session.progress.fraction : nil : nil }
         if let run = session.export, !run.platforms.isEmpty, state.live {   // 几个平台连着出：出完一个算一份
@@ -201,7 +207,8 @@ extension S2ArmLauncherModel {
         if state == .completed, s.export?.failed.isEmpty == false { state = .failed }   // 有一个平台没出成，整件就算没成
         func row(_ gameID: String?, _ name: String, _ state: LauncherTask.State, _ push: PushItem? = nil) -> LauncherTask {
             LauncherTask(id: LauncherTask.key(s.kind, gameID, s.device, name), kind: s.kind, gameID: gameID, name: name, device: s.device, state: state, place: place,
-                         session: s, push: push, platforms: s.export?.platforms ?? [], ended: s.ended ?? .distantPast)
+                         session: s, push: push, platforms: s.export?.platforms ?? [], rebuild: s.export?.rebuild ?? false,
+                         items: s.kind == .delete && state.live ? deleteRuns[gameID ?? ""].map { .init(done: min($0.index, $0.count), count: $0.count) } : nil, ended: s.ended ?? .distantPast)
         }
         guard !s.pushes.isEmpty else { return [row(s.gameID, s.name, state)] }
         return s.pushes.map { p in
@@ -228,8 +235,8 @@ extension S2ArmLauncherModel {
 
     /// 排着的（各条队列）
     private var queuedTasks: [LauncherTask] {
-        func row(_ kind: JobSession.Kind, _ gameID: String?, _ name: String, _ device: TaskDevice?, _ place: LauncherTask.Place, note: String = "", platforms: [ExportPlatform] = []) -> LauncherTask {
-            LauncherTask(id: LauncherTask.key(kind, gameID, device, name), kind: kind, gameID: gameID, name: name, device: device, state: .queued, place: place, note: note, platforms: platforms)
+        func row(_ kind: JobSession.Kind, _ gameID: String?, _ name: String, _ device: TaskDevice?, _ place: LauncherTask.Place, note: String = "", platforms: [ExportPlatform] = [], rebuild: Bool = false) -> LauncherTask {
+            LauncherTask(id: LauncherTask.key(kind, gameID, device, name), kind: kind, gameID: gameID, name: name, device: device, state: .queued, place: place, note: note, platforms: platforms, rebuild: rebuild)
         }
         let name = { (id: String) in self.games.first { $0.id.uppercased() == id.uppercased() }?.name ?? id }
         var out = exportQueue.map { row(.export, $0.game.id, $0.game.name, $0.device, .export, platforms: $0.platforms) }
@@ -239,7 +246,7 @@ extension S2ArmLauncherModel {
                 guard let id = item["gameId"] as? String, id != current else { continue }
                 let results = item["results"] as? [String: [String: Any]] ?? [:]
                 let left = (item["platforms"] as? [String] ?? []).filter { results[$0]?["state"] as? String == "pending" }
-                if !left.isEmpty { out.append(row(.export, id, item["name"] as? String ?? id, batchSendDevice(item), .batch, note: batchRunning || batchWaiting ? "" : "task.batch.paused", platforms: left.compactMap(Self.exportPlatform))) }
+                if !left.isEmpty { out.append(row(.export, id, item["name"] as? String ?? id, batchSendDevice(item), .batch, note: batchRunning || batchWaiting ? "" : "task.batch.paused", platforms: left.compactMap(Self.exportPlatform), rebuild: Self.batchRepacks(item, left))) }
             }
         }
         for q in phoneQueue {
@@ -293,7 +300,7 @@ extension S2ArmLauncherModel {
     /// 没开始就不做了的那一列
     private func recordCancelled(_ task: LauncherTask, note: String = "") {
         settle(task.id)
-        var row = LauncherTask(id: task.id, kind: task.kind, gameID: task.gameID, name: task.name, device: task.device, state: .cancelled, place: .history, session: nil, note: note, platforms: task.platforms)
+        var row = LauncherTask(id: task.id, kind: task.kind, gameID: task.gameID, name: task.name, device: task.device, state: .cancelled, place: .history, session: nil, note: note, platforms: task.platforms, rebuild: task.rebuild)
         row.ended = Date()
         taskHistory.append(row)
     }
@@ -452,7 +459,9 @@ extension S2ArmLauncherModel {
                 return t.kind == .installTV ? { [weak self] in self?.runAppleTV(game, install: true, export: false, folder: nil, device: t.device?.id) } : nil
             }
             return { [weak self] in self?.runAppleTV(game, install: run.install, export: run.export, folder: run.folder, device: run.device) }
-        case .delete: return game.map { g in { [weak self] in self?.deleteGame(g) } }
+        case .delete:
+            if let id = t.gameID, deleteRuns[id]?.failed.isEmpty == false { return { [weak self] in self?.openDelete(id) } }   // 有没移成的：回那个窗口看原因、重试
+            return game.map { g in { [weak self] in self?.deleteGame(g, options: self?.deleteRuns[g.id]?.options ?? .init()) } }
         case .clearCache: return game.map { g in { [weak self] in self?.clearCache(g) } }
         default: return nil
         }
