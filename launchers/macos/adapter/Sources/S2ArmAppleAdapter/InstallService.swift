@@ -347,6 +347,14 @@ public final class InstallService {
         try fm.moveItem(at: tmp, to: dest)
     }
 
+    /// 更新所选里还没轮到的一款不推了：放一个空文件 <私有目录>/push-skip/<作业号>.<游戏号>，作业轮到这款时看到就跳过
+    public func skipPush(_ gameId: String, taskId: String) throws {
+        guard !taskId.isEmpty, !taskId.contains("/"), !gameId.contains("/") else { throw JobClientError("作业还没开始。") }
+        let dir = client.environment.privateRoot.appendingPathComponent("push-skip", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data().write(to: dir.appendingPathComponent(taskId + "." + gameId.uppercased()))
+    }
+
     public static let applePasswordEnv = "S2A_APPLE_PASSWORD"
     /// 作业层 apple_login._code_file 的目录：<私有目录>/login
     public static func appleLoginDir(privateRoot: URL) -> URL { privateRoot.appendingPathComponent("login", isDirectory: true) }

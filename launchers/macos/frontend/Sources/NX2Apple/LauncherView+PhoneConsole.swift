@@ -313,7 +313,7 @@ extension LauncherView {
                     consoleState(consoleAppText(app), symbol: fine ? "checkmark" : "exclamationmark.triangle", color: fine ? LauncherPalette.ready : LauncherPalette.warning).font(LauncherTheme.TypeStyle.captionStrong)
                     // 续签（0.6.4）= 这款再「推到 iPhone」一次：重签重装、资源只推变了的；打开这款的装机页看进度与结局（成功页 A / 失败页）
                     if let game {
-                        Button(sx("console.app.renew")) { installFor = game.id; model.install(game, device: phone.device) }
+                        Button(sx("console.app.renew")) { model.install(game, device: phone.device); model.openTasks(kind: .install, gameID: game.id) }
                             .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.app.renew." + app.gameId)
                             .disabled(consoleOffline || model.phonePushing(game.id) || model.phoneQueued(game.id))
                             .accessibilityIdentifier("console.app.renew." + app.gameId)

@@ -105,6 +105,17 @@ class BatchRules(unittest.TestCase):
         batch.resume(b)
         self.assertEqual(batch.next_step(b), {"gameId": A, "platform": "mac"})
 
+    def test_cancel_one_game_leaves_the_others(self):
+        b = self.make()
+        batch.mark(b, A, "mac", "running")
+        batch.cancel(b, B)
+        self.assertEqual(batch.next_step(b), None)   # 甲还在出
+        batch.mark(b, A, "mac", "completed")
+        self.assertEqual(batch.next_step(b), {"gameId": A, "platform": "iphone"})
+        batch.mark(b, A, "iphone", "completed")
+        self.assertIsNone(batch.next_step(b)); self.assertTrue(batch.summary(b)["done"])
+        self.assertEqual(batch.summary(b)["completed"], 1)
+
     def test_recover_requeues_what_was_running_when_the_launcher_closed(self):
         b = self.make()
         batch.mark(b, A, "iphone", "completed"); batch.mark(b, A, "mac", "running")

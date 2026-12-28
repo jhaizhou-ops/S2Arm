@@ -681,7 +681,7 @@ def push_progress(c, done, total, step, steps):
     """推资源包的作业计数（Mac 解析 push_pack 的机器读行、Windows 直接回调，同一出口）：done / total 字节，unit = B；前端据此画百分比、速度、剩余时间。
     没有要推的（total = 0）不发计数，免得画出 0/0；传完（done = total）也只是「传完」，之后的机上解包另有「机上解包 k/n」计数，最终成功仍以解包确认为准"""
     if total > 0:
-        c.emit(message=PUSHING, done=done, total=total, unit="B")
+        c.emit(message=PUSHING, done=done, total=total, unit="B", **({"wrote": True} if done else {}))   # wrote：手机上已经写进东西了（停止前那句按它说）
 
 
 def push_stage(c, name, done=None, total=None):
@@ -1002,17 +1002,105 @@ LOCKED = re.compile(r"RemotePairingError.{0,40}\b1016\b|not been unlocked|device
 UNLOCK_WAIT_S, UNLOCK_POLL_S = 120, 5   # 等满 2 分钟还锁着才退回确认框
 
 
+def say_wait(c, reason=None):
+    """告诉界面正在等什么（unlock 等解锁 / reconnect 等重新连上）、最多等几秒；None = 等到了。只带字段、不带句子，不认得的界面照旧"""
+    c.emit("message", "", waiting=dict(reason=reason, seconds=UNLOCK_WAIT_S) if reason else {})
+
+
+@contextlib.contextmanager
+def install_guard(c, final=False):
+    """往手机上装 App 到写好记录的一整段。install_started 之后收到的停止先记着：装到一半停不下来，记录也不能少写。
+    出来时：后面还有事的照停；final（装完就没别的事了）→ 已经装上了，不当作取消"""
+    c.install_guarded = True
+    try:
+        yield
+    finally:
+        c.install_guarded = False
+        install_ended(c, drop=final and sys.exc_info()[0] is None)
+
+
+def install_started(c):
+    """马上开始装：最后看一次停没停，之后到 install_ended 为止不接受停止"""
+    if not getattr(c, "install_guarded", False) or getattr(c, "stop_held", False):
+        return
+    c.check()
+    c.stop_held = True
+    c.emit("message", "", installing=True)
+
+
+def install_ended(c, drop=False):
+    if not getattr(c, "stop_held", False):
+        return
+    c.stop_held = False
+    asked, c.stop_asked = getattr(c, "stop_asked", False), False
+    c.emit("message", "", installing=False)
+    if asked and not drop:
+        c.stop()
+
+
+def phone_locked(c, ph):
+    """这台现在锁着没有：True / False；问不到（Windows 没有 devicectl、连不上）→ None"""
+    dev = getattr(ph, "dev", None)
+    if not dev:
+        return None
+    from diag import devicectl
+    rc, data, _ = devicectl(c, "device", "info", "lockState", "--device", dev["id"], timeout=30)
+    got = (data.get("result") or {}).get("passcodeRequired") if rc == 0 else None
+    return got if isinstance(got, bool) else None
+
+
+# 做到一半手机锁上 / 断开时会报的码：是不是真断了、真锁了，再问一次手机才算
+LOST = ("device_not_connected", "device_not_ready", "device_tunnel_unavailable", "resource_transfer_failed")
+# 装 App 失败归不出码时，原文说的是连接才算（手机拒收也报 device_install_failed，那种等也没用）
+LOST_TEXT = re.compile(r"disconnect|connection|not connected|device not found|unavailable|timed? ?out", re.I)
+DISCONNECTED = "设备断开了连接，等了 2 分钟没有重新连上。"
+
+
+def keep_phone(c, ph, call):
+    """call()；手机中途锁上或断开就等它（最多 2 分钟，同一台），好了把 call 重来一次——推送只推缺的，装 App 覆盖装。
+    等满了：锁着照原来的错报，断开报 device_disconnected；别的失败原样抛。等的时候能取消"""
+    while True:
+        try:
+            return call()
+        except Failure as e:
+            locked = e.code == "device_locked"
+            if not (locked or e.code in LOST or e.code == "device_install_failed" and LOST_TEXT.search(str(e))):
+                raise
+            if not locked and ph.key and ph.key not in online_devices(c):
+                reason, ready = "reconnect", lambda: ph.key in online_devices(c)
+            elif phone_locked(c, ph) is True:
+                reason, ready = "unlock", lambda: phone_locked(c, ph) is False
+            else:
+                raise
+            install_ended(c)
+            say_wait(c, reason)
+            end = time.monotonic() + UNLOCK_WAIT_S
+            while True:
+                c.check()
+                time.sleep(UNLOCK_POLL_S)
+                if ready():
+                    break
+                if time.monotonic() >= end:
+                    say_wait(c)
+                    if reason == "unlock":
+                        raise
+                    raise Failure(DISCONNECTED, code="device_disconnected", internal=str(e)) from e
+            say_wait(c)
+
+
 def wait_unlocked(c, call):
     """call() → (rc, data, err)。锁屏才等：rc 非 0 且错误是锁屏 → 提示解锁、每 UNLOCK_POLL_S 秒重试，直到不再是锁屏错误或等满 UNLOCK_WAIT_S；返回最后一次结果"""
     rc, data, err = call()
     if not rc or not LOCKED.search(err or ""):
         return rc, data, err
     c.emit("message", "iPhone 锁着，读不了存档：请解锁手机，解锁后会自动继续")
+    say_wait(c, "unlock")
     end = time.monotonic() + UNLOCK_WAIT_S
     while rc and LOCKED.search(err or "") and time.monotonic() < end:
         c.check()   # 玩家取消照常能停
         time.sleep(UNLOCK_POLL_S)
         rc, data, err = call()
+    say_wait(c)
     note(c, "存档备份等手机解锁：" + ("已解锁，继续" if not (rc and LOCKED.search(err or "")) else f"等了 {UNLOCK_WAIT_S} 秒仍锁着"))  # 非玩家句
     return rc, data, err
 
@@ -1918,6 +2006,7 @@ def sign_and_install(c, ipa, team, dev, udid, bid, games, steps=True, standalone
         for g in games:
             pull_seen(c, dev["id"], bid, g, udid or dev["id"], docs=game_docs(g))
             backup_saves(c, dev["id"], bid, g, docs=game_docs(g))
+        install_started(c)
         rc, _, err = devicectl(c, "device", "install", "app", "--device", dev["id"], str(app), timeout=1800)
         if rc and classify(err, default="") == "device_tunnel_unavailable":
             # 开发者通道这一下没建起来（Wi-Fi 连着时常见）：等 10 秒原样再装一次，两次都不行才报
@@ -2562,6 +2651,7 @@ class WinPhone:
                     why = WIDGET_QUOTA if e.err == "free_appid_limit" else str(first)
                     self.c.diagnostic(f"这次没装小组件：{why}", code="widget_skipped", severity="warning")
                     return got
+            install_started(c := self.c)   # plumesign 签名和装是同一条命令：从签名起就停不下来
             try:
                 installed = sign()
             except Failure as e:
@@ -2611,6 +2701,7 @@ class WinPhone:
                 devcert.export_ipa(c, stage / "Payload")
             if steps: c.begin("装到 iPhone", 4, 6)
             b = self.W.impactor.bundled(c.r.get("resources")) or {}
+            install_started(c)
             try:
                 self.W.install_signed(self.W.plumesign_path(b.get("plumesign")), app, self.udid, log)
             except self.W.Fail as e:
@@ -4282,53 +4373,54 @@ def put_app(c, gid, ph, steps=True, many=False):
     if steps: c.begin(APP_STAGE, 2, 4)
     ap.pull_kept([gid])   # 机上留下的 NRO 先收回（#8be819），refresh_ios 补进程序件
     tmp = Path(tempfile.mkdtemp(prefix=".container-", dir=c.library))
-    try:
-        with packer.program_locks(c, [gid]):
-            refresh_local(c, gid)   # 同「更新这款」，一份定义
-            ipa, games, sid = packer.assemble(c, gid, dest=tmp, standalone=True)   # 主屏名 / 图标是这款的
-        plain = tmp / "S2Arm-app.ipa"
-        if ipa_strip_widget(ipa, plain):
-            ipa = plain
-        if steps: c.begin("签名并装到 iPhone", 3, 4)
+    with install_guard(c):   # 到装上的这份记进设备记录为止
         try:
-            got = ap.install(ipa, [], steps=False, bid=bid) or bid
-        except Failure as e:   # 保留原包名被系统验签拒：照实报是哪项校验拒的，不预检、不拦截（#2714）
-            why = kept_bundle_rejected(e, app_meta(c, gid)[1], bid) if kept else None
-            if why is None:
-                raise
-            if not many:   # 单款按「描述文件的包名被占着」保留原包名、设备不认这种签法：退回装前那一问（顶掉谁、点继续按描述文件的包名装）
-                fixed, _ = devcert.bundle_id(devcert.parse_profile(devcert.stored(c)[1]), gid)
-                names = occupant_names(c, bundle_occupants(c, ph, gid, fixed))
-                if names:
-                    raise Failure(APP_KEPT_REJECTED_ASK.format(app_meta(c, gid)[1], why.internal_check, "、".join(f"「{n}」" for n in names), fixed),
-                                  code="app_bundle_replace_confirm", internal=str(e)) from e
-            raise why from e
-        # 装上的这份留进这款的游戏文件夹（app_folder.py）：证书签的用签好的那份，Apple ID 的留未签名容器（AltStore / SideStore 可直接用）
-        signed_ipa = devcert.signed_app_ipa(c, got)
-        try:
-            files = app_files(c, gid, signed_ipa if signed_ipa.is_file() else ipa)
+            with packer.program_locks(c, [gid]):
+                refresh_local(c, gid)   # 同「更新这款」，一份定义
+                ipa, games, sid = packer.assemble(c, gid, dest=tmp, standalone=True)   # 主屏名 / 图标是这款的
+            plain = tmp / "S2Arm-app.ipa"
+            if ipa_strip_widget(ipa, plain):
+                ipa = plain
+            if steps: c.begin("签名并装到 iPhone", 3, 4)
+            try:
+                got = keep_phone(c, ph, lambda: ap.install(ipa, [], steps=False, bid=bid)) or bid
+            except Failure as e:   # 保留原包名被系统验签拒：照实报是哪项校验拒的，不预检、不拦截（#2714）
+                why = kept_bundle_rejected(e, app_meta(c, gid)[1], bid) if kept else None
+                if why is None:
+                    raise
+                if not many:   # 单款按「描述文件的包名被占着」保留原包名、设备不认这种签法：退回装前那一问（顶掉谁、点继续按描述文件的包名装）
+                    fixed, _ = devcert.bundle_id(devcert.parse_profile(devcert.stored(c)[1]), gid)
+                    names = occupant_names(c, bundle_occupants(c, ph, gid, fixed))
+                    if names:
+                        raise Failure(APP_KEPT_REJECTED_ASK.format(app_meta(c, gid)[1], why.internal_check, "、".join(f"「{n}」" for n in names), fixed),
+                                      code="app_bundle_replace_confirm", internal=str(e)) from e
+                raise why from e
+            # 装上的这份留进这款的游戏文件夹（app_folder.py）：证书签的用签好的那份，Apple ID 的留未签名容器（AltStore / SideStore 可直接用）
+            signed_ipa = devcert.signed_app_ipa(c, got)
+            try:
+                files = app_files(c, gid, signed_ipa if signed_ipa.is_file() else ipa)
+            finally:
+                signed_ipa.unlink(missing_ok=True)
         finally:
-            signed_ipa.unlink(missing_ok=True)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    ap.bid = got
-    # 新 App 里还没这款的存档：从手机上旧包名的 App / 通用壳复制过来（不动那边）；已有：不覆盖，别的 App 里也有就说清旧进度还在那边
-    carried = saves_elsewhere(c, ph, ap, gid) if had_save else carry_saves(c, ph, ap, gid)
-    if fixed:
-        c.diagnostic(APP_BUNDLE_FIXED.format(got), code="app_bundle_fixed", severity="warning")
-    if ap.info.get("free"):
-        c.diagnostic(FREE_APP_LIMIT, code="free_app_limit_note", severity="warning")
-    rec = layout.load_device(c, ph.key)
-    old = (rec.get("apps") or {}).get(gid) or {}
-    # 同一个包名只留一款（显式描述文件：装这款顶掉了之前装成同包名的那款）
-    apps = {k: v for k, v in (rec.get("apps") or {}).items() if k == gid or str((v or {}).get("bundleId") or "").lower() != got.lower()}
-    if rec.get("shellId") and str(rec.get("bundleId") or "").lower() == got.lower():
-        note(c, f"独立 App 和通用 S2Arm 是同一个包名（{got}）：手机上的通用 S2Arm 已被这款顶掉，记录里的壳与各款清掉")  # 非玩家句
-        rec = {k: v for k, v in rec.items() if k not in ("shellId", "games", "identity", "usage")}
-    until, known = app_expiry(c, ap)
-    signed = dict(at=time.time(), free=bool(ap.info.get("free")), mode=sign_mode(c), **({"expires": until} if known else {}))
-    entry = dict(old, bundleId=got, shellId=sid, team=team, signer=signer_kind(c, ph), signed=signed, at=time.time())
-    layout.save_device(c, ph.key, dict(rec, apps=dict(apps, **{gid: entry})))
+            shutil.rmtree(tmp, ignore_errors=True)
+        ap.bid = got
+        # 新 App 里还没这款的存档：从手机上旧包名的 App / 通用壳复制过来（不动那边）；已有：不覆盖，别的 App 里也有就说清旧进度还在那边
+        carried = saves_elsewhere(c, ph, ap, gid) if had_save else carry_saves(c, ph, ap, gid)
+        if fixed:
+            c.diagnostic(APP_BUNDLE_FIXED.format(got), code="app_bundle_fixed", severity="warning")
+        if ap.info.get("free"):
+            c.diagnostic(FREE_APP_LIMIT, code="free_app_limit_note", severity="warning")
+        rec = layout.load_device(c, ph.key)
+        old = (rec.get("apps") or {}).get(gid) or {}
+        # 同一个包名只留一款（显式描述文件：装这款顶掉了之前装成同包名的那款）
+        apps = {k: v for k, v in (rec.get("apps") or {}).items() if k == gid or str((v or {}).get("bundleId") or "").lower() != got.lower()}
+        if rec.get("shellId") and str(rec.get("bundleId") or "").lower() == got.lower():
+            note(c, f"独立 App 和通用 S2Arm 是同一个包名（{got}）：手机上的通用 S2Arm 已被这款顶掉，记录里的壳与各款清掉")  # 非玩家句
+            rec = {k: v for k, v in rec.items() if k not in ("shellId", "games", "identity", "usage")}
+        until, known = app_expiry(c, ap)
+        signed = dict(at=time.time(), free=bool(ap.info.get("free")), mode=sign_mode(c), **({"expires": until} if known else {}))
+        entry = dict(old, bundleId=got, shellId=sid, team=team, signer=signer_kind(c, ph), signed=signed, at=time.time())
+        layout.save_device(c, ph.key, dict(rec, apps=dict(apps, **{gid: entry})))
     if steps: c.begin("把这款的资源推进 iPhone（只推变了的文件；第一次大游戏要几分钟）", 4, 4)
     c.app_installed = dict(files, bundleId=got, gameId=gid)   # 资源没推完时失败页要说「App 已装上」（main.py 失败结果带上 appInstalled）
     g = next((x for x in games if packer.library_id(c, x).upper() == gid), gid)   # 程序号和游戏包号对不上时按程序号放（ipa.title_mismatch）
@@ -4336,7 +4428,7 @@ def put_app(c, gid, ph, steps=True, many=False):
     pushed, mods = old.get("pack", ""), old.get("mods") or {}
     try:
         ap.before_push({gid: pack})
-        pushed_files, size = ap.push(g, pack)
+        pushed_files, size = keep_phone(c, ph, lambda: ap.push(g, pack))
         pushed = pack_id(pack)
         mods = push_mods(c, ap, g, mods)
         push_diag_code(c, ap, g)
@@ -4388,7 +4480,7 @@ PUSH_SELECTED = "push_selected.json"   # 「更新所选」这一轮的进度（
 # 换哪一款都一样做不下去的：手机上没装 / 壳不是本版、手机断开或没准备好——整轮停下报这个原因；别的失败只记这一款、接着推下一款
 PUSH_OFFLINE = ("device_not_connected", "device_not_ready", "device_pairing_required")   # 设备没连上 / 没就绪：「更新所选」改成只在电脑上更新（#2875）
 PUSH_OFFLINE_LOCAL = "设备没连上：所选 {0} 款已在电脑上更新好。连上设备后再点「更新所选」把它们推过去（只推变了的）。"
-PUSH_SELECTED_STOP = ("shell_install_required", "shell_update_required", "win_apple_devices_missing", "device_not_connected", "device_not_ready", "device_required")
+PUSH_SELECTED_STOP = ("shell_install_required", "shell_update_required", "win_apple_devices_missing", "device_not_connected", "device_not_ready", "device_required", "device_disconnected")
 
 
 def ensure_ios_pack(c, gid):
@@ -4446,6 +4538,16 @@ def update_selected_local(c, games, why):
     return dict(games=rows, done=0, failed=0, remaining=len(games), local=True)
 
 
+def push_skipped(c, gid):
+    """界面在排队时取消了这一款（<私有目录>/push-skip/<任务>.<游戏号>）→ True，顺手删掉标记"""
+    mark = c.private / "push-skip" / f"{c.task}.{gid}"
+    try:
+        mark.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def _push_selected(c):
     """作业 pushSelected（总控台「更新所选」，0.6.0 通用壳）：所选几款按顺序各推一次（同单款「推到 iPhone」：push_game，只做这一款、要改写就前台改写）。
     一款失败记下原因、接着推下一款；换哪款都做不下去（PUSH_SELECTED_STOP）才整轮停。玩家点停 = 取消作业，推完的留着。
@@ -4479,8 +4581,16 @@ def _push_selected(c):
         state = dict(device=ph.key, games=games, done=[], failed={})
         atomic(state_path, state)
         rows, signer = [], ph if alone else None   # signer：独立 App 要签名的手机对象（用到才取；别的工具装的 S2Arm 那台 push_phone 不签名）
+        def report(row):   # 每款做完就告诉界面，不等整轮结束
+            rows.append(row)
+            c.emit("message", "", pushed=row)
         for i, g in enumerate(games, 1):
             c.check()
+            if push_skipped(c, g):
+                state["games"] = [x for x in state["games"] if x != g]   # 玩家取消了这一款：续推也不再推它
+                atomic(state_path, state)
+                c.emit("message", "", pushed=dict(gameId=g, skipped=True))
+                continue
             c.begin("按顺序把所选游戏推到 iPhone", i, len(games), key="pushSelected")
             c.emit("progress", "", done=i - 1, total=len(games), current=g)   # 前端按 current（游戏号）标正在推的那一行（gameId 是作业自带的键）
             try:
@@ -4489,20 +4599,20 @@ def _push_selected(c):
                     signer = signer or phone_for(c)
                     put_app(c, g, signer, steps=False, many=len(games) > 1)
                 else:
-                    push_game(c, g, ph, steps=False)
+                    keep_phone(c, ph, lambda: push_game(c, g, ph, steps=False))
                 state["done"].append(g); state["failed"].pop(g, None)
-                rows.append(dict(gameId=g, ok=True))
+                report(dict(gameId=g, ok=True))
             except Cancelled:
                 raise
             except Failure as e:
                 if e.code in PUSH_SELECTED_STOP:
                     raise
                 state["failed"][g] = dict(code=e.code, message=str(e))
-                rows.append(dict(gameId=g, ok=False, code=e.code, message=str(e)))
+                report(dict(gameId=g, ok=False, code=e.code, message=str(e)))
             except Exception as e:   # 这一款的意外错误：记下、接着推下一款（日志里有完整原因）
                 trace(c, f"{g} 推送出错：{type(e).__name__} {str(e)[:300]}")  # 非玩家句
                 state["failed"][g] = dict(code="job_failed", message=str(e)[:300])
-                rows.append(dict(gameId=g, ok=False, code="job_failed", message=str(e)[:300]))
+                report(dict(gameId=g, ok=False, code="job_failed", message=str(e)[:300]))
             finally:
                 atomic(state_path, state)
     # 有款没推成：整单按失败报（#1756：原先照报「完成」，两端界面都不看逐款结果，进度条跑完、手机上还是「需要导入」、总控台还是「更新」）。
@@ -4511,7 +4621,7 @@ def _push_selected(c):
     if state["failed"]:
         first = next(r for r in rows if not r["ok"])
         raise Failure(first["message"], code=first["code"], facts=dict(games=rows))
-    return dict(games=rows, done=len(state["done"]), failed=len(state["failed"]), remaining=len(games) - len(state["done"]))
+    return dict(games=rows, done=len(state["done"]), failed=len(state["failed"]), remaining=len(state["games"]) - len(state["done"]))
 
 
 def forget_other_app(c, ph, back=False):
@@ -4558,7 +4668,13 @@ def install_shell(c, ph, steps=True):
     if steps: c.begin("组 S2Arm（不带游戏）", stages - 1, stages)
     ipa, _, sid = packer.assemble_shell(c)
     if steps: c.begin("签名并装到 iPhone", stages, stages)
-    ph.install(ipa, [], steps=False)
+    with install_guard(c, final=True):
+        return _install_shell(c, ph, ipa, sid, back, before)
+
+
+def _install_shell(c, ph, ipa, sid, back, before):
+    import ipa as packer
+    keep_phone(c, ph, lambda: ph.install(ipa, [], steps=False))
     forget_other_app(c, ph, back)
     rec = layout.load_device(c, ph.key)
     if ph.bid and rec.get("apps"):   # 显式描述文件只有一个包名：装壳顶掉了装成同包名的独立 App
@@ -5030,7 +5146,8 @@ def _install(c):
     c.begin("找签名账号与 iPhone", 1, 6)
     if chosen_layout(c, gid) == "standalone":   # 独立 App（一 App 一游戏）：这款自己签一个 App 装上
         return put_app(c, gid, phone_for(c))
-    out = push_game(c, gid, push_phone(c))   # 「推到 iPhone」只推这一款，不装壳；别的工具装的 S2Arm 推进它自己的包名（结构 4）
+    ph = push_phone(c)
+    out = keep_phone(c, ph, lambda: push_game(c, gid, ph))   # 「推到 iPhone」只推这一款，不装壳；别的工具装的 S2Arm 推进它自己的包名（结构 4）
     return dict(out, **shell_ipa_beside(c))
 
 
@@ -5067,7 +5184,35 @@ def _restore_previous(c):
     c.begin("找签名账号与 iPhone", 1, 3)
     ph = phone_for(c)
     c.begin("装回上一版 S2Arm", 2, 3)
-    ph.install(previous, games, steps=False)
+    with install_guard(c, final=True):
+        return _put_previous(c, ph, current, previous, games, old_sid, dropped, version)
+
+
+def _shell_version(c, ipa):
+    import ipa as packer
+    try:
+        return packer.ipa_version(ipa)
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def phone_shell_version(c, ph):
+    """手机上现在那个 S2Arm 的版本；读不到 → 空"""
+    apps = phone_s2arm(c, ph) or []
+    return next((str(a.get("version") or "") for a in apps if str(a["bundleId"]).lower() == str(ph.bid or "").lower()), "")
+
+
+def _put_previous(c, ph, current, previous, games, old_sid, dropped, version):
+    try:
+        keep_phone(c, ph, lambda: ph.install(previous, games, steps=False))
+    except Failure as e:
+        # 安装指令报失败不等于没装上：看手机上实际是哪一版。确定已经是上一版 → 照装好记；读不到、或两版同号分不出 → 照实说不确定，不猜
+        now = phone_shell_version(c, ph)
+        known = now if now and version != _shell_version(c, current) else ""
+        if not known or known != version:
+            c.emit("message", "", phoneVersion=known)
+            raise
+        note(c, f"安装指令报失败（{e.code}），但手机上已经是 {now}：照装好记")  # 非玩家句
     c.begin("记下手机上现在的版本", 3, 3)
     tmp = current.with_name(current.name + ".swap")
     if current.is_file():

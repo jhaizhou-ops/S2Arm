@@ -4,6 +4,20 @@ import NXModel
 import Foundation
 import S2ArmAppleAdapter
 
+/// 这一单勾了什么、装到哪台、装好后的事实；重试照原样再来一次
+struct AppleTVRun: Equatable {
+    let gameID: String
+    let install: Bool
+    let export: Bool
+    let device: String?
+    var deviceName: String
+    let folder: String?
+    var packBytes: Int64?
+    var free = false
+    /// 附带说明：安装包导到哪、另一样没成的原因
+    var notes: [String] = []
+}
+
 extension S2ArmLauncherModel {
     /// 存档自动备份间隔（同 TVPort Model.backupInterval：30 分钟）
     static let appleTVBackupInterval: UInt64 = 30 * 60
@@ -47,7 +61,8 @@ extension S2ArmLauncherModel {
         let device = picked ?? preferredAppleTV
         appleTVRun = AppleTVRun(gameID: game.id, install: install, export: export, device: device,
                                 deviceName: appleTVOptions(offline: "{0}").first { $0.value == device }?.label ?? "", folder: folder)
-        start(install ? .installTV : .exportTV, game: game, name: game.name) { [weak self] sink in
+        start(install ? .installTV : .exportTV, game: game, name: game.name,
+              device: install ? TaskDevice(id: device ?? "", name: appleTVRun?.deviceName ?? "", kind: "Apple TV") : nil) { [weak self] sink in
             guard let self else { return nil }
             let l = Localizer()
             @MainActor func say(_ key: String, _ arg: String) { self.appleTVRun?.notes.append(l.t(key).replacingOccurrences(of: "{0}", with: arg)) }

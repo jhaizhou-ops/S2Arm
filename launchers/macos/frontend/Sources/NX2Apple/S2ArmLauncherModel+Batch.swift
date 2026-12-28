@@ -139,15 +139,16 @@ extension S2ArmLauncherModel {
         // 计划顶层 androidSerial 对这批每一款的安卓子作业都生效（export_plan._run_step → installSerial）：建批时定，继续 / 重试沿用
         batchAndroidSerial = items.contains { ($0["platforms"] as? [String] ?? []).contains("android") } ? androidPhone : nil
         batchPhone = phone; batchPhoneSent = []
-        batchDraft = []
+        batchDraft = []; batchShown = false
         runBatchExport()
+        openTasks(batchItems.first.flatMap { $0["gameId"] as? String }.map { LauncherTask.key(.export, $0, nil, "") })
         return nil
     }
 
     /// 按批次文件起出包编排作业（剃刀 H13，pack/jobs/export_plan.py）：下一个出谁、记账、磁盘满暂停、这台电脑出不了的平台都在作业层；
     /// 这里只按它的事件一款换一个出包会话（exportSink → batchStepStarted），留在清单页看整批进度（单款运行页可从顶部胶囊打开）
     func runBatchExport() {
-        batchRunning = true; batchError = nil; batchShown = true
+        batchRunning = true; batchError = nil
         let hasIPhone = batchItems.contains { ($0["platforms"] as? [String] ?? []).contains("iphone") }
         batchWork = Task { [weak self] in
             guard let self else { return }
@@ -158,12 +159,29 @@ extension S2ArmLauncherModel {
             self.finishBatchGame()   // 最后一款的会话收尾（取消时正在出的那个平台由作业层记成已取消）
             self.batchRunning = false
             if let s = await self.provider.client.batch("show"), s["batch"] != nil { self.batchState = s }
+            if await self.resumeAfterDrop() { return }
             // 编排作业自己没成（批次记录写不进、已有一个在出、起不来）：原因写在清单页。暂停（磁盘满 / 启动器退出）与取消看批次状态
             if let failure, failure.state == .failed || failure.state == .interrupted { self.batchError = failure.errorDescription ?? "" }
             else if let other { self.batchError = other.localizedDescription }
             self.batchFinished()
             self.pumpQueue()
         }
+    }
+
+    /// 只停了这一批里的一款：别的款接回来接着出。→ 有没有接着出
+    private func resumeAfterDrop() async -> Bool {
+        guard let gid = batchDrop else { return false }
+        batchDrop = nil
+        guard batchPaused == nil, await provider.client.batch("cancel", ["--game", gid]) != nil,
+              let state = await provider.client.batch("resume"), state["batch"] != nil else { return false }
+        batchState = state
+        guard state["next"] is [String: Any] else { return false }
+        runBatchExport()
+        return true
+    }
+    /// 这一批里还没轮到的一款不出了
+    func dropBatchGame(_ gid: String) {
+        Task { if let s = await provider.client.batch("cancel", ["--game", gid]), s["batch"] != nil { batchState = s } }
     }
 
     /// 编排作业的计划：source = batch；选了安卓手机时带计划顶层 androidSerial（这批每一款的安卓包出好都推到这台）
@@ -192,7 +210,6 @@ extension S2ArmLauncherModel {
         var s = JobSession(kind: .export, gameID: gid, name: item["name"] as? String ?? gid)
         s.export = ExportRun(platforms: (item["platforms"] as? [String] ?? []).compactMap(Self.exportPlatform))
         session = s
-        sessionHidden = true
     }
 
     /// 一个平台出完：重读批次（清单页各款的状态）
@@ -223,7 +240,7 @@ extension S2ArmLauncherModel {
     private func batchCommand(_ command: String, _ args: [String] = [], games: [String]?) {
         guard !mainBusy, !batchRunning, !batchHoldsPlay(games) else { return }
         Task {
-            guard accept(await provider.client.batch(command, args)) else { batchShown = true; return }   // 「重试 / 继续」没成：批量页说清原因
+            guard accept(await provider.client.batch(command, args)) else { return }   // 没成：原因写在任务页那一款下面
             runBatchExport()
         }
     }

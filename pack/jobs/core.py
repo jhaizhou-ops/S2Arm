@@ -801,6 +801,7 @@ class Context:
         self.stage_key, self.keychain_prompt = None, False   # 本阶段的机读标记（begin 设）：前端认这两个，不按中文阶段名 / 步骤号猜
         self.number = self.count = self.seq = 0
         self.cancelled = False
+        self.stop_held, self.stop_asked = False, False   # 正往手机上装的那一段：收到停止先记着（install.install_guard）
         self.children = set()
         self.guard = threading.RLock()
         self.last_progress = 0
@@ -1438,6 +1439,9 @@ class Context:
             raise Failure("无法停止本任务进程组：" + self.redact(result.stderr))  # 非玩家句
 
     def stop(self):
+        if getattr(self, "stop_held", False):   # 装到一半不能停：装完、记录写好再说
+            self.stop_asked = True
+            return
         self.cancelled = True
         try:
             _hdd_module(self).request_cancel(_hdd_cancel(self))

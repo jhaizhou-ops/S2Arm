@@ -17,7 +17,8 @@
   show   [--private-root]                                 → {batch, next, summary}；没有批次 → {}
   create --private-root R --json <批次>                   → 新建（上一批出完了才覆盖；还没出完 / 暂停着拒收，走 retry / resume 或先 clear，审计 P2-270）
   mark   --private-root R --game G --platform P --state S [--message M] [--code C] [--output O]
-  recover / cancel / resume / clear --private-root R
+  recover / resume / clear --private-root R
+  cancel --private-root R [--game G]
   retry  --private-root R [--game G]
 """
 import argparse
@@ -154,7 +155,13 @@ def mark(batch, gid, platform, state, message="", code=None, output=None):
     return batch
 
 
-def cancel(batch):
+def cancel(batch, gid=None):
+    """整批取消；给游戏号只取消这一款，并记下是单独取消的（dropped）：之后整批接着出（resume）时不把它接回来"""
+    if gid:
+        for result in find(batch, gid)["results"].values():
+            if result["state"] in ("pending", "running", "cancelled"):
+                result.clear(); result.update(state="cancelled", dropped=True)
+        return batch
     for item in batch["items"]:
         for result in item["results"].values():
             if result["state"] in ("pending", "running"):
@@ -163,10 +170,10 @@ def cancel(batch):
 
 
 def resume(batch):
-    """接着出：取消的接回来（失败的不动、暂停也不解除，都走 retry）"""
+    """接着出：取消的接回来（单独取消的那几款不接；失败的不动、暂停也不解除，都走 retry）"""
     for item in batch["items"]:
         for result in item["results"].values():
-            if result["state"] == "cancelled":
+            if result["state"] == "cancelled" and not result.get("dropped"):
                 result.clear(); result["state"] = "pending"
     return batch
 
@@ -248,7 +255,7 @@ def run(a):
                 raise ValueError("mark 要 --game --platform --state")  # 非玩家句
             mark(batch, a.game, a.platform, a.state, a.message, a.code, a.output)
         elif a.command == "recover": recover(batch)
-        elif a.command == "cancel": cancel(batch)
+        elif a.command == "cancel": cancel(batch, a.game)
         elif a.command == "resume": resume(batch)
         elif a.command == "retry": retry(batch, a.game)
     save(a.private_root, batch)

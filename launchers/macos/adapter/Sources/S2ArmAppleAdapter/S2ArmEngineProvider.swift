@@ -327,6 +327,7 @@ public final class S2ArmEngineProvider: EngineProvider {
         try await installer.appleLogin(account: account, password: password, events: events)
     }
     public func appleAccount() async throws -> AppleAccount { try await installer.appleAccount() }
+    public func skipPush(_ gameId: String, taskId: String) throws { try installer.skipPush(gameId, taskId: taskId) }
     public func appleLoginCode(_ code: String, taskId: String) throws { try installer.appleLoginCode(code, taskId: taskId) }
 
     public func install(gameId: String, teamId: String? = nil, device: String? = nil, acceptDropped: Bool = false, accept: Set<String> = [], mode: String? = nil,

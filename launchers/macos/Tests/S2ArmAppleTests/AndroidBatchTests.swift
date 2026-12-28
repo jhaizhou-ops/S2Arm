@@ -128,7 +128,7 @@ import TestPixels
         for _ in 0..<300 where model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.androidPhones.isEmpty)
         model.exportPhones = []
-        try shot(AnyView(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100AAAA00000000", preselect: nil, results: false), refreshOnAppear: false,
+        try shot(AnyView(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100AAAA00000000", preselect: nil), refreshOnAppear: false,
                                          sign: "appleId", layout: "shell", picked: [])), "mac_exportsheet_android", width: 820, height: 1000)
         let phone = PhoneOverview.Phone(device: "U1", name: "Probe iPhone", installed: true, shellCurrent: true, bundleId: "com.s2arm.app", signedAt: Date(), free: false,
                                         expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [])

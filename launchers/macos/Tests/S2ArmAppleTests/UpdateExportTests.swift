@@ -416,15 +416,6 @@ import TestPixels
 
     /// 成功页的独立 App 存档说明（export.done.standaloneSaveCarry）：出法是独立 App 就出（不论签名方式、装到设备或导出到文件夹）；通用 S2Arm 不出。期望手写
     func testStandaloneSaveCarryNote() async throws {
-        var done = ExportFlow(gameID: "0100A", sign: "devCert", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "甲", state: .done)], layout: "standalone")
-        XCTAssertTrue(ExportSheetView.showsSaveCarry(done, folderDone: false), "独立 App 装好一台 → 出")
-        done.layout = "shell"
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(done, folderDone: false), "通用 S2Arm → 不出")
-        let failed = ExportFlow(gameID: "0100A", sign: "appleId", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "甲", state: .failed)], layout: "standalone")
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(failed, folderDone: false), "一台都没装好不是成功页 → 不出")
-        let folder = ExportFlow(gameID: "0100A", sign: "none", rows: [], layout: "standalone")
-        XCTAssertTrue(ExportSheetView.showsSaveCarry(folder, folderDone: true), "独立 App 导出到文件夹成功 → 出（自签也出）")
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(folder, folderDone: false))
         XCTAssertFalse(BackendText.launcherText("export.done.standaloneSaveCarry", language: "zh-Hans").hasPrefix("["))
         // 开始时把确认页 ② 选的出法记进这一单
         model.startExportSheet(try game("0100A"), sign: "devCert", layout: "standalone", devices: [])
@@ -433,9 +424,9 @@ import TestPixels
     }
 
     func testFailedRowShellButtonFollowsCode() {
-        XCTAssertEqual(ExportSheetView.shellLinkKey("shell_install_required"), "exportsheet.link.installShell", "没装 →「先装 S2Arm」")
-        XCTAssertEqual(ExportSheetView.shellLinkKey("shell_update_required"), "exportsheet.link.updateShell", "不是本版 →「先更新 S2Arm」")
-        XCTAssertNil(ExportSheetView.shellLinkKey("device_not_connected"), "别的失败码不给这个按钮")
+        XCTAssertEqual(TaskDetail.shellLinkKey("shell_install_required"), "exportsheet.link.installShell", "没装 →「先装 S2Arm」")
+        XCTAssertEqual(TaskDetail.shellLinkKey("shell_update_required"), "exportsheet.link.updateShell", "不是本版 →「先更新 S2Arm」")
+        XCTAssertNil(TaskDetail.shellLinkKey("device_not_connected"), "别的失败码不给这个按钮")
         XCTAssertEqual(BackendText.launcherText("exportsheet.row.installed", language: "zh-Hans"), "已装到这台")
         for lang in ["zh-Hant", "en", "ja", "es", "fr"] {
             XCTAssertFalse(BackendText.launcherText("exportsheet.row.installed", language: lang).hasPrefix("["), "缺 \(lang)")
@@ -667,8 +658,14 @@ import TestPixels
     func testStandaloneSaveCarryShot() throws {
         model.exportFlows["0100A"] = ExportFlow(gameID: "0100A", sign: "devCert", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .done,
                                                  next: [.key("exportsheet.phone.openApp", "甲")])], layout: "standalone")
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100A", results: true), refreshOnAppear: false, sign: "devCert", layout: "standalone"),
+        try shot(resultPage(),
                  "5_独立App装好_存档怎么搬说明", width: 820, height: 700)
+    }
+
+    /// 装完看结果的地方：任务页「装置」那一栏
+    private func resultPage() -> TaskPage {
+        model.openTasks(kind: .install, gameID: "0100A")
+        return TaskPage(model: model, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: "zh-Hans")
     }
 
     func testPerDeviceResults() throws {
@@ -681,7 +678,7 @@ import TestPixels
         flow.rows[2].state = .failed; flow.rows[2].code = "shell_update_required"
         flow.rows[2].message = "手机上的 S2Arm 不是这一版：先点「更新 S2Arm」，再把这款推到 iPhone。"
         model.exportFlows["0100A"] = flow
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100A", results: true), refreshOnAppear: false, sign: "appleId", layout: "shell"),
+        try shot(resultPage(),
                  "3_逐台结果页_一台装好_没装S2Arm_S2Arm旧", width: 820, height: 700)
     }
 }

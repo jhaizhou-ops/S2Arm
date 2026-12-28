@@ -454,7 +454,7 @@ extension LauncherView {
     ///   不知道当初是哪台、或要先重做 iPhone 版：打开导出确认页，由玩家选
     func openRenew(_ game: GameSummary) {
         guard let device = Self.renewDevice(game) else { model.openExportSheet(game.id, preselect: Self.renews(game) ? game.iphoneInstallDevice : nil); return }
-        installFor = game.id; model.install(game, device: device)
+        model.install(game, device: device); model.openTasks(kind: .install, gameID: game.id)
     }
     static func renewDevice(_ game: GameSummary) -> String? {
         renews(game) && game.iphoneExportable ? game.iphoneInstallDevice.flatMap { $0.isEmpty ? nil : $0 } : nil
@@ -474,9 +474,8 @@ extension LauncherView {
         switch homeReturnSlot(game) {
         case .game?: model.playHidden = false; return
         case .main?, .phone?:
-            model.sessionHidden = false
-            if model.batchRunning { model.batchShown = true }
-            return
+            guard let busy = model.session else { return }
+            model.openTasks(kind: busy.kind, gameID: busy.gameID); return
         case .side?, nil: break
         }
         if game.location.state == "missing" { missingFor = game; return }
@@ -493,9 +492,8 @@ extension LauncherView {
         }
     }
     var showingHome: Bool {
-        if model.showsWelcome || model.batchShown || model.viewingResult != nil || model.exportFor != nil { return false }
+        if model.showsWelcome || model.batchShown || model.tasksOpen || model.exportFor != nil { return false }
         if model.playVisible { return false }
-        if let session = model.session, !model.sessionHidden, !model.isInline(session) { return false }
         return true
     }
     func configurePadNavigation() {
@@ -747,6 +745,7 @@ struct HomeMoreMenu: View {
             Item(id: "home.refresh", title: loc.t("s2arm.library.refresh"), symbol: "arrow.clockwise", disabled: model.loading) { [model] in model.refresh() },
             // 不连手机、不经总控台：组不带游戏的通用 S2Arm.ipa 放进「S2Arm 游戏包」（作业 installUpdate + mode export → export_shell_ipa），
             //   给 LiveContainer / SideStore / AltStore 自签（11-21 维护者；同总控台「别的工具装的」那台手机下的同名按钮）
+            Item(id: "home.batch", title: loc.t("task.batch"), symbol: "shippingbox", disabled: model.games.isEmpty) { [model] in model.openBatchSetup() },
             Item(id: "home.exportShellIpa", title: BackendText.launcherText("console.button.exportShellIpa", language: lang), symbol: "square.and.arrow.up",
                  disabled: false) { [model] in model.updatePhone(acceptStale: false, repack: [], language: lang, mode: "export") },
         ]

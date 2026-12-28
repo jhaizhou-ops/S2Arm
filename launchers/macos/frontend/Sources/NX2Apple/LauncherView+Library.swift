@@ -94,7 +94,7 @@ extension LauncherView {
         case "launchSettings": displayFor = game.id
         case "saves": saveFor = game.id
         case "input": inputFor = game.id
-        case "results": model.viewingResult = model.finishedExports[game.id]
+        case "results": model.openTasks(kind: .export, gameID: game.id)
         case "appleTV": model.deviceExport = DeviceExportRequest(kind: .appleTV, gameID: game.id)
         case "freeSpace": spaceFor = game.id
         case "diag": model.diagUploadFor = game.id   // 上传给开发者；上传没成在弹窗里退回导出
@@ -102,7 +102,7 @@ extension LauncherView {
         case "reveal": model.reveal(game)
         case "move": moveGame(game)
         case "clearCache": clearFor = game
-        case "delete": deleteFor = game
+        case "delete": deleteAsks = !model.gameTasks(game.id).isEmpty; deleteFor = game
         default: break
         }
     }
@@ -323,7 +323,7 @@ struct MoreMenu: View {
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 menuLine
             }
-            let results = model.finishedExports[game.id] != nil && !(model.mainBusy && model.session?.gameID == game.id)
+            let results = model.tasks.contains { $0.kind == .export && $0.gameID == game.id }
             cardRow(card["relink"])
             if results {   // 这款上次出包 / 装机 / 导出的结果页（原首页圆钮）
                 row("results", txt("library.hero.results"), "list.bullet.rectangle")
@@ -363,7 +363,7 @@ struct MoreMenu: View {
     private func row(_ id: String, _ title: String, _ symbol: String, danger: Bool = false) -> some View {
         Button { act(id) } label: { MoreMenuRowLabel(title: title, symbol: symbol, danger: danger) }
             .buttonStyle(.plain)
-            .controllerControl(activate: { act(id) })
+            .controllerControl(activate: { act(id) }).controllerID("more." + id)
             .controllerRingRadius(LauncherTheme.Focus.rowRadius)
     }
 }

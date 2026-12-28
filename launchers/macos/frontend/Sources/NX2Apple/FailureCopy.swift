@@ -14,6 +14,9 @@ struct FailureCopy: Equatable {
     private static let own: [String: (reason: String, next: String)] = [
         "out_of_memory": ("s2arm.fail.memory.title", "s2arm.fail.memory.next"),
         "free_app_limit": ("s2arm.fail.freeApps.title", "s2arm.fail.freeApps.next"),
+        "device_locked": ("s2arm.fail.locked.title", "s2arm.fail.locked.next"),
+        "device_not_connected": ("s2arm.fail.noDevice.title", "s2arm.fail.noDevice.next"),
+        "device_disconnected": ("task.wait.lost", "s2arm.fail.lost.next"),
         "disk_full": ("s2arm.fail.disk.title", "s2arm.fail.disk.next"),
     ]
 

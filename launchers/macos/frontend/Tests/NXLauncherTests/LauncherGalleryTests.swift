@@ -195,9 +195,12 @@ import S2ArmAppleAdapter
     /// 装回上一版没成、两边存档不同：六种语言都放得下
     func testRestoreFailureAndCloudConflictFitInEveryLanguage() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model, restore = S2ArmLauncherModel.PhoneRestore(device: "D1", name: "示例 iPhone", kind: "iPhone", version: "v0.8.5", shown: true)
-        m.lastPhoneSession = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", phase: .finished(.failed), message: "S2Arm 正在 iPhone 上运行", suggestion: "先在手机上关闭 S2Arm，再点重试")
-        try await show("R02-X10-restore-failed", fixture) { AnyView(PhoneRestoreSheet(model: m, restore: restore)) }
+        let m = fixture.model
+        var failed = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", phase: .finished(.failed), message: "S2Arm 正在 iPhone 上运行", suggestion: "先在手机上关闭 S2Arm，再点重试")
+        failed.device = TaskDevice(id: "D1", name: "示例 iPhone", kind: "iPhone")
+        m.recordTask(failed); m.openTasks()
+        try await show("R02-X10-restore-failed", fixture, size: CGSize(width: 800, height: 630)) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.closeTasks()
         try await show("R12-X08-cloud-conflict", fixture) { AnyView(CloudConflictSheet(conflict: Self.conflict()) { _ in }) }
     }
 
@@ -216,7 +219,6 @@ import S2ArmAppleAdapter
         try await menu("R01-X34-more-missing", ["location": at("missing")])
         try await menu("R01-X30-more", ["location": at("ok"), "iphoneInstall": ["at": 1_766_000_000]])
         m.session = JobSession(kind: .export, gameID: "other", name: "示例赛车")
-        m.sessionHidden = true   // 出包页收起，停在首页
         let game = try XCTUnwrap(m.games.first)
         try await show("R01-X35-wait-notice", fixture, size: CGSize(width: 1440, height: 848), act: { _ in
             m.libraryNotice = nil; XCTAssertTrue(m.menuMustWait("clearCache", game))   // 提示几秒后自动收起，每种语言存图前重新点一次
@@ -229,7 +231,6 @@ import S2ArmAppleAdapter
         let m = fixture.model
         try await library(fixture, [Self.game("fixture", "示例冒险", [:])])
         m.session = JobSession(kind: .export, gameID: "other", name: "示例赛车")
-        m.sessionHidden = true
         try await show("R01-X36-plus-busy", fixture, size: CGSize(width: 1440, height: 848), act: { window in
             XCTAssertTrue(m.gamepad.controlTargets(in: window).contains { $0.id == "top.import" }, "有作业在跑时「＋」要能点")
             m.libraryNotice = nil; m.openAddGames()
@@ -239,126 +240,38 @@ import S2ArmAppleAdapter
         XCTAssertTrue(m.showAddGames, "没有作业时直接打开")
     }
 
-    /// 手机作业没走成：顶栏手机图标带红点，按它打开失败页；失败页开着时不出红点
-    func testPhoneFailureDotFitsInEveryLanguage() async throws {
+    /// 顶栏的任务入口：有几件写几件，窄窗口收成图标；点了打开任务页，手柄走得到
+    func testTaskEntryAndPageFitInEveryLanguage() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model
-        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "P1", "name": "我的 iPhone", "installed": true, "shellCurrent": true, "online": "usb"]]]   // 读完库会再读一次手机
-        try await library(fixture, [Self.game("fixture", "示例冒险", [:])])
-        try await waitForUI { m.phoneOverview != nil }
-        for (name, kind) in [("R01-X37-update-failed", JobSession.Kind.installUpdate), ("R01-X38-send-failed", .pushSelected)] {
-            var failed = JobSession(kind: kind, gameID: nil, name: "S2Arm", phase: .finished(.failed))
-            failed.failureCode = kind == .installUpdate ? "device_not_connected" : "device_locked"
-            try await show(name, fixture, size: CGSize(width: 1440, height: 848), act: { window in
-                m.phoneSession = nil; m.dynamicFinished(failed, .failed)
-                try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id == "top.library" } }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-            try await show(name + "-reason", fixture, size: CGSize(width: 1440, height: 848), act: { window in
-                m.phoneSession = nil; m.dynamicFinished(failed, .failed)
-                try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id == "top.library" } }
-                m.gamepad.focus("top.library"); m.gamepad.handle(.confirm)
-                try await waitForUI { m.phoneSession?.kind == kind && !m.gamepad.controlTargets(in: window).contains { $0.id == "top.library" } }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        let m = fixture.model, long = "示例冒险：名字很长很长很长的测试游戏", wide = CGSize(width: 1440, height: 848), narrow = CGSize(width: 800, height: 450)
+        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        try await library(fixture, [Self.game("fixture", long, [:])])
+        m.openTasks()
+        for (tag, size) in [("wide", wide), ("narrow", narrow)] { try await show("R31-empty-" + tag, fixture, size: size, page) }
+        m.closeTasks()
+        var export = JobSession(kind: .export, gameID: "fixture", name: long, log: ["09:41 准备", "09:42 出包"], progress: Self.progress(["出包"], count: 2, overall: 0.4)); export.export = ExportRun(platforms: [.mac, .ios])
+        var push = JobSession(kind: .pushSelected, gameID: nil, name: ""); push.device = TaskDevice(id: "P1", name: "名字特别长的示例 iPhone 17 Pro Max", kind: "iPhone")
+        push.pushes = [PushItem(id: "fixture", name: long, state: .running)]
+        m.session = export; m.phoneSession = push
+        for (tag, size) in [("wide", wide), ("narrow", narrow)] {
+            m.closeTasks()
+            try await show("R31-entry-" + tag, fixture, size: size, act: { window in
+                try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id == "top.tasks" } }
+            }, page)
+            XCTAssertEqual(m.liveTaskCount, 2)
+            m.openTasks(kind: .export, gameID: "fixture")
+            try await show("R31-pack-" + tag, fixture, size: size, page)
+            m.openTasks(kind: .install)
+            try await show("R31-device-" + tag, fixture, size: size, page)
         }
-        // 失败时那一页就开着：看着呢，不留红点
-        m.phoneSession = nil
-        try await show("R01-X37-seen", fixture, size: CGSize(width: 1440, height: 848), act: { _ in
-            var failed = JobSession(kind: .installUpdate, gameID: nil, name: "S2Arm"); m.phoneSession = failed
-            failed.phase = .finished(.failed); m.phoneSession = failed; m.dynamicFinished(failed, .failed)
-            try await waitForUI { m.dynamicFailed == nil }
-            m.phoneSession = nil
-        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-    }
-
-    /// 收起的「更新 iPhone 上的 S2Arm」：顶栏只有一颗胶囊，点了回到它的进度页；胶囊在左、圆图标在右
-    func testPhoneUpdateHasOnePillThatReopensItsPage() async throws {
-        let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model
-        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "P1", "name": "我的 iPhone", "installed": true, "shellCurrent": true, "online": "usb"]]]
-        try await library(fixture, [Self.game("fixture", "示例冒险", [:])])
-        try await waitForUI { m.phoneOverview != nil }
-        m.availableUpdate = ["version": "9.9.9"]
-        try await show("R01-X39-one-pill", fixture, size: CGSize(width: 1440, height: 848), act: { window in
-            var job = JobSession(kind: .installUpdate, gameID: nil, name: "正在更新 iPhone 上的 S2Arm"); job.progress = Self.progress(["装到 iPhone"], count: 1, overall: 0.75)
-            m.phoneSession = job; m.phoneHidden = true
-            @MainActor func top() -> [LauncherPadTarget] { m.gamepad.controlTargets(in: window).filter { $0.id.hasPrefix("top.") && !["top.brand", "top.import"].contains($0.id) }.sorted { $0.frame.minX < $1.frame.minX } }
-            try await waitForUI { top().contains { $0.id == "top.library" } }
-            XCTAssertEqual(top().map(\.id), ["top.library", "top.update", "top.player", "top.controller", "top.messages", "top.settings", "top.report"])
-            XCTAssertEqual(m.dynamicJob?.fraction, 0.75); XCTAssertEqual(m.phoneUpdatePercent, 75)
-            m.gamepad.focus("top.library"); m.gamepad.handle(.confirm)
-            try await waitForUI { !m.phoneHidden && !top().contains { $0.id == "top.library" } }
-            XCTAssertEqual(m.phoneSession?.kind, .installUpdate, "回到进度页，不是游戏库")
-            m.phoneHidden = true
-            try await waitForUI { top().contains { $0.id == "top.library" } }
-        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-        m.phoneSession = nil
-    }
-
-    /// 顶栏胶囊：宽窗口写短句，窄窗口有两颗以上时全部收成圆图标；编号不变，手柄照样点得开
-    func testTopPillsCollapseIntoIconsInNarrowWindows() async throws {
-        let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model, name = "示例冒险：名字很长很长很长的测试游戏"
-        try await library(fixture, [Self.game("fixture", name, [:])])
-        func packing(_ name: String) -> JobSession { var s = JobSession(kind: .export, gameID: "fixture", name: name, progress: Self.progress(["出包"], count: 2, overall: 0.4)); s.export = ExportRun(platforms: [.mac]); return s }
-        let play = JobSession(kind: .play, gameID: "fixture", name: "示例冒险"), wide = CGSize(width: 1440, height: 848), narrow = CGSize(width: 800, height: 630)
-        var shot = 0
-        @MainActor func frames(_ window: NSWindow, _ ids: [String]) async throws -> [CGRect] {
-            try await waitForUI { Set(ids).isSubset(of: m.gamepad.controlTargets(in: window).map(\.id)) }
-            try await Task.sleep(for: .milliseconds(80))
-            if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"], let bar = window.standardWindowButton(.closeButton)?.superview {   // 按钮在系统标题栏里，整页截图拍不到
-                shot += 1
-                try XCTUnwrap(XCTUnwrap(TestPixels.render(bar)).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("R01-X50-bar-\(shot).png"))
-            }
-            return ids.compactMap { id in m.gamepad.controlTargets(in: window).first { $0.id == id }?.frame }
+        for wait in [JobWait.Reason.unlock, .reconnect] {
+            m.phoneSession?.wait = JobWait(reason: wait, until: Date().addingTimeInterval(118))
+            try await show("R31-wait-\(wait.rawValue)", fixture, size: narrow, page)
         }
-        for (tag, size, circles) in [("wide", wide, false), ("narrow", narrow, true)] {
-            m.session = packing(name); m.sessionHidden = true; m.playSession = play; m.playHidden = true; m.phoneResult = (gameID: "fixture", name: name, ok: false)
-            try await show("R01-X50-pills-" + tag, fixture, size: size, act: { window in
-                let found = try await frames(window, ["top.export", "top.playTask", "top.phone"])
-                XCTAssertEqual(found.count, 3)
-                for f in found { if circles { XCTAssertEqual(f.width, 36, accuracy: 1) } else { XCTAssertGreaterThan(f.width, 60); XCTAssertLessThan(f.width, 320) } }
-                if circles { m.gamepad.focus("top.playTask"); m.gamepad.handle(.confirm); XCTAssertFalse(m.playHidden, "收成圆图标也回得到那一局"); m.playHidden = true }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-        }
-        m.playSession = nil; m.phoneResult = nil; m.session = packing("示例冒险"); m.sessionHidden = true
-        try await show("R01-X51-pill-single", fixture, size: narrow, act: { window in
-            let found = try await frames(window, ["top.export"])
-            XCTAssertGreaterThan(found[0].width, 60, "窄窗口只有一颗、放得下就照样写字")
-        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-        // 手机上的 S2Arm 有新版：手机图标带黄点；和别的胶囊挤在一起时同样收成圆图标
-        fixture.runner.overrides["catalog"] = ["keys": ["ready": true], "games": [Self.game("fixture", name, [:])], "phoneUpdates": [["device": "P1", "name": "我的 iPhone", "games": [], "stale": []]]]
-        m.session = nil; m.refresh()
-        try await waitForUI { m.phoneUpdate != nil }
-        for (tag, circle) in [("alone", false), ("beside", true)] {   // 出包时这颗停用、不登记，旁边放装好的结果
-            m.phoneResult = circle ? (gameID: "fixture", name: "示例冒险", ok: true) : nil
-            try await show("R01-X52-phone-update-" + tag, fixture, size: narrow, act: { window in
-                let width = try await frames(window, ["top.phoneUpdate"])[0].width
-                if circle { XCTAssertEqual(width, 36, accuracy: 1) } else { XCTAssertGreaterThan(width, 60) }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-        }
-        m.session = nil; m.phoneResult = nil
-        // 点它先到总控台的那台手机，不直接开始更新；在那里点更新，有款要重新出包时先问
-        let stale: [String: Any] = ["device": "P1", "name": "我的 iPhone", "games": [["gameId": "fixture", "name": name]], "stale": [["gameId": "fixture", "name": name]]]
-        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "P0", "name": "旧 iPhone", "installed": true, "shellCurrent": true, "online": "usb"], ["device": "P1", "name": "我的 iPhone", "installed": true, "installedBy": "launcher", "shellCurrent": false, "online": "usb"]]]
-        fixture.runner.overrides["catalog"] = ["keys": ["ready": true], "games": [Self.game("fixture", name, [:])], "phoneUpdates": [stale]]
-        m.refresh()
-        try await waitForUI { m.phoneUpdate?.stale.isEmpty == false }
-        try await show("R01-X53-update-console", fixture, size: wide, act: { window in
-            m.selectedID = "fixture"; m.updateConfirm = nil; m.phoneOverview = nil   // 手机的资料还没读到：点了先读，一样进总控台
-            _ = try await frames(window, ["top.phoneUpdate"])
-            m.gamepad.focus("top.phoneUpdate"); m.gamepad.handle(.confirm)
-            try await waitForUI { m.consoleSelected && m.consolePhone?.device == "P1" }
-            XCTAssertNil(m.phoneSession, "还没开始更新")
-            _ = try await frames(window, ["console.app"])
-            m.gamepad.focus("console.app"); m.gamepad.handle(.confirm)
-            try await waitForUI { m.updateConfirm?.device == "P1" }
-            XCTAssertNil(m.phoneSession, "有款要重新出包：先问")
-            @MainActor func buttons(_ v: NSView) -> [NSButton] { ((v as? NSButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
-            try await waitForUI { window.attachedSheet?.contentView.map(buttons)?.isEmpty == false }
-            let marked = window.attachedSheet?.contentView.map(buttons)?.filter { $0.keyEquivalent == "\r" } ?? []
-            XCTAssertEqual(marked.count, 1, "提示框里建议的那颗是主色")
-            m.updateConfirm = nil
-        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.phoneSession = nil; m.closeTasks()
+        let game = try XCTUnwrap(m.games.first)
+        try await show("R13-delete-with-tasks", fixture) { AnyView(DeleteGameSheet(model: m, game: game)) }
+        m.session = nil
     }
 
     func testTopPillLayoutRules() {
@@ -420,18 +333,18 @@ import S2ArmAppleAdapter
         func walk(_ state: String) {   // 右端往左、左端往右、从「＋」往上再往左，都要走得到
             for (start, keys) in [("top.report", [LauncherPadAction.left]), ("top.brand", [.right]), ("top.import", [.up, .left])] {
                 m.gamepad.focus(start); var path = [start]
-                for key in [keys[0]] + Array(repeating: keys.last!, count: 12) where m.gamepad.focusedID != "top.library" { m.gamepad.handle(key); path.append(m.gamepad.focusedID ?? "-") }
-                XCTAssertEqual(m.gamepad.focusedID, "top.library", "\(state)：走过 \(path)")
+                for key in [keys[0]] + Array(repeating: keys.last!, count: 12) where m.gamepad.focusedID != "top.tasks" { m.gamepad.handle(key); path.append(m.gamepad.focusedID ?? "-") }
+                XCTAssertEqual(m.gamepad.focusedID, "top.tasks", "\(state)：走过 \(path)")
             }
         }
         var job = JobSession(kind: .pushSelected, gameID: nil, name: "S2Arm")
         m.phoneSession = job
-        try await waitForUI { on("top.library") && on("top.report") }
+        try await waitForUI { on("top.tasks") && on("top.report") }
         walk("进行中")
-        job.phase = .finished(.failed); job.failureCode = "device_locked"; m.phoneSession = nil; m.dynamicFinished(job, .failed)
+        job.phase = .finished(.failed); job.failureCode = "device_locked"; m.phoneSession = nil; m.recordTask(job)
         for _ in 0..<4 { try await settledUI(window, m.gamepad); try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertEqual(m.gamepad.focusedID, "top.library", "进度变成红点，焦点留在原处")
-        walk("红点")
+        XCTAssertEqual(m.gamepad.focusedID, "top.tasks", "做完了入口还在，焦点留在原处")
+        walk("没做成")
         // 首页那排的每一颗按上，都到标题栏右边那排图标，焦点框也要画得出来（框的视图让开标题栏的话就看不见）
         for start in m.gamepad.controlTargets(in: window).map(\.id).filter({ $0.hasPrefix("home.group.") || ["home.search", "library.sgradeUpgrade", "top.import", "home.more"].contains($0) }) {
             m.gamepad.focus(start); m.gamepad.handle(.up)
@@ -442,9 +355,9 @@ import S2ArmAppleAdapter
         func hosts(_ v: NSView) -> [NSView] { (String(describing: type(of: v)) == "RingHost" ? [v] : []) + v.subviews.flatMap(hosts) }
         let ring = try XCTUnwrap(window.contentView?.superview?.subviews.first { String(describing: type(of: $0)) == "LauncherPadRing" })
         XCTAssertEqual(hosts(ring).map(\.safeAreaInsets.top), [0], "焦点框不让开标题栏")
-        m.gamepad.focus("top.library")
+        m.gamepad.focus("top.tasks")
         m.gamepad.handle(.confirm)
-        try await waitForUI { m.phoneSession?.failureCode == "device_locked" }
+        try await waitForUI { m.tasksOpen }
     }
 
     /// 手机作业没走成的页面：每种写好的原因都放得下；没写的照作业层原句，长句换行
@@ -456,7 +369,7 @@ import S2ArmAppleAdapter
             var failed = JobSession(kind: .installUpdate, gameID: nil, name: "S2Arm", phase: .finished(.failed)); failed.failureCode = code
             failed.message = "这台 Mac 看到手机插着，但设备服务还没列出它：解锁手机，在弹出的框里点「信任」；还不行就拔掉重插一次。"
             failed.suggestion = "用数据线把这台 iPhone 连到这台 Mac，解锁后在设备上点「信任」；打开开发者模式（设置 → 隐私与安全性 → 开发者模式，开了要重启）；等 Xcode 菜单「窗口 → 设备与模拟器」里出现这台，再点一次「推到 iPhone」。"
-            m.phoneSession = failed
+            m.clearFinishedTasks(); m.recordTask(failed); m.openTasks()
             try await show("R04-X05-" + code, fixture, size: CGSize(width: 1440, height: 848)) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
         }
     }
@@ -567,32 +480,22 @@ import S2ArmAppleAdapter
         try await library(fixture, [Self.game("fixture-1", "示例赛车", fresh), Self.game()])
         let game = try XCTUnwrap(m.games.first { $0.id == "fixture-1" })
         var export = JobSession(kind: .export, gameID: "fixture", name: "示例冒险"); export.export = ExportRun(platforms: [.mac])
-        m.session = export; m.sessionHidden = true
+        m.session = export
         try await show("R01-X21-home-other-exporting", fixture, size: wide, page)
         for p in ExportPlatform.allCases where m.exportTargets.contains(p) != (p == .mac) { m.toggleExport(p) }
         m.exportFor = game.id
         XCTAssertNil(m.exportBlocker(game), "别款在出包不挡这一款")
         try await show("R03-X14-export-queue", fixture, size: wide, page)
-        XCTAssertNil(m.export(game)); XCTAssertEqual(m.exportQueueAhead(game.id), "示例冒险")
+        XCTAssertNil(m.export(game)); m.closeTasks(); XCTAssertEqual(m.exportQueueAhead(game.id), "示例冒险")
         m.selectedID = game.id
         try await show("R01-X22-home-queued", fixture, size: wide, page)
         m.cancelQueuedExport(game.id)
         XCTAssertTrue(m.exportQueue.isEmpty); XCTAssertEqual(m.session?.gameID, "fixture", "取消排队不动正在出的那款")
         m.session = nil
-        m.start(JobSession(kind: .moveGame, gameID: "fixture", name: "示例冒险"), hold); m.sessionHidden = true
+        m.start(JobSession(kind: .moveGame, gameID: "fixture", name: "示例冒险"), hold)
         XCTAssertNil(m.exportBlocker(game), "别款在搬不挡这一款"); XCTAssertTrue(m.mustQueue(game.id))
         try await show("R01-X23-home-other-moving", fixture, size: wide, page)
         m.session = nil
-        // 关掉弹窗会清掉失败：每种语言都在弹窗开着时删一次
-        try await show("R07-X17-remove-failed", fixture, act: { _ in
-            m.start(JobSession(kind: .installRemove, gameID: "fixture", name: "示例冒险")) { _ in
-                throw JobFailure(JobOutcome(taskId: "t", state: .failed, exitCode: 1, message: "iPhone 锁着，解锁后再试", result: [:],
-                                            diagnostics: [["code": "device_locked", "summary": "device_locked"]], stderr: ""))
-            }
-            try await waitForUI { m.removeFailure("fixture") != nil }
-            try await Task.sleep(for: .milliseconds(150))
-        }) { AnyView(InstallView(model: m, gameID: "fixture")) }
-        m.clearInlineFailure()
         try await library(fixture, [Self.game("fixture", "示例冒险", ["downstream": ["id": "demo", "name": "Demo", "eligible": true, "targets": ["ios"],
             "copy": ["zh": ["title": "选择运行方案", "body": "这款有专门的优化方案，包含下面这些调整", "points": ["兼容 iPhone 图形功能", "修正远处画面错误", "存档与原版方案共用"],
                             "recommend": "使用推荐方案", "original": "使用原版方案"]]]])])
@@ -822,9 +725,11 @@ import S2ArmAppleAdapter
             m.playSession = nil
         }
         func main(_ name: String, _ size: CGSize, _ s: JobSession) async throws {
-            m.session = s; m.sessionHidden = false
+            m.session = s
+            if case .finished = s.phase { m.recordTask(s) }
+            m.openTasks()
             try await show(name, fixture, size: size) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-            m.session = nil
+            m.session = nil; m.clearFinishedTasks(); m.closeTasks()
         }
         try await play("R04-01-playing", wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: "游戏运行中", gameStarted: ended, stages: ["校验运行文件", "游戏运行中"]))
         try await play("R04-02-ended", wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", phase: .finished(.completed), ended: ended, gameStarted: ended.addingTimeInterval(-2520), playedBefore: 60000))
@@ -856,13 +761,16 @@ import S2ArmAppleAdapter
         try await export("R04-10-android-unsent-narrow", narrow, done([.android], unsent), .finished(.failed))
 
         m.exportFlows["fixture"] = ExportFlow(gameID: "fixture", sign: "appleId", rows: [.init(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .running), .init(device: "P2", kind: "iPad", name: "客厅", state: .queued)])
-        let results = { AnyView(ExportSheetView(model: m, request: ExportSheetRequest(gameID: "fixture", results: true), refreshOnAppear: false)) }
-        try await show("R04-11-installing", fixture, results)
+        let results = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.openTasks(kind: .install)
+        try await show("R04-11-installing", fixture, size: wide, results)
         m.exportFlows["fixture"] = ExportFlow(gameID: "fixture", sign: "appleId", rows: [
             .init(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .done, next: [.key("app.done.open", "示例冒险")]),
             .init(device: "P2", kind: "iPad", name: "客厅", state: .failed, message: "找不到单独安装的 S2Arm", suggestion: "装好 S2Arm 后再重试", code: "shell_install_required"),
             .init(device: "folder", kind: nil, name: "", state: .done)])
-        try await show("R04-12-results", fixture, results)
+        m.openTasks(kind: .install)
+        try await show("R04-12-results", fixture, size: wide, results)
+        m.exportFlows["fixture"] = nil; m.closeTasks()
 
         m.appleTVRun = AppleTVRun(gameID: "fixture", install: true, export: false, device: "T1", deviceName: "客厅", folder: nil)
         let steps = ["找签名账号与 Apple TV", "组 Apple TV 上的 S2Arm（不带游戏）", "申请 Apple TV 开发描述文件（第一次要几十秒）"]
@@ -1142,26 +1050,17 @@ import S2ArmAppleAdapter
         }
         fixture.runner.overrides["targetDevice"] = ["connected": [["id": "D1", "udid": "D1", "name": "示例 iPhone", "model": "iPhone 17 Pro", "os": 27, "wired": true], ["id": "D2", "udid": "D2", "name": "示例 iPad", "model": "iPad Pro", "os": 27, "wired": false]]]
         m.phoneOverview = PhoneOverview(phones: [.init(device: "D1", name: "示例 iPhone", installed: true, shellCurrent: true, bundleId: "a", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [])])
-        let restore = S2ArmLauncherModel.PhoneRestore(device: "D1", name: "示例 iPhone", kind: "iPhone", version: "v0.8.5", shown: true)
-        m.phoneRestore = restore
-        m.phoneSession = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", progress: Self.progress(["准备", "安装"], count: 2, overall: 0.5))
-        try await show("R02-X06-phone-restoring", fixture) { AnyView(PhoneRestoreSheet(model: m, restore: restore)) }
-        m.phoneSession = nil
-        m.lastPhoneSession = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", phase: .finished(.completed), progress: Self.progress(["准备", "安装"], count: 2, overall: 1))
-        try await show("R02-X07-phone-restored", fixture) { AnyView(PhoneRestoreSheet(model: m, restore: restore)) }
-        m.phoneRestore = nil; m.lastPhoneSession = nil
-        let steps = ["找签名账号与 iPhone", "把游戏资源推进 iPhone（只推变了的文件；第一次大游戏要几分钟）"]
+        let steps = ["找签名账号与 iPhone", "把游戏资源推进 iPhone（只推变了的文件；第一次大游戏要几分钟）"], app = CGSize(width: 1440, height: 848)
         await m.refreshTargets()
-        for (name, kind) in [("R07-X15-installing", JobSession.Kind.install), ("R07-X16-removing", .installRemove)] {
-            m.phoneSession = JobSession(kind: kind, gameID: "fixture", name: title, stage: steps[1], progress: Self.progress(steps, count: 4, overall: 0.4), stages: steps)
-            try await show(name, fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
+        for (name, kind) in [("R02-X06-phone-restoring", JobSession.Kind.installRestore), ("R07-X15-installing", .install), ("R07-X16-removing", .installRemove)] {
+            var job = JobSession(kind: kind, gameID: kind == .installRestore ? nil : "fixture", name: title, stage: steps[1], progress: Self.progress(steps, count: 4, overall: 0.4), stages: steps)
+            job.device = TaskDevice(id: "D1", name: "示例 iPhone", kind: "iPhone")
+            m.phoneSession = job; m.openTasks()
+            try await show(name, fixture, size: app) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+            job.phase = .finished(.completed); job.ended = Date(); m.phoneSession = nil; m.lastPhoneSession = job; m.recordTask(job); m.openTasks()
+            try await show(name + "-done", fixture, size: app) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+            m.lastPhoneSession = nil; m.clearFinishedTasks(); m.closeTasks()
         }
-        m.phoneSession = nil
-        for (name, kind) in [("R07-X17-install-done", JobSession.Kind.install), ("R07-X18-remove-done", .installRemove)] {
-            m.lastPhoneSession = JobSession(kind: kind, gameID: "fixture", name: title, phase: .finished(.completed), started: Date().addingTimeInterval(-90), ended: Date()); m.installDone = "fixture"
-            try await show(name, fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
-        }
-        m.lastPhoneSession = nil; m.installDone = nil
         try await show("R07-X14-install-ready", fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
         try await show("R07-04-install", fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
         try await show("R07-05-cert", fixture) { AnyView(DevCertSheet(model: m)) }

@@ -310,12 +310,17 @@ extension S2ArmLauncherModel {
     func updateSelected(resume: Bool = false, ids: [String]? = nil, device: String? = nil) {
         guard !consoleUpdating, let device = device ?? consolePhone?.device else { return }
         let order = ids ?? games.filter { consoleSelection.contains($0.id.uppercased()) }.map { $0.id.uppercased() }
+            .filter { !deleting($0) }
         guard resume || !order.isEmpty else { return }
-        guard !phoneBusy else { phoneQueue.append((nil, { [weak self] in self?.updateSelected(resume: resume, ids: ids, device: device) })); return }
+        guard !phoneBusy else { 
+            phoneQueue.append(QueuedPhone(gameID: nil, kind: .pushSelected, device: taskDevice(device), pushes: pushItems(order)) { [weak self] in self?.updateSelected(resume: resume, ids: order, device: device) }); return
+        }
         consolePushing = nil
         lastPushSelectedDevice = device
-        start(JobSession(kind: .pushSelected, gameID: nil, name: BackendText.launcherText("console.updateSelected", language: dynamicLanguage)
-            .replacingOccurrences(of: "{0}", with: "\(order.count)"))) { [weak self] sink in
+        var session = JobSession(kind: .pushSelected, gameID: nil, name: BackendText.launcherText("console.updateSelected", language: dynamicLanguage)
+            .replacingOccurrences(of: "{0}", with: "\(order.count)"))
+        session.device = taskDevice(device); session.pushes = pushItems(order)
+        start(session) { [weak self] sink in
             let watch = EventSink { ev in
                 if let cur = ev.fields["current"] as? String { Task { @MainActor in self?.consolePushing = cur.uppercased() } }
                 sink.emit(ev)
@@ -337,9 +342,13 @@ extension S2ArmLauncherModel {
     ///   以后手机上自己签导入的游戏包。成功记下 delivered（完成提示分「交好了」/「已经有了」）；失败走手机作业的失败页（PhoneJobPanel）
     func phoneIdentity(device: String? = nil, force: Bool = false) {
         guard let device = device ?? consolePhone?.device else { return }
-        guard !phoneBusy else { phoneQueue.append((nil, { [weak self] in self?.phoneIdentity(device: device, force: force) })); return }
+        guard !phoneBusy else { 
+            phoneQueue.append(QueuedPhone(gameID: nil, kind: .phoneIdentity, name: "S2Arm", device: taskDevice(device)) { [weak self] in self?.phoneIdentity(device: device, force: force) }); return
+        }
         identityDelivered = nil
-        start(JobSession(kind: .phoneIdentity, gameID: nil, name: BackendText.launcherText("phone.title.phoneIdentity", language: dynamicLanguage))) { [weak self] sink in
+        var session = JobSession(kind: .phoneIdentity, gameID: nil, name: BackendText.launcherText("phone.title.phoneIdentity", language: dynamicLanguage))
+        session.device = taskDevice(device)
+        start(session) { [weak self] sink in
             let r = try await self?.provider.phoneIdentity(device: device, force: force, events: sink)
             self?.identityDelivered = r?.delivered
             return nil
@@ -355,43 +364,7 @@ extension S2ArmLauncherModel {
     /// 「停下」：取消这一单（作业层推完的留着；没推完的那款下次续推）
     func stopUpdateSelected() { if consoleUpdating { stopPhone() } }
 
-    // ---- 顶栏动态窗口（《0.6.0 极简流程》iPhone 总控台「五」）：正在做和 App 相关的作业时显示进度，做完闪 ✓，失败留手机图标 + 红点 ----
-
-    /// 正在跑的手机作业：进度（拿不到为 nil）+ 一行小字；没有 = 普通图标
-    var dynamicJob: (fraction: Double?, label: String)? {
-        guard phoneOverview != nil, phoneBusy, let s = phoneSession, !s.hasOwnPill else { return nil }
-        if s.kind == .pushSelected {   // 更新所选算一件：「推送 3/7」+ 总进度
-            let p = consoleProgress, total = max(p.total, 1)
-            let text = BackendText.launcherText("dynamic.batch", language: dynamicLanguage).replacingOccurrences(of: "{0}", with: "\(min(p.done + 1, total))").replacingOccurrences(of: "{1}", with: "\(total)")
-            return (s.progress.overall ?? Double(p.done) / Double(total), text)
-        }
-        return (s.progress.overall ?? s.progress.fraction, s.name)   // 整件的进度，和提示里的数字同一个
-    }
-
-    /// 界面语言（setUILanguage 写进作业环境的那个，共享文案同一套语言码）
     var dynamicLanguage: String { provider.client.environment.uiLanguage.flatMap { $0.isEmpty ? nil : $0 } ?? "zh-Hans" }
-
-    func dynamicFinished(_ session: JobSession, _ state: JobOutcome.State) {
-        guard phoneOverview != nil else { return }
-        dynamicFailed = state == .failed || state == .interrupted ? session : nil
-        if state == .completed {
-            dynamicDone = true
-            Task { try? await Task.sleep(for: .seconds(2)); dynamicDone = false }
-        }
-    }
-
-    /// 点红点：打开那一单的失败页（原因、重试）。交签名身份的失败写在总控台那一行；手机上又有别的作业在跑时失败页放不下，也到总控台
-    func openPhoneFailure() {
-        guard let failed = dynamicFailed, failed.wholePage, !phoneBusy else { openConsoleFromTopBar(); return }
-        dynamicFailed = nil; phoneSession = failed
-        openPhoneTask()
-    }
-
-    /// 点手机作业的胶囊：有自己进度页的打开那一页，其余的进度写在总控台
-    func openPhoneTask() {
-        guard phoneSession?.wholePage == true else { openConsoleFromTopBar(); return }
-        batchShown = false; viewingResult = nil; sessionHidden = true; playHidden = true; phoneHidden = false
-    }
 
     /// 顶栏「更新手机 S2Arm」：到总控台、切到要更新的那台。失败的红点留着
     func openConsoleForUpdate() {
@@ -408,8 +381,7 @@ extension S2ArmLauncherModel {
 
     /// 直接到总控台（选中首位卡）
     func openConsoleFromTopBar() {
-        dynamicFailed = nil
-        consolePlatform = .iphone   // 动态窗口报的都是 iPhone 的作业
+        consolePlatform = .iphone
         goToLibrary()
         selectedID = Self.consoleID
     }

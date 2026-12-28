@@ -10516,6 +10516,14 @@
   "en": "Open Xcode → Settings → Accounts, sign in with your Apple ID (a free account works), then retry installation. AltStore is also an installation option."
  },
  {
+  "source": "设备断开了连接，等了 2 分钟没有重新连上。",
+  "en": "The device disconnected and didn't reconnect within 2 minutes."
+ },
+ {
+  "source": "把同一台设备重新连上这台电脑并解锁，再点「重试」：会从断开的那一步接着做。",
+  "en": "Reconnect the same device to this computer and unlock it, then click Retry: it continues from the step that was interrupted."
+ },
+ {
   "source": "解锁这台设备（保持亮屏、停在主屏幕），再点这台的「重试」；装的过程中别锁屏。",
   "en": "Unlock this device (screen on, on the Home Screen), then click \"Retry\" for it. Don't lock it while installing."
  },

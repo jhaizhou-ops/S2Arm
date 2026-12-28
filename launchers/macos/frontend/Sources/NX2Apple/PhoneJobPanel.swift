@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // S2Arm（不是上游文件）：手机作业（装到 iPhone / 续签、从手机删一款、装回上一版、更新手机上的 S2Arm）的进行中与结局，一份。
-// 装机页（InstallView）与通用作业页（JobSessionView，更新手机上的 S2Arm）都用它，Windows 对应 PhoneJobCard（ExportPages.cs）。
+// 装机页（InstallView）和任务页的详情（TaskDetail）都用它，Windows 对应 PhoneJobCard（ExportPages.cs）。
 // 11-11 维护者看「更新 iPhone 上的 S2Arm」做完的页面：成功了大标题还写「正在更新」、露出机读码、原始日志堆在黑框里、只换壳也说「资源包 0.0 GB 第一次全拷」、
 //   成功失败分不清。这里三态分开：进行中（只增不减的整体进度 + 第几步）、成功（结论句 + 用时 + 推送情况）、失败（原因 + 下一步 + 复制错误摘要）；
 //   日志只在「详细过程」里，机读码不上屏（文案查不到时退回通用句，不显示键名）。
@@ -19,6 +19,8 @@ struct PhoneJobPanel: View {
     var notes: [String] = []
     /// 外层已用大标题写明是什么操作（导出自签包弹层）时不再画这一行，免得「导出自签包」下面又一行「导出，自己签名安装」
     var showsOperation = true
+    /// 放在任务页的详情里：日志由外层画，左缘跟着外层
+    var embedded = false
     /// 「更新这 N 款」里玩家取消勾的老款（缺省全勾）
     @State private var legacyOff: Set<String> = []
 
@@ -63,9 +65,9 @@ struct PhoneJobPanel: View {
             case .finished(.cancelled): headline(seal: AnyView(StatusSeal(symbol: "minus", color: LauncherPalette.unbuilt)), title: t("phone.cancelled", "已取消"), subtitle: "")
             case .finished: failure
             }
-            details.padding(.top, ended ? LauncherTheme.Space.large : LauncherTheme.Space.small)
+            if !embedded { details.padding(.top, ended ? LauncherTheme.Space.large : LauncherTheme.Space.small) }
         }
-        .padding(.leading, ended ? ResultLayout.indent : 0)
+        .padding(.leading, ended && !embedded ? ResultLayout.indent : 0)
         .frame(maxWidth: LauncherTheme.Metrics.pageWidth, alignment: .leading)
     }
     /// 画的是失败页（不是停下问「仍然继续 / 先不」）
@@ -481,7 +483,7 @@ struct PhoneJobPanel: View {
     /// 「1 分 5 秒」「45 秒」/「1 min 5 s」
     static func duration(_ seconds: Double, language: String) -> String {
         let s = max(0, Int(seconds.rounded()))
-        return ExportSessionView.duration(seconds: s, exact: true, language: language)   // 同出包页一套写法（共享文案表 duration.*）
+        return ExportSessionText.duration(seconds: s, exact: true, language: language)   // 同出包页一套写法（共享文案表 duration.*）
     }
 }
 
