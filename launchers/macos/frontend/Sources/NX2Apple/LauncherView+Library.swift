@@ -476,7 +476,7 @@ struct HeroUpdateLines: View {
                 }
                 // #1961：原料和原件都不在 → 就在黄字下补原件（选错了作业层拒、不改记录）；找回后给建议重新出包，不自动排
                 if let run, !run.running, run.relinkSource {
-                    Button(txt(run.relinking ? "update.relink.checking" : "update.relink")) { pickSource() }
+                    Button(txt(run.relinking ? "update.relink.checking" : "update.relink"), icon: "folder") { pickSource() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).disabled(run.relinking).padding(.top, LauncherTheme.Space.xSmall)
                         .accessibilityIdentifier("update.relink." + game.id)
                 }

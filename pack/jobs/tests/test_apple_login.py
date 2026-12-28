@@ -237,6 +237,22 @@ class AppleLogin(unittest.TestCase):
         self.assertEqual(self.keys[:3], ["appleLogin.wait", "appleLogin.wait", "appleLogin"])
         self.assertFalse(f.exists(), "登录成功：冷却清零")
 
+    def test_report_cooldown_returns_seconds_without_contacting_apple(self):
+        # Mac 登录面板：冷却没过只回剩余秒数，不等、不自动送出；过了照常登录
+        import time
+        f = self.t / "private/login/cooldown.json"; f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(dict(until=time.time() + 60, n=2)), encoding="utf-8")
+        self.c.r["reportCooldown"] = True
+        got = apple_login.login(self.c)
+        self.assertIsNone(got["account"])
+        self.assertIn(got["wait"], (59, 60))
+        self.assertFalse(self.rec.exists(), "冷却中不起 plumesign")
+        self.assertTrue(f.exists(), "冷却不清零")
+        f.write_text(json.dumps(dict(until=time.time() - 1, n=2)), encoding="utf-8")
+        self.c.apple_password = PASSWORD
+        self.code()
+        self.assertEqual(apple_login.login(self.c)["account"], ACCOUNT)
+
     def test_cancel_during_cooldown_never_contacts_apple(self):
         import time
         f = self.t / "private/login/cooldown.json"; f.parent.mkdir(parents=True, exist_ok=True)

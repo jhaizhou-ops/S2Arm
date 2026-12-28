@@ -26,6 +26,17 @@ printf '[{"login":"fucknima","created_at":"2026-01-05T00:00:00Z","type":"User"}]
 python3 "$T/tools/thanks_list.py" --events "$T/ev2.json" --write > /dev/null
 ck "改写表：显示 f 加 7 个转义星号、链接原账号，中英都有" 'grep -qF "[@c](https://github.com/c), [@f\\*\\*\\*\\*\\*\\*\\*](https://github.com/fucknima)。" "$T/README.zh-CN.md" && grep -qF "(https://github.com/fucknima)." "$T/README.md" && ! grep -q "\[@fucknima\]" "$T/README.md"'
 o=$(python3 "$T/tools/thanks_list.py" --events "$T/ev2.json"); ck "改写过的人按链接认出、再跑要补 0 人（${o}）" '[[ "$o" == *"要补 0 人"* ]]'
+# 名单档（致谢卡用）：先提 Issue、后来开 PR 的人改成 PR；首次时间取最早；显示名打码不带反斜杠；since = 取到的最新时间
+L="$T/launchers/macos/Branding/contributors.json"
+printf '[{"login":"D","created_at":"2026-01-06T00:00:00Z","type":"User","pr":true}]' > "$T/ev3.json"
+python3 "$T/tools/thanks_list.py" --events "$T/ev3.json" --write > /dev/null
+o=$(python3 - "$L" <<'P'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["since"][:10], " ".join(f'{p["login"]}:{p["name"]}:{int(p["pr"])}:{p["first"][8:10]}' for p in d["people"]))
+P
+)
+ck "名单档：合并、分类、顺序、打码（${o}）" '[ "$o" = "2026-01-06 A:A:0:01 b:b:0:01 d:d:1:02 c:c:0:03 fucknima:f*******:0:05" ]'
 printf '# x\n- **Co-developers**: thanks: [@a](https://github.com/a).\n' > "$T/README.md"
 o=$(python3 "$T/tools/thanks_list.py" --events "$T/ev.json" 2>&1); r=$?
 ck "中英现有名单不一致 → 退 1、点名（rc=${r}）" '[ $r = 1 ] && [[ "$o" == *不一致* ]]'

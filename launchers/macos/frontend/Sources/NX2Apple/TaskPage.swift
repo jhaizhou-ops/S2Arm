@@ -164,7 +164,7 @@ struct TaskPage: View {
             }
             Spacer(minLength: LauncherTheme.Space.medium)
             if !all.isEmpty {
-                Button(loc.t("task.clear")) { model.clearFinishedTasks() }
+                Button(loc.t("task.clear"), icon: "trash") { model.clearFinishedTasks() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true, size: .compact)).disabled(model.taskHistory.isEmpty)
                     .launcherTooltip(loc.t("task.clear.tip")).controllerID("tasks.clear")
             }
@@ -298,11 +298,11 @@ struct TaskPage: View {
             Button { model.taskConfirm = t.id } label: { Label(loc.t("task.stop"), systemImage: "stop.fill") }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, prominent: true)).controllerID("tasks.stop")
         case .cancel:
-            Button(loc.t("task.cancel")) { model.taskConfirm = t.id }
+            Button(loc.t("task.cancel"), icon: "xmark") { model.taskConfirm = t.id }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).controllerID("tasks.cancel")
         case .none:
             if t.state == .stopping {
-                Button(loc.t("task.stopping")) {}.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(true)
+                Button(loc.t("task.stopping"), icon: "stop.fill") {}.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(true)
             } else if t.state.live == false, let run = t.session?.export { results(t, run) }
         }
     }
@@ -414,10 +414,10 @@ struct TaskConfirmSheet: View {
             .launcherSheetBody()
             LauncherSheetFooter {
                 Spacer()
-                Button(loc.t("task.goOn")) { model.taskConfirm = nil }
+                Button(loc.t("task.goOn"), icon: "play.fill") { model.taskConfirm = nil }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerID("task.goOn").controllerShortcut(.back)
                 Button { let id = task.id; model.taskConfirm = nil; model.endTask(id) } label: {
-                    if stops { Label(loc.t("task.stop"), systemImage: "stop.fill") } else { Text(text.about("task.cancel.title", task)) }
+                    if stops { Label(loc.t("task.stop"), systemImage: "stop.fill") } else { Label(text.about("task.cancel.title", task), systemImage: "xmark") }
                 }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: stops ? LauncherPalette.danger : nil)).controllerID("task.end")
             }
@@ -450,9 +450,9 @@ struct DeleteGameSheet: View {
             LauncherSheetFooter {
                 Text(loc.t("home.delete.body")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
                 Spacer(minLength: LauncherTheme.Space.medium)
-                Button(loc.t("task.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("task.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("delete.cancel")
-                Button(loc.t("task.delete.go")) { model.deleteGame(game, stopping: stopping); dismiss() }
+                Button(loc.t("task.delete.go"), icon: "trash") { model.deleteGame(game, stopping: stopping); dismiss() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("delete.go")
             }
         }

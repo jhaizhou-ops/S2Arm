@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // S2Arm（不是上游文件）：导出确认页（0.6.4 维护者：游戏详情区 iPhone 这一侧只有「更新」「导出」两件事）。
-//   ① 怎么签名（Apple ID / 我的证书〔导入过才可选〕/ 自签）② 出法（通用 S2Arm / 独立 App）③ 导到哪（设备多选，默认都不勾 = 导出到文件夹并打开）→［取消］［开始］。
+//   ① 怎么签名（Apple ID / 我的证书〔导入过才可选〕/ 自签）② 出法（通用 S2Arm / 独立 App）③ 导到哪（设备多选，一项都没勾不能导出；一台都没接时先勾上导出到文件夹）→［取消］［开始］。
 //   开始之后关掉这页、打开任务页：每台装置一件（失败的那台单独重试）。作业与参数见 S2ArmLauncherModel+ExportSheet
 import SwiftUI
 import NXCore
@@ -48,8 +48,8 @@ struct ExportSheetView: View {
     }
     /// 真正会导入的那几台：勾了、而且按现在的签名 / 出法还能勾（换了签名后不能勾的自动不算）
     var chosen: [ExportDeviceRow] { rows.filter { $0.selectable && picked.contains($0.device) } }
-    /// 一项都没勾：照样能导出，成品放进游戏库里原来的位置，底栏说一句
-    private var savesToDefault: Bool { model.exportPhones != nil && chosen.isEmpty && !exportsFolder }
+    /// 一项都没勾：没有地方可放，「导出」停用，底栏说先选
+    private var nothingChosen: Bool { chosen.isEmpty && !exportsFolder }
     private var exportsFolder: Bool { toFolder ?? (model.exportPhones != nil && rows.isEmpty) }
     /// 没另选过时成品放哪：通用 S2Arm 在游戏库的「S2Arm 游戏包」，独立 App 在这款自己的文件夹（作业层 install.S2ARM_DIRS / app_folder）
     private var folderHome: String {
@@ -97,10 +97,9 @@ struct ExportSheetView: View {
             LauncherFormStep(t("exportsheet.devices.title"), last: true) {
                 if model.exportPhones == nil {
                     HStack(spacing: 8) { LauncherSpinner(); Text(t("exportsheet.devices.loading")).launcherProcessing() }
-                } else if rows.isEmpty {
-                    Text(t("exportsheet.devices.none")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
                 }
                 VStack(spacing: 0) {
+                    if model.exportPhones?.isEmpty == true { noDeviceRow; CardDivider(full: true) }
                     ForEach(rows) { row in deviceRow(row); CardDivider(full: true) }
                     ExportFolderRow(on: exportsFolder, folder: exportsFolder ? $folder : Binding(get: { nil }, set: { folder = $0 }), home: folderHome, id: "exportsheet.folder") { toFolder = $0 }
                 }
@@ -109,11 +108,28 @@ struct ExportSheetView: View {
             }
     }
 
+    /// 一台都没接：版面同下面的勾选行，图标占勾选框那一格
+    private var noDeviceRow: some View {
+        HStack(spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
+                Image(systemName: "iphone.slash").font(.system(size: LauncherTheme.IconSize.row)).foregroundStyle(LauncherTheme.Colors.secondary).frame(width: 16, height: 20).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("exportsheet.devices.none")).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text).frame(minHeight: 20)
+                    Text(loc.t("exportsheet.devices.connect")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            ExportRefreshButton(title: t("export.android.refresh"), id: "exportsheet.refresh") { model.loadExportPhones() }
+        }
+        .padding(.vertical, LauncherTheme.Space.medium)
+    }
+
     private func gameStateText(_ s: ExportDeviceRow.GameState) -> String {
         switch s {
-        case .latest: return t("exportsheet.game.latest")
+        case .latest: return loc.t("exportsheet.state.latest")
         case .old: return t("exportsheet.game.old")
-        case .none: return t("exportsheet.game.none")
+        case .none: return loc.t("exportsheet.state.none")
         case .present: return t("console.game.present")
         case .unknown: return t("console.game.unknown")
         case .pending: return t("console.game.pending")
@@ -155,7 +171,7 @@ struct ExportSheetView: View {
             if let note = row.note { noteView(note, selectable: row.selectable) }
         } trailing: {
             if row.hasLink {
-                Button(linkTitle(row.note)) { openConsole(row.device) }
+                Button(linkTitle(row.note), icon: "iphone") { openConsole(row.device) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("exportsheet.link." + row.device)
             }
         }
@@ -171,17 +187,17 @@ struct ExportSheetView: View {
                         .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
                         .accessibilityIdentifier("exportsheet.prepare")
                 }
-                if savesToDefault {
-                    Text(loc.t("exportsheet.default")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
-                        .accessibilityIdentifier("exportsheet.default")
+                if nothingChosen, model.exportPhones != nil {
+                    Text(loc.t("exportsheet.pick")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+                        .accessibilityIdentifier("exportsheet.pick")
                 }
             }
             Spacer(minLength: 8)
-                Button(t("exportsheet.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(t("exportsheet.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).accessibilityIdentifier("exportsheet.cancel")
                 Button { start() } label: { Label(loc.t("exportsheet.go"), systemImage: "square.and.arrow.up") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
-                    .disabled(game == nil).accessibilityIdentifier("exportsheet.start")
+                    .disabled(game == nil || nothingChosen).accessibilityIdentifier("exportsheet.start")
         }
     }
 

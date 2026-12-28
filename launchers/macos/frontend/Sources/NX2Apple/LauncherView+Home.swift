@@ -378,7 +378,7 @@ extension LauncherView {
                     .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 2 ? LauncherPalette.warning : .secondary)
                     .accessibilityIdentifier("hero.deviceSigningStatus")
                 if days <= 1, Self.homePrimaryID(game) != "hero.renew" {
-                    Button(txt("library.hero.renew")) { openRenew(game) }
+                    Button(txt("library.hero.renew"), icon: "arrow.clockwise") { openRenew(game) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .controllerID("hero.deviceRenew")
                 }

@@ -67,9 +67,9 @@ struct CloudConflictSheet: View {
             }
             LauncherSheetFooter {
                 Spacer()
-                Button(loc.t("s2arm.cloud.conflict.later")) { done(nil) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("s2arm.cloud.conflict.later"), icon: "clock") { done(nil) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(loc.t("s2arm.cloud.conflict.use")) { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
+                Button(loc.t("s2arm.cloud.conflict.use"), icon: "checkmark") { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerID("cloud.conflict.use")
             }
         }

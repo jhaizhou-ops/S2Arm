@@ -243,7 +243,7 @@ struct TaskDetail: View {
             if code == "disk_full", let id = task.gameID {
                 Button { freeSpace(id) } label: { Label(x("fix.space"), systemImage: "internaldrive") }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerID("tasks.space")
             } else if let login {
-                Button { model.openAppleLogin(host: "main", reason: login) } label: { Label(BackendText.launcherText("install.login.open", language: uiLanguage), systemImage: "person.crop.circle") }
+                Button { model.openAppleLogin(host: "main", reason: login, then: model.taskRetry(task)) } label: { Label(BackendText.launcherText("install.login.open", language: uiLanguage), systemImage: "person.crop.circle") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerID("tasks.login")
             }
             if let retry = model.taskRetry(task) {
@@ -266,7 +266,7 @@ struct TaskDetail: View {
             let operation = s?.export?.failed.first.map(ExportSessionText.reportOperation) ?? task.kind.rawValue
             CopyErrorButton(model: model, platform: s?.export?.failed.first?.title(loc) ?? task.device?.kind, gameID: task.gameID, operation: operation,
                             fallback: S2ArmLauncherModel.reportUnavailable(loc.backend(message), code: code))
-            CopyReportButton(model: model, gameID: task.gameID, operations: [operation], fallback: loc.backend(message), capsule: true)
+            CopyReportButton(model: model, gameID: task.gameID, operations: [operation], fallback: loc.backend(message), capsule: true).help(loc.reportHint)
         }
         if pushOnly, task.device == nil { androidSteps }
     }

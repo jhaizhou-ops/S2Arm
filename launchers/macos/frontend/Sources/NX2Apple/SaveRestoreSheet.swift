@@ -60,7 +60,7 @@ struct SaveRestoreSheet: View {
                             HStack(spacing: LauncherTheme.Space.medium) {
                                 value(fileName).truncationMode(.middle).help(url.lastPathComponent)
                                 if !state.busy, state.failure == nil {
-                                    Button(loc.t("save.file.again")) { again() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).fixedSize().controllerID("save.file.again")
+                                    Button(loc.t("save.file.again"), icon: "folder") { again() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).fixedSize().controllerID("save.file.again")
                                 }
                             }
                             .frame(minHeight: LauncherTheme.Metrics.controlHeight)   // 「重选…」出来前后一样高，下面不跳
@@ -84,15 +84,15 @@ struct SaveRestoreSheet: View {
             }
             LauncherSheetFooter {
                 Spacer(minLength: 0)
-                Button(t("save.cancel")) { dismiss() }
+                Button(t("save.cancel"), icon: "xmark") { dismiss() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back, focused: state.failure == nil && preview == nil)
                     .disabled(state.restoring)
                 if state.failure == nil {
-                    Button(t("save.confirm")) { restore() }
+                    Button(t("save.confirm"), icon: "arrow.uturn.backward") { restore() }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerShortcut(.rightTrigger, focused: true).controllerID("save.restore.confirm")
                         .disabled(preview == nil || state.busy || model.busy)
                 } else {
-                    Button(loc.t("save.file.again")) { again() }
+                    Button(loc.t("save.file.again"), icon: "folder") { again() }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerShortcut(.rightTrigger, focused: true).controllerID("save.file.again")
                 }
             }

@@ -84,11 +84,12 @@ struct SignChoiceList: View {
     }
 
     private static let labels = ["login", "switch", "importCert", "details"]
+    private static let icons = ["login": "person.crop.circle", "switch": "arrow.left.arrow.right", "importCert": "square.and.arrow.down", "details": "doc.text"]
     private func label(_ key: String) -> String { ["login", "importCert"].contains(key) ? t("exportsheet.sign." + key) : loc.t("s2arm.sign." + key) }
     /// 几颗按钮同宽（取最长的那句），左右边都对齐
     private func button(_ key: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            ZStack { ForEach(Self.labels, id: \.self) { Text(label($0)).opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) } }
+            ZStack { ForEach(Self.labels, id: \.self) { Label(label($0), systemImage: Self.icons[$0] ?? "").opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) } }
         }
         .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID(id + "." + key).accessibilityLabel(label(key))
     }
@@ -159,11 +160,11 @@ struct DevCertDetailsSheet: View {
             LauncherSheetFooter {
                 // 这台还没选证书（几张里挑不出）：上面显示的是缺省那张，不在这里换 / 删它，免得动到别的设备在用的
                 if model.devCert?.needsChoice != true {
-                    Button(sx(loc, "delete")) { confirmDelete = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))
+                    Button(sx(loc, "delete"), icon: "trash") { confirmDelete = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))
                         .controllerID("export.sign.delete")
                 }
                 Spacer()
-                Button(loc.t("action.close")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("export.sign.close")
             }
         }
@@ -237,7 +238,7 @@ struct DevCertDetailsSheet: View {
     private func action(_ key: String, id: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             ZStack {
-                ForEach(["s2arm.cert.use.action", "s2arm.cert.replace.action", "s2arm.cert.add.action"], id: \.self) { Text(loc.t($0)).opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) }
+                ForEach(["s2arm.cert.use.action", "s2arm.cert.replace.action", "s2arm.cert.add.action"], id: \.self) { Label(loc.t($0), systemImage: $0 == "s2arm.cert.use.action" ? "checkmark" : $0 == "s2arm.cert.add.action" ? "plus" : "arrow.left.arrow.right").opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) }
             }
         }
         .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("export.sign." + id).accessibilityLabel(loc.t(key))
@@ -298,12 +299,12 @@ struct DevCertSheet: View {
                 }
                 Spacer()
                 if adopted != nil {   // 已交给 Apple ID 签名、证书已存好：只留「完成」，免得「取消」看着像撤销、「导入」灰着不知道还要干嘛
-                    Button(loc.t("action.close")) { dismiss() }
+                    Button(loc.t("action.close"), icon: "xmark") { dismiss() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back)
                         .accessibilityIdentifier("export.sign.sheet.done")
                 } else {
-                    Button(sx(loc, "sheet.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                    Button(sx(loc, "sheet.import")) { start() }
+                    Button(sx(loc, "sheet.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
+                    Button(sx(loc, "sheet.import"), icon: "square.and.arrow.down") { start() }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                         .disabled(working || p12.isEmpty)
                         .accessibilityIdentifier("export.sign.sheet.import")
@@ -481,7 +482,7 @@ struct DevCertChooseSheet: View {
                     HStack(spacing: LauncherTheme.Space.medium) {
                         Text(loc.t("s2arm.cert.imported")).font(LauncherTheme.TypeStyle.card)
                         Spacer(minLength: 0)
-                        Button(loc.t("s2arm.cert.import")) { importing = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(loc.t("s2arm.cert.import"), icon: "square.and.arrow.down") { importing = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .accessibilityIdentifier("export.sign.choose.import")
                     }
                     VStack(spacing: 0) { ForEach(certs) { c in if c.id != certs.first?.id { CardDivider() }; row(c) } }.launcherList()
@@ -495,15 +496,15 @@ struct DevCertChooseSheet: View {
             }
             LauncherSheetFooter {
                 Spacer()
-                Button(sx(loc, "choose.later")) { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(sx(loc, "choose.later"), icon: "clock") { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(sx(loc, "choose.use")) { if current?.deviceListed == false { confirmUnlisted = true } else { use() } }
+                Button(sx(loc, "choose.use"), icon: "checkmark") { if current?.deviceListed == false { confirmUnlisted = true } else { use() } }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                     .disabled(working || current == nil)
                     .accessibilityIdentifier("export.sign.choose.use")
             }
         }
-        .launcherSheet(.compact, height: 223 + CGFloat(max(1, certs.count)) * 68 + (differs ? 58 : 0) + (failure == nil ? 0 : 40))   // 几张证书就几行；多到放不下时表单内滚
+        .launcherSheet(.compact, height: 223 + CGFloat(max(1, certs.count)) * 68 + (differs ? 58 : 0) + 40)   // 几张证书就几行；多到放不下时表单内滚
         .onAppear { picked = picked ?? choice.status.chosen ?? (certs.first { $0.installedHere } ?? certs.first { $0.deviceListed == true } ?? certs.first)?.entry }
         .onChange(of: model.connectedDevices.contains { $0["udid"] as? String == choice.udid }) { here in if !here { finish() } }   // 这台拔走了：不再问
         .alert(sx(loc, "choose.notListed"), isPresented: $confirmUnlisted) {
@@ -562,13 +563,13 @@ struct DevCertFixActions: View {
     var body: some View {
         HStack(spacing: 8) {
             if !request.isEmpty {
-                Button(sx(loc, copied ? "copied" : "copyRequest")) {
+                Button(sx(loc, copied ? "copied" : "copyRequest"), icon: "doc.on.doc") {
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(loc.backend(request), forType: .string); copied = true
                 }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle())
                 .accessibilityIdentifier(idPrefix + ".copyRequest")
             }
-            Button(sx(loc, "useAppleId")) { onAppleLogin() }
+            Button(sx(loc, "useAppleId"), icon: "person.crop.circle") { onAppleLogin() }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .accessibilityIdentifier(idPrefix + ".useAppleId")
         }

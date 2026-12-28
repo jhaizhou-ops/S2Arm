@@ -548,7 +548,10 @@ import S2ArmAppleAdapter
         m.lastPhoneSession = nil
         try await console("R02-01-console", wide, latest)
         var pushing = JobProgress(); pushing.ingest(EngineEvent(ev: "begin", t: 0, code: nil, severity: .info, fields: ["i": 2, "n": 4]))
-        m.phoneSession = JobSession(kind: .pushSelected, gameID: nil, name: "S2Arm", progress: pushing); m.consolePushing = "FIXTURE-1"
+        var updating = JobSession(kind: .pushSelected, gameID: nil, name: "S2Arm", progress: pushing); updating.device = TaskDevice(id: "D1", name: "我的 iPhone 17 Pro Max", kind: "iPhone")
+        updating.pushes = [PushItem(id: "FIXTURE", name: "示例冒险", state: .done), PushItem(id: "FIXTURE-1", name: "示例赛车", state: .running),
+                           PushItem(id: "FIXTURE-2", name: "示例游戏三", state: .failed, code: "device_locked"), PushItem(id: "FIXTURE-3", name: "示例游戏四")]
+        m.phoneSession = updating; m.consolePushing = "FIXTURE-1"
         try await console("R02-04-console-updating", wide, phone([.latest, .suggested, .suggested, .suggested]), picked: ["FIXTURE", "FIXTURE-1", "FIXTURE-2", "FIXTURE-3"])
         m.phoneSession = nil; m.consolePushing = nil
         try await console("R02-05-console-narrow", narrow, latest)
@@ -694,10 +697,10 @@ import S2ArmAppleAdapter
         let login = { AnyView(AppleLoginSheet(model: m)) }
         m.appleLoginPhase = .idle
         try await show("R03-08-login", fixture, login)
-        m.appleLoginPhase = .needCode(AppleLoginPrompt(taskId: "t", canSms: true))
+        m.appleLoginPhase = .signingIn; m.appleLoginAsked(AppleLoginPrompt(taskId: "t", canSms: true))
         try await show("R03-09-login-code", fixture, login)
         m.appleAccount = AppleAccount(account: "player@example.com")
-        m.appleLoginReason = "expired"; m.appleLoginPhase = .idle
+        m.appleLoginPrompt = nil; m.appleLoginReason = "expired"; m.appleLoginPhase = .idle
         try await show("R03-10-login-expired", fixture, login)
         m.appleLoginReason = nil; m.appleLoginFailureCode = "apple_id_wrong"; m.appleLoginPhase = .failed(message: "x", suggestion: "")
         try await show("R03-X01-login-wrong", fixture, login)

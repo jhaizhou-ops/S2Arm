@@ -487,3 +487,10 @@ package struct LauncherSlider: View {
 extension LauncherSecondaryButtonStyle: PadRingShaped {
     package var padRingRadius: CGFloat { capsule ? .infinity : LauncherTheme.Metrics.controlRadius }
 }
+
+extension Button where Label == SwiftUI.Label<Text, Image> {
+    /// 弹窗和页面里的按钮都带图标（使用者 12-28）；系统自带的同款要 macOS 14
+    package init(_ title: String, icon: String, action: @escaping () -> Void) {
+        self.init(action: action) { SwiftUI.Label(title, systemImage: icon) }
+    }
+}

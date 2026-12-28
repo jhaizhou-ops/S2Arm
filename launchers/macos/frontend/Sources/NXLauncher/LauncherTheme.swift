@@ -301,8 +301,9 @@ extension View {
         foregroundStyle(LauncherTheme.Colors.text, LauncherTheme.Colors.secondary, LauncherTheme.Colors.tertiary).lineSpacing(3)
     }
     /// 弹窗：尺寸、柔光底、字体、颜色一次给齐；内容直接放在底上，不再垫卡片
-    package func launcherSheet(_ size: LauncherSheetSize = .settings, height: CGFloat? = LauncherTheme.Metrics.settingsHeight) -> some View {
-        modifier(LauncherSheetPresentation(size: size, height: height))
+    /// minHeight：高度跟着内容的弹窗，同一个流程里换步骤、出错误行都不矮于它，底栏按钮不上下跳
+    package func launcherSheet(_ size: LauncherSheetSize = .settings, height: CGFloat? = LauncherTheme.Metrics.settingsHeight, minHeight: CGFloat? = nil) -> some View {
+        modifier(LauncherSheetPresentation(size: size, height: height, minHeight: minHeight))
     }
 
     /// 浮在页面上的东西（提示、菜单、弹出面板）；贴在页面里的卡片不加阴影
@@ -315,6 +316,7 @@ extension View {
 private struct LauncherSheetPresentation: ViewModifier {
     let size: LauncherSheetSize
     let height: CGFloat?
+    let minHeight: CGFloat?
     /// 先用弹出时最前面的窗口（就是要挂上的父窗口）定高：原先为 nil，第一帧按整屏高排、挂上后才缩，打开时会跳一下（缩掉的那段内容先出现又不见）
     @State private var parentHeight: CGFloat? = NSApp.keyWindow?.frame.height
     @State private var rootHeight: CGFloat? = NSApp.keyWindow?.launcherRoot.frame.height
@@ -327,7 +329,7 @@ private struct LauncherSheetPresentation: ViewModifier {
         let fittedHeight = dimensions.height.map { min($0, maxWindowHeight) }
         let page = content
             .frame(width: dimensions.width, height: fittedHeight)
-            .frame(maxHeight: fittedHeight ?? min(screen.height - 100, maxWindowHeight))   // 定了高的弹窗底色和内容一样高，不在上下露出空带
+            .frame(minHeight: fittedHeight == nil ? minHeight.map { min($0, maxWindowHeight) } : nil, maxHeight: fittedHeight ?? min(screen.height - 100, maxWindowHeight))   // 定了高的弹窗底色和内容一样高，不在上下露出空带
             .background(SheetParentTracker(parentHeight: $parentHeight, rootHeight: $rootHeight))
             .font(LauncherTheme.TypeStyle.detail)
             .launcherText()
@@ -551,8 +553,9 @@ package extension View {
     }
 }
 
-private struct LauncherSheetRule: View {
-    var body: some View { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
+package struct LauncherSheetRule: View {
+    package init() {}
+    package var body: some View { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
 }
 
 /// 弹窗中间那段滚动内容：统一边距，边缘淡出见 `LauncherScroll`

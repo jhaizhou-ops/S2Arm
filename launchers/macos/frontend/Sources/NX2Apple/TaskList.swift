@@ -236,10 +236,14 @@ extension S2ArmLauncherModel {
 
     /// 全部任务：进行中、排队中、已结束；已结束的新的在上
     var tasks: [LauncherTask] {
-        let running = runningTasks, live = Set(running.map(\.id)), queued = queuedTasks.filter { !live.contains($0.id) }
+        var running = runningTasks
+        let live = Set(running.filter(\.state.live).map(\.id)), queued = queuedTasks.filter { !live.contains($0.id) }
+        let waiting = Set(queued.map(\.id))
+        running.removeAll { !$0.state.live && waiting.contains($0.id) }   // 这一单里没传成、又重新排上的：只留排着的那一条
+        let shown = waiting.union(running.map(\.id))
         let pushed = running.filter { $0.state == .queued || !$0.state.live }   // 更新所选里还没轮到的、已经推完的
         return running.filter { $0.state.rank == 0 } + (pushed + queued).filter { $0.state == .queued }
-            + (pushed.filter { $0.state != .queued } + taskHistory.reversed().filter { !live.contains($0.id) })
+            + (pushed.filter { $0.state != .queued } + taskHistory.reversed().filter { !shown.contains($0.id) })
     }
     var liveTaskCount: Int { tasks.filter(\.state.live).count }
 

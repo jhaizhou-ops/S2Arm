@@ -454,14 +454,14 @@ struct PhoneJobPanel: View {
                 PhoneJobFact(label: t("phone.next"), text: loc.backend(session.suggestion))
             }
             LauncherFlowRow(spacing: 12, rowSpacing: 12) {
-                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Text(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code))) }
+                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Label(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code)), systemImage: "checkmark") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerID("phone.drop.confirm").controllerShortcut(.rightTrigger)
                 // 这个码有并列的另一条路（共享体验表 alternate，如新建证书确认的「改用已有证书」）：玩家自己选，点了不重发、去那个动作的落点
                 if let d = pendingConfirm, let alt = S2ArmLauncherModel.confirmAlternates[d.code] {
-                    Button(t(alt.labelKey)) { model.takeConfirmAlternate(d) }
+                    Button(t(alt.labelKey), icon: "arrow.triangle.2.circlepath") { model.takeConfirmAlternate(d) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("phone.drop.alternate")
                 }
-                Button(t("phone.drop.cancel")) { model.dropConfirm = nil; model.backFromPhone() }
+                Button(t("phone.drop.cancel"), icon: "xmark") { model.dropConfirm = nil; model.backFromPhone() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("phone.drop.cancel")
             }
         }

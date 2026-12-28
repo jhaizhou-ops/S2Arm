@@ -127,9 +127,9 @@ struct SaveManageSheet: View {
                 }
                 Spacer(minLength: 0)
                 if state.busy, !state.restoring {
-                    Button(t("save.stop")) { state.stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.secondary)
+                    Button(t("save.stop"), icon: "stop.fill") { state.stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.secondary)
                 }
-                Button(loc.t("action.close")) { dismiss() }
+                Button(loc.t("action.close"), icon: "xmark") { dismiss() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back)
                     .disabled(state.restoring)
             }
@@ -180,7 +180,7 @@ struct SaveManageSheet: View {
                     }
                 } else if let pending = s.pendingFiles {   // #2066：待放区有存档，不说「还没有存档」
                     CardRow(t("save.pending").replacingOccurrences(of: "{0}", with: "\(pending)"), warning: state.remark(.discard), dot: LauncherPalette.warning) {
-                        Button(t("save.pendingDiscard")) { discard() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(blocked)
+                        Button(t("save.pendingDiscard"), icon: "trash") { discard() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(blocked)
                             .accessibilityIdentifier("save.pendingDiscard")
                     }
                 } else {
@@ -191,22 +191,22 @@ struct SaveManageSheet: View {
                 }
                 if !s.recoveryFailed.isEmpty {
                     CardRow(t("save.recoveryFailed"), dot: LauncherPalette.danger) {
-                        Button(t("save.reveal")) { reveal(s.recoveryFailed) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(t("save.reveal"), icon: "folder") { reveal(s.recoveryFailed) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     }
                 }
                 if !s.previousBackup.isEmpty {
                     CardRow(t("save.previous"), detail: t("save.previousDetail")) {
-                        Button(t("save.reveal")) { reveal(s.previousBackup) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(t("save.reveal"), icon: "folder") { reveal(s.previousBackup) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     }
                 }
             } else {
                 CardRow(state.running == .status ? loc.t("save.working.status") : t("save.unknown"), warning: state.remark(.status)) {
-                    Button(t("save.recheck")) { refresh() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(blocked)
+                    Button(t("save.recheck"), icon: "arrow.clockwise") { refresh() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(blocked)
                 }
             }
             if let game {   // 存档位置 SaveData：原生存档放进去下次起局就用（services SaveFolder.cs）
                 CardRow(t("save.folder.title"), detail: t("save.folder.note")) {
-                    Button(t("save.reveal")) { model.openSaveFolder(game) }.accessibilityLabel(t("save.folder.open")).controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button(t("save.reveal"), icon: "folder") { model.openSaveFolder(game) }.accessibilityLabel(t("save.folder.open")).controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .accessibilityIdentifier("save.folder.open")
                 }
             }
@@ -216,11 +216,11 @@ struct SaveManageSheet: View {
     private var backupCard: some View {
         CardGroup(loc.t("save.group.macBackup")) {
             CardRow(t("save.backup"), detail: state.status?.hasSave == false ? loc.t("save.backup.none") : loc.t("save.backup.everyone"), warning: state.remark(.backup)) {
-                Button(t("save.backupButton")) { backup() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, focused: true)
+                Button(t("save.backupButton"), icon: "square.and.arrow.down") { backup() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, focused: true)
                     .disabled(blocked || state.status?.hasSave != true)
             }
             CardRow(t("save.restore"), detail: loc.t("save.restore.how"), warning: state.remark(.restore)) {
-                Button(t("save.choose")) { if let url = SaveRestoreSheet.choose(loc) { restoring = SaveRestoreSheet.Source(url: url) } }
+                Button(t("save.choose"), icon: "folder") { if let url = SaveRestoreSheet.choose(loc) { restoring = SaveRestoreSheet.Source(url: url) } }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(blocked)
             }
         }
@@ -236,7 +236,7 @@ struct SaveManageSheet: View {
         CardGroup(loc.t("save.group.phone")) {
             if onPhone {
                 CardRow(loc.t("save.phone.backup"), detail: loc.t("save.phone.backup.note"), warning: state.remark(.phoneBackup)) {
-                    Button(loc.t("save.phone.backup.action")) { backupPhone() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button(loc.t("save.phone.backup.action"), icon: "square.and.arrow.down") { backupPhone() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .controllerID("save.phone.backup").disabled(blocked || model.phoneBusy)
                 }
             }
@@ -246,7 +246,7 @@ struct SaveManageSheet: View {
                     LauncherDropdown(options: state.phone.map { ($0.id, [when($0), deviceName($0), FreeSpaceView.size($0.bytes)].joined(separator: " · ")) },
                                      selection: picked?.id ?? "", label: loc.t("save.phone.restore"), title: picked.map(when), fill: true, none: loc.t("dropdown.none")) { phonePick = $0 }
                         .frame(width: 150).controllerID("save.phone.pick").disabled(blocked)
-                    Button(loc.t("save.phone.restore.action")) { confirmingPhone = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button(loc.t("save.phone.restore.action"), icon: "arrow.uturn.backward") { confirmingPhone = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .fixedSize().controllerID("save.phone.restore").disabled(blocked || model.phoneBusy || picked == nil)
                 }
             }

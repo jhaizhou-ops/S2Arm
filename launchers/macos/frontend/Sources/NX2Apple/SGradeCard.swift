@@ -199,7 +199,7 @@ struct SGradeCardView: View {
             SGradeTopRow(catTitle("mod"), note: ([x("mod.note")] + modNotes).map(LauncherCopy.note).joined(separator: "\n")) {
                 HStack(spacing: LauncherTheme.Space.small) {
                     if let modHelp { ModHelpButton(label: modHelp, id: "export.sgrade.mod.help") }
-                    Button(x("mod.import"), action: importMod).controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("export.sgrade.mod.import")
+                    Button(x("mod.import"), icon: "square.and.arrow.down", action: importMod).controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("export.sgrade.mod.import")
                 }
             }
             .launcherList()
@@ -392,7 +392,7 @@ struct SGradeSettingsRows: View {
         VStack(spacing: 0) {
             if cheats.isEmpty {   // 一条都没有：直接给「导入」
                 SGradeTopRow(cheatsTitle, note: cheatsNote) {
-                    Button(importTitle) { onImport() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch.cheats.import").disabled(busy)
+                    Button(importTitle, icon: "square.and.arrow.down") { onImport() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch.cheats.import").disabled(busy)
                 }
             } else { opener(cheatsTitle, cheats, .cheats) }
             if !patches.isEmpty {

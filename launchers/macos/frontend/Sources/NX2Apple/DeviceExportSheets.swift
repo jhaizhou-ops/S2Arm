@@ -46,13 +46,13 @@ private struct DeviceSheetFrame<Badge: View, Content: View, Footer: View>: View 
             LauncherSheetFooter {
                 leading
                 Spacer(minLength: 0)
-                Button(loc.t("s2arm.job.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("s2arm.job.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("devicesheet.cancel")
                 footer
             }
         }
         .onExitCommand { dismiss() }
-        .launcherSheet(.form, height: nil)
+        .launcherSheet(.form, height: nil, minHeight: 404)   // 找设备、没找到、选好是同一页换内容
         .font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark).tint(LauncherPalette.cream)
     }
 }

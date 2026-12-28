@@ -76,12 +76,12 @@ struct EnvironmentView: View {
             LauncherSheetFooter {
                 if selectedTab == .environment {
                     environmentStatus(fine: failing.isEmpty && model.environmentState != .unknown)
-                    Button(loc.t("s2arm.env.recheck")) { model.checkEnvironment() }
+                    Button(loc.t("s2arm.env.recheck"), icon: "arrow.clockwise") { model.checkEnvironment() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.checking || model.busy).controllerShortcut(.secondary)
                 } else {
                     Spacer()
                 }
-                Button(loc.t("action.close")) { dismiss() }
+                Button(loc.t("action.close"), icon: "xmark") { dismiss() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .controllerID("settings.done").controllerShortcut(.rightTrigger, .back)
             }
@@ -130,10 +130,10 @@ struct EnvironmentView: View {
             let library = model.provider.client.environment.library
             CardRow(s("settings.locations.library"), detail2: (library as NSString).abbreviatingWithTildeInPath, warning: libraryWarning, accessory: tip(s("settings.locations.library"), "s2arm.env.library.info", "settings.library.info")) {
                 LauncherRowActions {
-                    Button(s("settings.open")) { NSWorkspace.shared.open(URL(fileURLWithPath: library)) }
+                    Button(s("settings.open"), icon: "folder") { NSWorkspace.shared.open(URL(fileURLWithPath: library)) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(library.isEmpty)
                         .controllerID("settings.library.open")
-                    Button(loc.t("s2arm.env.library.change")) { chooseLibrary() }
+                    Button(loc.t("s2arm.env.library.change"), icon: "pencil") { chooseLibrary() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy)
                         .controllerID("settings.library.change")
                 }
@@ -143,7 +143,7 @@ struct EnvironmentView: View {
             let ipaReady = !library.isEmpty && FileManager.default.fileExists(atPath: ipa)
             CardRow(s("settings.locations.ipa"), detail: ipaReady ? "" : s("settings.locations.ipa_none"), detail2: ipaReady ? (ipa as NSString).abbreviatingWithTildeInPath : "") {
                 if ipaReady {
-                    Button(loc.t("s2arm.export.revealIpa")) { model.revealIpa(ipa) }
+                    Button(loc.t("s2arm.export.revealIpa"), icon: "folder") { model.revealIpa(ipa) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .controllerID("settings.ipa.reveal")
                 }
@@ -154,14 +154,14 @@ struct EnvironmentView: View {
             let androidReady = !library.isEmpty && FileManager.default.fileExists(atPath: android)
             CardRow(s("settings.locations.android"), detail: androidReady ? "" : loc.t("s2arm.env.android.none"), detail2: androidReady ? (android as NSString).abbreviatingWithTildeInPath : "") {
                 if androidReady {
-                    Button(s("settings.open")) { model.revealAndroidFiles(android) }
+                    Button(s("settings.open"), icon: "folder") { model.revealAndroidFiles(android) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .controllerID("settings.android.open")
                 }
             }
             CardDivider()
             CardRow(s("settings.locations.space")) {
-                Button(s("storage.open")) {
+                Button(s("storage.open"), icon: "internaldrive") {
                     onOpenSpace?()
                     model.showEnvironment = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.spaceRequest = FreeSpaceView.allGames }   // 不替玩家挑一款
@@ -204,7 +204,7 @@ struct EnvironmentView: View {
                     accessory: tip(loc.t("s2arm.env.cloud.title"), "s2arm.env.cloud.info", "env.cloud.info"), toggles: model.cloudFolder == nil) {
                 HStack(spacing: LauncherTheme.Space.medium) {
                     if model.cloudFolder != nil {
-                        Button(loc.t("s2arm.env.library.change")) { chooseCloudFolder() }
+                        Button(loc.t("s2arm.env.library.change"), icon: "pencil") { chooseCloudFolder() }
                             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("env.cloud.choose")
                     }
                     // 第一次打开直接选文件夹，选好才算开；取消就还是关着。以前选过的沿用，文件夹不在了才重新选
@@ -283,7 +283,7 @@ struct EnvironmentView: View {
         CardRow(loc.t("s2arm.env.xcode.title"), detail: xcodeDetail, dot: model.xcodeChooseError == nil ? nil : LauncherPalette.warning, symbol: "exclamationmark.triangle") {
             LauncherRowActions {
                 if model.chosenXcode != nil {
-                    Button(loc.t("s2arm.env.xcode.auto")) { model.setXcode(nil) }
+                    Button(loc.t("s2arm.env.xcode.auto"), icon: "arrow.uturn.backward") { model.setXcode(nil) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy || model.checking)
                         .controllerID("env.xcode.auto")
                 }
@@ -409,7 +409,7 @@ struct EnvironmentView: View {
         CardGroup(s("update.settings.group")) {
             // 版本号（三端同号：Windows 启动器、iPhone 上的 S2Arm 显示同一个，装机时写进 iPhone 那份）
             CardRow("S2Arm " + current, detail: statusDetail, dot: failed ? LauncherPalette.warning : nil, symbol: "exclamationmark.triangle") {
-                Button(manualButtonTitle) {
+                Button(manualButtonTitle, icon: "arrow.clockwise") {
                     if model.updateState == .ready {
                         model.showEnvironment = false
                         model.restartToUpdate()
@@ -444,7 +444,7 @@ struct EnvironmentView: View {
     }
 
     private var xcodeChooseButton: some View {
-        Button(loc.t("s2arm.env.xcode.choose")) { chooseXcode() }
+        Button(loc.t("s2arm.env.xcode.choose"), icon: "folder") { chooseXcode() }
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy || model.checking)
             .accessibilityIdentifier("env.xcode.choose")
     }
@@ -520,11 +520,14 @@ struct EnvironmentView: View {
         }
     }
 
+    private static let fixIcons = ["appleLogin": "person.crop.circle", "appStoreXcode": "arrow.up.right.square", "openXcode": "arrow.up.right.square", "library": "pencil", "recheck": "arrow.clockwise",
+                                    "reinstall": "arrow.clockwise", "systemUpdate": "arrow.triangle.2.circlepath"]
+
     /// 缺的这一项怎么处理。内建组件坏了作业层不给按钮，这里给重新下载；Metal 要等 Xcode 装好才能下载，先置灰
     @ViewBuilder private func fixButton(_ check: ToolCheck) -> some View {
         let action = check.action ?? (check.id == "metal" ? "downloadMetal" : groupOf(check) == "bundled" ? "reinstall" : nil)
         if let action, let title = own("s2arm.env.action." + action) {
-            Button(title) {
+            Button(title, icon: Self.fixIcons[action] ?? "arrow.down.circle") {
                 if action == "appleLogin" { model.openAppleLogin(host: "settings") }   // 0.6.0 Mac 推到 iPhone 的 Apple ID：S2Arm 自己的登录面板
                 else if model.provider.environment.repairStep(for: action) == .chooseLibrary { chooseLibrary() }
                 else { model.repair(ToolCheck(id: check.id, name: check.name, ok: false, message: check.message, action: action, group: check.group, requiredFor: check.requiredFor, code: check.code)) }

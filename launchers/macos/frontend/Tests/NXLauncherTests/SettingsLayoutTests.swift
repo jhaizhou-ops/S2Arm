@@ -957,6 +957,7 @@ import S2ArmAppleAdapter
                 let navigation = fixture.model.gamepad
                 navigation.source.controllers = { [] }
                 try await prepare(fixture.model, fixture.runner)
+                fixture.model.closeTasks()   // 装 S2Arm、搬家一开始会打开任务页；这里看的是回到首页时的提示
                 let (host, window) = try await render(AnyView(LauncherView(model: fixture.model, brand: "Original UI fixture")
                     .frame(width: size.width, height: size.height)), fixture: fixture, language: .en)
                 navigation.attach(window); navigation.source.stop()

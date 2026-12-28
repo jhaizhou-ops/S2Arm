@@ -15,6 +15,7 @@
   结果 {account, team, teamName}；失败码：apple_id_wrong（账号或密码不对）/ two_factor_wrong（验证码不对或过期）/
   signing_server_unreachable、apple_server_unreachable（连不上）/ 其余 job_failed + plumesign 原句。
 冷却（#1864）：苹果回 5xx 拒收后，下一次登录先等够冷却再连（30 秒起、连续拒收翻倍、封顶 5 分钟，成功或别的结果清零），等的时候发 appleLogin.wait。
+  请求带 reportCooldown（Mac 登录面板）：冷却没过就不等、不连苹果，直接回 {account: None, wait: 还要等几秒}，由玩家倒数完自己再按。
 作业 appleAccount：当前登录的账号 → {account, team, teamName}；没登录 → {account: None}。
 通用壳开关关着（0.6.0 前缺省）两个作业都只回 {enabled: False}，什么都不做。"""
 import json, os, re, subprocess, threading, time
@@ -91,15 +92,19 @@ def _cool_after(c, code):
     f.write_text(json.dumps(dict(until=time.time() + min(COOL_BASE * 2 ** (n - 1), COOL_MAX), n=n)), encoding="utf-8")
 
 
+def _cool_left(c):
+    """冷却还剩几秒（向上取整；电脑时间往回调过也不超过 COOL_MAX）；0 = 可以连"""
+    return max(0, min(int(_cool_read(c)[0] - time.time() + 0.999), COOL_MAX))
+
+
 def _cool_wait(c):
     """上次苹果拒收后冷却没过：等够再连（每秒发一次剩余秒数；作业取消照常收尾）"""
     until = _cool_read(c)[0]
     shown = None
     while not c.cancelled:
-        left = int(until - time.time() + 0.999)
+        left = _cool_left(c)
         if left <= 0:
             return
-        left = min(left, COOL_MAX)
         if left != shown:
             c.begin(SAY_SIGN_IN, 1, 1, key="appleLogin.wait")
             c.emit("progress", wait=left)
@@ -194,6 +199,8 @@ def login(c):
     exe = install.plumesign_exe(c, W)
     if not exe:
         raise Failure("这个 S2Arm 安装包里缺登录要用的组件，请重新下载安装 S2Arm。", code="job_failed", internal="plumesign 不在随包目录 / S2A_PLUMESIGN / PATH")  # 非玩家句（internal 只进诊断）
+    if c.r.get("reportCooldown") and (left := _cool_left(c)):
+        return dict(account=None, team=None, teamName="", enabled=True, wait=left)
     _cool_wait(c)
     c.check()   # 等冷却时取消了：照作业取消收尾，不连苹果
     try:

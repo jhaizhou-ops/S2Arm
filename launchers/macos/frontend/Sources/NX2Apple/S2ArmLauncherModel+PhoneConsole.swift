@@ -45,6 +45,7 @@ extension S2ArmLauncherModel {
         switch device {
         case .iphone(let id):   // 换了一台：现查它装了哪些 S2Arm
             consolePlatform = .iphone
+            if id != consolePhone?.device { consoleSelection = []; consoleSeeded = [] }   // 上一台 iPhone 勾的不带到这一台；只是从 Android 切回来就留着
             consoleDevice = id; consoleRechoose = false; consoleChooseError = nil
             seedConsoleSelection(); refreshPhoneOverview(probe: true)
         case .android(let serial):
@@ -298,19 +299,39 @@ extension S2ArmLauncherModel {
     }
 
     /// 「更新所选」正在跑（作业 pushSelected 占着手机槽）
-    var consoleUpdating: Bool { phoneBusy && phoneSession?.kind == .pushSelected }
+    ///   只认总控台正在看的这台：切到别台时不把进度写到别台上
+    var consoleUpdating: Bool { phoneBusy && phoneSession?.kind == .pushSelected && (phoneSession?.device).map { $0.id == consolePhone?.device } ?? true }
+
+    /// 这台上「更新所选」还没了结的几款（游戏号大写）：排着、正在传、没传成。没传成的留到下次传成
+    func consolePushes() -> [String: LauncherTask] {
+        guard let device = consolePhone?.device else { return [:] }
+        var out: [String: LauncherTask] = [:]
+        for t in tasks where t.kind == .pushSelected && t.device?.id == device && (t.state.live || t.state == .failed) {
+            guard let id = t.gameID?.uppercased() else { continue }
+            if out[id] == nil || t.state.live { out[id] = t }
+        }
+        return out
+    }
+    /// 做完这台接着更新哪台
+    var consoleNextDevice: String? {
+        phoneQueue.first { $0.kind == .pushSelected && $0.device?.id != phoneSession?.device?.id }?.device?.name
+    }
     /// 这一轮推到第几款 / 共几款（作业每款 begin(i, n)）
     var consoleProgress: (done: Int, total: Int) {
-        guard consoleUpdating, let p = phoneSession?.progress, let i = p.index, let n = p.count else { return (0, 0) }
+        guard consoleUpdating, let session = phoneSession else { return (0, 0) }
+        if !session.pushes.isEmpty { return (session.pushes.filter { $0.state != .queued && $0.state != .running }.count, session.pushes.count) }
+        guard let i = session.progress.index, let n = session.progress.count else { return (0, 0) }
         return (max(i - 1, 0), n)
     }
 
     /// 「更新所选」：一单作业 pushSelected 按游戏库顺序推总控台这台（作业层一款失败接着推下一款，做不下去的才整轮停）。
     /// ids / device 给了就推这几款到那台（「更新 S2Arm」成功页「更新这 N 款」：刚装好 App 的那台上的 0.5.x 老款）
     func updateSelected(resume: Bool = false, ids: [String]? = nil, device: String? = nil) {
-        guard !consoleUpdating, let device = device ?? consolePhone?.device else { return }
-        let order = ids ?? games.filter { consoleSelection.contains($0.id.uppercased()) }.map { $0.id.uppercased() }
-            .filter { !deleting($0) }
+        guard let device = device ?? consolePhone?.device else { return }
+        // 这台上已经排着、正在传的不再排第二次
+        let waiting = Set(tasks.filter { $0.kind == .pushSelected && $0.device?.id == device && $0.state.live }.compactMap { $0.gameID?.uppercased() })
+        let order = (ids ?? games.filter { consoleSelection.contains($0.id.uppercased()) }.map { $0.id.uppercased() }
+            .filter { !deleting($0) }).filter { !waiting.contains($0.uppercased()) }
         guard resume || !order.isEmpty else { return }
         guard !phoneBusy else { 
             phoneQueue.append(QueuedPhone(gameID: nil, kind: .pushSelected, device: taskDevice(device), pushes: pushItems(order)) { [weak self] in self?.updateSelected(resume: resume, ids: order, device: device) }); return
@@ -328,7 +349,7 @@ extension S2ArmLauncherModel {
             defer { Task { @MainActor in self?.consolePushing = nil; self?.refreshPhoneOverview() } }
             do {
                 _ = try await self?.provider.pushSelected(gameIds: order, device: device, resume: resume, events: watch)
-                self?.consoleSelection.subtract(order)   // 都更新好了：不再勾着，按钮不会还写「更新所选 N 款」
+                if self?.consolePhone?.device == device { self?.consoleSelection.subtract(order) }   // 看着别台时不动那边的勾选。都更新好了：不再勾着，按钮不会还写「更新所选 N 款」
             }
             catch let f as JobFailure {   // 装着不止一个 S2Arm、还没选：失败页就地列候选，选好重推这一轮
                 self?.notePushChoice(f) { [weak self] in self?.updateSelected(resume: resume, ids: order, device: device) }

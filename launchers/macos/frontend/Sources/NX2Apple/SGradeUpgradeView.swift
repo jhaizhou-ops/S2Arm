@@ -105,17 +105,17 @@ struct SGradeUpgradeBody: View {
                                 .font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing().accessibilityIdentifier("sgrade.upgrade.batchProgress")
                             Spacer(minLength: LauncherTheme.Space.medium)
                             closeButton
-                            Button(x("stop")) { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop")
+                            Button(x("stop"), icon: "stop.fill") { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop")
                         } else {
                             Spacer(minLength: LauncherTheme.Space.medium)
                             closeButton
-                            Button(chosen.isEmpty ? x("selected") : x("batch").replacingOccurrences(of: "{0}", with: String(chosen.count))) { upgrade(chosen); selected = [] }
+                            Button(chosen.isEmpty ? x("selected") : x("batch").replacingOccurrences(of: "{0}", with: String(chosen.count)), icon: "arrow.up.circle") { upgrade(chosen); selected = [] }
                                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(chosen.isEmpty)
                                 .controllerID("sgrade.upgrade.batch").controllerShortcut(.rightTrigger)
                         }
                     } else {
                         Spacer()
-                        Button(x("close")) { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(x("close"), icon: "xmark") { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .keyboardShortcut(.cancelAction).controllerID("sgrade.upgrade.ok").controllerShortcut(.rightTrigger, .back)
                     }
                 }
@@ -267,7 +267,7 @@ struct SGradeUpgradeBody: View {
                                     .foregroundStyle(upgraded(g.id) ? LauncherPalette.ready : running ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                             }
                             else {
-                                Button(rowTitle(g.id)) { upgrade([g.id]); selected.remove(g.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                                Button(rowTitle(g.id), icon: "arrow.up.circle") { upgrade([g.id]); selected.remove(g.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                                     .controllerID("sgrade.upgrade.row." + g.id)
                             }
                         }
@@ -279,7 +279,7 @@ struct SGradeUpgradeBody: View {
         }
     }
     private var closeButton: some View {
-        Button(x("close")) { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+        Button(x("close"), icon: "xmark") { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
             .controllerID("sgrade.upgrade.close").controllerShortcut(.back)
     }
 }

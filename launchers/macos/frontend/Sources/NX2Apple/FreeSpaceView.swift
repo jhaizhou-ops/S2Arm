@@ -83,7 +83,13 @@ struct FreeSpaceView: View {
                                     if space.kept.isEmpty { EmptyValueRow() }
                                     ForEach(space.kept) { item in
                                         CardRow(keptTitle(item.id)) {
-                                            Text(Self.size(item.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
+                                            HStack(spacing: LauncherTheme.Space.medium) {
+                                                if item.id == "saves", let game {
+                                                    Button { model.openSaveFolder(game) } label: { Label(loc.t("s2arm.space.saves.open"), systemImage: "folder") }
+                                                        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(item.bytes == 0).controllerID("space.saves.open")
+                                                }
+                                                Text(Self.size(item.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
+                                            }
                                         }
                                         if item.id != space.kept.last?.id { CardDivider() }
                                     }
@@ -113,10 +119,10 @@ struct FreeSpaceView: View {
                 }
                 Spacer(minLength: 8)
                 if overviewMode {
-                    Button(storage("refresh")) { model.loadOverview() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.overviewLoading).controllerShortcut(.secondary)
+                    Button(storage("refresh"), icon: "arrow.clockwise") { model.loadOverview() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.overviewLoading).controllerShortcut(.secondary)
                 }
                 Button { back() } label: {
-                    if picked == nil { Text(loc.t("action.close")) } else { Label(loc.t("home.back"), systemImage: "chevron.left") }
+                    if picked == nil { Label(loc.t("action.close"), systemImage: "xmark") } else { Label(loc.t("home.back"), systemImage: "chevron.left") }
                 }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back, focused: !overviewMode)
                 if !overviewMode {

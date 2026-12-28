@@ -220,6 +220,7 @@ struct LauncherView: View {
             Button(txt("install.drop_confirm")) { if let c = model.libraryConfirm { model.libraryConfirm = nil; model.changeLibrary(to: c.url, move: c.move, accept: c.accept) } }
             Button(txt("phone.drop.cancel"), role: .cancel) { model.declineLibraryConfirm() }
         } message: { Text(loc.t(libraryConfirmKey + ".body")) }
+        .sheet(isPresented: $model.showCredits) { CreditsSheet().environmentObject(loc) }
         .sheet(isPresented: $model.showAddGames) { ImportSheet(model: model, kind: .games).environmentObject(loc) }
         // 打开时最多一个更新弹窗（有新版 / 这版更新了什么），只给最新一期；关掉（含 Esc）= 这一版不再弹
         .sheet(isPresented: Binding(get: { isUpdatePopupPresented }, set: { if !$0, model.updatePopup != nil { model.closeUpdatePopup() } })) {
@@ -331,10 +332,11 @@ struct LauncherView: View {
                 }
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     Text(text).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(n.kind == .running)
+                    if n.key == "s2arm.notice.already" { Text(loc.t("s2arm.notice.already.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
                     if n.kind == .waiting { Text(loc.t(n.key + "." + n.action)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
                 }
                 if n.kind == .queued {   // 排着等出完包再删：能取消（不删了）
-                    Button(loc.t("s2arm.job.cancel")) { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                    Button(loc.t("s2arm.job.cancel"), icon: "xmark") { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .accessibilityIdentifier("notice.library.cancel")
                 } else if n.kind != .running {
                     ToastCloseButton(label: txt("notice.close")) { model.libraryNotice = nil }
@@ -373,7 +375,7 @@ struct LauncherView: View {
                     .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2)
                 if let f = s.progress.fraction, running { LauncherProgressBar(value: f).frame(width: 120) }
                 if running {
-                    Button(loc.t("s2arm.job.cancel")) { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
+                    Button(loc.t("s2arm.job.cancel"), icon: "stop.fill") { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
                 } else {
                     ToastCloseButton(label: txt("notice.close")) { model.dismissSide(side.id) }
                 }
@@ -392,28 +394,14 @@ struct LauncherView: View {
     private var wordmark: some View {
         Image(nsImage: BrandArt.wordmark).resizable().interpolation(.high).frame(width: 108, height: 28)
     }
-    // 界面作者署名；名字带作者主页链接，不加提示，当小彩蛋
-    private var credit: some View {
-        Text(Self.uiCredit).font(LauncherTheme.TypeStyle.micro).foregroundStyle(LauncherTheme.Colors.secondary).tint(LauncherTheme.Colors.secondary)
-            .lineLimit(1).fixedSize().accessibilityIdentifier("topbar.credit")
+    private var credits: some View {
+        Button(loc.t("credits.open")) { model.showCredits = true }
+            .controllerButtonStyle(TopBarTextButtonStyle()).controllerRingRadius(LauncherTheme.Radius.small).controllerID("top.credits").accessibilityIdentifier("top.credits")
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
             .lineLimit(1).fixedSize().textSelection(.enabled).help(Self.displayVersion).accessibilityIdentifier("topbar.version")
     }
-    /// 「UI by NX2Apple, SkyRiN & shenxianmq」：两位界面作者的名字各自链到主页，样式与正文一样（shenxianmq：11-17 首页 / 出包页 / 更新流程交互设计，#1498）。
-    static let uiCredit: AttributedString = {
-        var text = AttributedString("UI by NX2Apple, ")
-        var skyrin = AttributedString("SkyRiN")
-        skyrin.link = URL(string: "https://x.com/skyrin1008")
-        text.append(skyrin)
-        text.append(AttributedString(" & "))
-        var shen = AttributedString("shenxianmq")
-        shen.link = URL(string: "https://github.com/shenxianmq")
-        text.append(shen)
-        return text
-    }()
-
     /// 非首页（出包页、批量出包、游玩/作业进度与结果页）的柔光取自正在处理的那款游戏；其余取首页选中的那款。
     private var backdropGame: GameSummary? {
         let id: String?
@@ -442,10 +430,10 @@ struct LauncherView: View {
                     }
                 }
                 .controllerButtonStyle(.plain).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
-                // 窄窗口先收版本号、再收署名，不压右侧按钮
+                // 窄窗口先收版本号、再收致谢名单，不压右侧按钮
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: LauncherTheme.Space.medium) { credit; version }
-                    credit
+                    HStack(spacing: LauncherTheme.Space.medium) { version; credits }
+                    credits
                     Color.clear.frame(width: 0, height: 0)
                 }
             }
@@ -616,7 +604,7 @@ struct LauncherView: View {
                     Button { model.restartToUpdate() } label: { Image(systemName: "arrow.down.circle").modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
                         .controllerButtonStyle(ConsoleIconButtonStyle(size: 36))
                 } else {
-                    Button { model.restartToUpdate() } label: { Text(title) }
+                    Button { model.restartToUpdate() } label: { Label(title, systemImage: "arrow.clockwise") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
                 }
             }

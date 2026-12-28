@@ -84,7 +84,7 @@ struct InstallLayoutRow: View {
                         whyButton.padding(.leading, LauncherTheme.Space.info - 12)
                         Spacer(minLength: 12)
                         if let gameId, own != nil, selection == nil {
-                            Button(ix(loc, "install.layout.follow")) { model.setLayout(nil, gameId: gameId) }
+                            Button(ix(loc, "install.layout.follow"), icon: "arrow.uturn.backward") { model.setLayout(nil, gameId: gameId) }
                                 .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                                 .controllerID("install.layout.follow")
                                 .launcherTooltip(ix(loc, "install.layout.follow.tip").replacingOccurrences(of: "{0}", with: name(m.layout)))
@@ -213,7 +213,7 @@ struct AppleTVXcodeTeam: View {
                         }
                     } label: {
                         HStack(spacing: LauncherTheme.Space.small) {
-                            if openingGuide { LauncherSpinner().frame(width: LauncherTheme.Metrics.icon) }
+                            if openingGuide { LauncherSpinner().frame(width: LauncherTheme.Metrics.icon) } else { Image(systemName: "arrow.up.right.square") }
                             Text(loc.t("s2arm.env.action.openXcode"))
                         }
                     }
@@ -279,7 +279,7 @@ struct InstallModeLine: View {
             LauncherRowIcon("signature")
             Text(ix(loc, "install.mode.summary").replacingOccurrences(of: "{0}", with: summary)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Button(ix(loc, "install.mode.change")) { model.showEnvironment = true }
+            Button(ix(loc, "install.mode.change"), icon: "pencil") { model.showEnvironment = true }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                 .controllerID("export.installMode.change")
                 .accessibilityIdentifier("export.installMode.change")
