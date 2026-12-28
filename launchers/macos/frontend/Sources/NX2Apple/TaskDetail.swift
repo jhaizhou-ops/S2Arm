@@ -91,7 +91,7 @@ struct TaskDetail: View {
                 else { HStack(spacing: LauncherTheme.Space.medium) { LauncherSpinner(); Text(text.about("task.doing", task)).launcherProcessing() } }
             }
             .font(LauncherTheme.TypeStyle.title)
-            if let fraction { LauncherProgressBar(value: fraction) }
+            if let fraction { LauncherProgressBar(value: fraction, moving: !task.state.waits) }
             if let s {
                 HStack(alignment: .top, spacing: LauncherTheme.Space.wide) {
                     TaskFigure(loc.t("s2arm.export.elapsed"), TaskFigure.exact(now.timeIntervalSince(s.started), loc))

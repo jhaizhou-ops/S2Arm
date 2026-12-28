@@ -92,6 +92,8 @@ struct LauncherTask: Identifiable, Equatable {
         case running, stopping, waiting(JobWait), queued, completed, failed, cancelled
         /// 还没结束
         var live: Bool { ![.completed, .failed, .cancelled].contains(self) }
+        /// 停着等人解锁或接回设备
+        var waits: Bool { if case .waiting = self { return true }; return false }
         /// 进行中、排队中、已结束
         var rank: Int { self == .queued ? 1 : live ? 0 : 2 }
     }

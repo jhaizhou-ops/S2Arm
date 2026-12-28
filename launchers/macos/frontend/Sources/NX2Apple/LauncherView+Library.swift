@@ -418,7 +418,6 @@ struct HeroUpdateButton: View {
                     Label(txt("update.hint.running") + (p.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? ""), systemImage: "arrow.triangle.2.circlepath").launcherProcessing()
                 }
                 .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true)
-                .overlay(alignment: .bottom) { SGradeUpgradeBar(progress: p).padding(.horizontal, 24).padding(.bottom, 6) }
                 .controllerID("hero.update").accessibilityIdentifier("hero.update.running")
             } else if model.rebuildInsteadOfUpdate(game) {   // 更新弄不完、只有整款重出有用：同一个位置换成「重新出包」，不并排放两颗
                 Button { model.repackWholeGame(game) } label: { HeroFitLabel(title: txt("update.repackButton"), symbol: "shippingbox", dot: true) }

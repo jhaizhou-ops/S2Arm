@@ -251,13 +251,13 @@ package struct LauncherLoop: View {
         }
     }
 
-    /// `slide` 用的一段光：中间是 `color`，两头化开到没有；`solid`：整段一样亮
-    @MainActor package static func band(_ color: Color, solid: Bool = false) -> CGImage? {
-        let key = solid ? [color] : [color, color.opacity(0)]
-        if let made = bands[key] { return made }
-        let light = LinearGradient(colors: solid ? [color, color] : [color.opacity(0), color, color.opacity(0)], startPoint: .leading, endPoint: .trailing)
+    /// `slide` 用的一段光：中间是 `color`，两头化开到没有；`soft`：边缘化得更慢，大块底色上看不出边
+    @MainActor package static func band(_ color: Color, soft: Bool = false) -> CGImage? {
+        let ramp = soft ? [0, 0.04, 0.15, 0.31, 0.5, 0.69, 0.85, 0.96, 1] : [0, 1], colors = (ramp + ramp.dropLast().reversed()).map { color.opacity($0) }
+        if let made = bands[colors] { return made }
+        let light = LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
         let made = ImageRenderer(content: light.frame(width: 256, height: 4)).cgImage
-        bands[key] = made
+        bands[colors] = made
         return made
     }
     @MainActor private static var bands: [[Color]: CGImage] = [:]

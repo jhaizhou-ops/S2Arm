@@ -196,7 +196,7 @@ struct UpdatePopupView: View {
                     Text(detail).font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing(model.updateState != .ready, idle: LauncherTheme.Colors.secondary)
                 }
             }
-            LauncherProgressBar(value: percent.map { Double($0) / 100 }, tint: tint)
+            LauncherProgressBar(value: percent.map { Double($0) / 100 }, tint: tint, moving: model.updateState != .ready)
                 .accessibilityLabel(title)
         }
         .padding(.horizontal, LauncherTheme.Space.page).padding(.top, LauncherTheme.Space.large).padding(.bottom, LauncherTheme.Space.xLarge)

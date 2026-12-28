@@ -579,7 +579,7 @@ struct JobProgressBlock: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .frame(height: 48, alignment: .bottom)   // 百分比换成结论时，进度条不上下跳
-            LauncherProgressBar(value: done ? 1 : value, tint: done ? LauncherPalette.ready : LauncherTheme.Colors.progress)
+            LauncherProgressBar(value: done ? 1 : value, tint: done ? LauncherPalette.ready : LauncherTheme.Colors.progress, moving: !done)
         }
     }
 }

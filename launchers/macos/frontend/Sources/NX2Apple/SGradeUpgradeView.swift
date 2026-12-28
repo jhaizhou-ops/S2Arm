@@ -284,25 +284,6 @@ struct SGradeUpgradeBody: View {
     }
 }
 
-/// 升级中的进度（开始按钮底部的细条）：有百分比画实条，没有（排队 / 作业还没给出）画来回走的不定条
-struct SGradeUpgradeBar: View {
-    let progress: Double?
-    var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule(style: .circular).fill(.black.opacity(0.18))
-                if let p = progress {
-                    Capsule(style: .circular).fill(SGradeCardView.gold).frame(width: max(4, g.size.width * p)).animation(.easeOut(duration: 0.3), value: p)
-                } else {
-                    LauncherLoop(image: LauncherLoop.band(SGradeCardView.gold, solid: true), motion: .slide(band: 0.3, rests: true), period: 1.4, decorative: false)
-                        .clipShape(Capsule(style: .circular))
-                }
-            }
-        }
-        .frame(height: 3).accessibilityHidden(true)
-    }
-}
-
 /// 升级中的卡片：压暗一层，中间写百分比、字下面一条直的进度条；排队时只写「排队中」，不出进度条（不冒充在升）
 struct SGradeUpgradeOverlay: View {
     let progress: Double?

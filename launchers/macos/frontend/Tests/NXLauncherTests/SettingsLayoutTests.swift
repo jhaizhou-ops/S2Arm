@@ -2217,10 +2217,7 @@ import S2ArmAppleAdapter
         }
         for (name, p) in [("0", 0.0), ("37", 0.37), ("100", 1.0), ("wait", -1.0)] as [(String, Double)] {
             let progress: Double? = p < 0 ? nil : p
-            let view = AnyView(VStack(spacing: 18) {
-                SGradeUpgradeOverlay(progress: progress, side: 180).frame(width: 180, height: 180).background(Color.gray)
-                SGradeUpgradeBar(progress: progress).frame(width: 220).padding(8).background(Color.white)
-            }.padding(20))
+            let view = AnyView(SGradeUpgradeOverlay(progress: progress, side: 180).frame(width: 180, height: 180).background(Color.gray).padding(20))
             let (host, window) = try await render(view, fixture: fixture, language: .zh)
             defer { window.close() }
             try snapshot(host, "sgrade-manual-progress-" + name)

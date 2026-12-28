@@ -347,7 +347,7 @@ private struct TaskRow: View {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     Text(text.name(task)).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).launcherWrap()
                     status
-                    if let f = task.fraction, task.section == .running { LauncherProgressBar(value: f).frame(height: 2) }
+                    if let f = task.fraction, task.section == .running { LauncherProgressBar(value: f, moving: !task.state.waits).frame(height: 2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).minimumScaleFactor(0.85)

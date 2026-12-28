@@ -286,7 +286,7 @@ extension LauncherView {
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, size: .compact)).controllerID("console.stop").accessibilityIdentifier("console.stop")
                     .disabled(model.phoneSession?.phase == .stopping)
             }
-            LauncherProgressBar(value: (Double(p.done) + (task?.fraction ?? 0)) / Double(total))
+            LauncherProgressBar(value: (Double(p.done) + (task?.fraction ?? 0)) / Double(total), moving: task?.state.waits != true)
             KeepUnlocked()
         }
         .sheet(item: Binding(get: { model.tasks.first { $0.id == model.taskConfirm && $0.action != .none } }, set: { if $0 == nil { model.taskConfirm = nil } })) {
