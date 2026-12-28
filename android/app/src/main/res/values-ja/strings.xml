@@ -525,4 +525,30 @@
     <string name="gpu_readiness_system">システムのドライバー</string>
     <string name="gpu_readiness_empty">デバイスプロファイルがまだありません。一度ゲームを起動してから、もう一度開いてください。</string>
     <string name="gpu_driver_known_bad">注意：%1$s は問題が知られているビルドです（一部の Adreno 端末で縞模様の画面やメニューの崩れ）。そのまま読み込みました。表示がおかしい場合は別のドライバーを選んでください。</string>
+    <!-- 仮想 amiibo パネル（AmiiboPanel、Issue #859） -->
+    <string name="amiibo_title">amiibo をスキャン</string>
+    <string name="amiibo_menu_waiting">amiibo をスキャン（待機中）</string>
+    <string name="amiibo_status_waiting">ゲームが amiibo のスキャンを待機中です</string>
+    <string name="amiibo_status_idle">先にゲーム内で amiibo 読み取りを開始してください</string>
+    <string name="amiibo_random_uuid">スキャンごとにランダムなシリアル番号を使用</string>
+    <string name="amiibo_random_uuid_hint">オフ：固定シリアル番号を維持（既定）。オン：スキャンごとに新しいシリアル番号を生成します。</string>
+    <string name="amiibo_repeat_last">もう一度スキャン：%1$s</string>
+    <string name="amiibo_import_bin">.bin を読み込む</string>
+    <string name="amiibo_enter_id">ID を入力</string>
+    <string name="amiibo_enter_id_title">amiibo ID を入力</string>
+    <string name="amiibo_enter_id_hint">16 桁の 16 進数 amiibo ID を入力してください（例：01030000024F0902）。</string>
+    <string name="amiibo_scan_action">スキャン</string>
+    <string name="amiibo_imported_section">読み込み済みの .bin ファイル</string>
+    <string name="amiibo_catalog_section">仮想 amiibo 一覧</string>
+    <string name="amiibo_search_hint">名前・シリーズ・ID で検索…</string>
+    <string name="amiibo_search_empty">一致する amiibo がありません。</string>
+    <string name="amiibo_delete_bin">削除</string>
+    <string name="amiibo_scan_ok">スキャンしました：%1$s</string>
+    <string name="amiibo_not_searching">ゲームがまだスキャン待機中ではありません。先にゲーム内で amiibo 読み取りを開始してください。</string>
+    <string name="amiibo_invalid_id">amiibo ID が無効です。16 桁の 16 進数が必要です。</string>
+    <string name="amiibo_file_error">この .bin ファイルを読み込めません。有効な NTAG215 amiibo ダンプか確認してください。</string>
+    <string name="amiibo_scan_failed">現在この amiibo をスキャンできません。</string>
+    <string name="amiibo_import_failed">amiibo .bin の読み込みに失敗しました</string>
+    <string name="amiibo_imported_toast">%1$d 件の amiibo ファイルを読み込みました。</string>
+    <string name="amiibo_import_bad_files">次のファイルは有効な amiibo .bin ダンプ（532〜572 バイト）ではありません：\n%1$s</string>
 </resources>
