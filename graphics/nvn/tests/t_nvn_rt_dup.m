@@ -16,6 +16,16 @@ static unsigned checks, failures;
 #define CHECK(c, ...) do { checks++; int ok_ = !!(c); failures += !ok_; printf("%s ", ok_ ? "PASS" : "FAIL"); printf(__VA_ARGS__); putchar('\n'); fflush(stdout); } while (0)
 enum { W = 4 };
 
+@interface DupStores : NSObject {
+@public unsigned calls;
+    MTLStoreAction action;
+    NSUInteger slot;
+}
+@end
+@implementation DupStores
+- (void)setColorStoreAction:(MTLStoreAction)value atIndex:(NSUInteger)i { calls++; action = value; slot = i; }
+@end
+
 static NSString *const source = @"#include <metal_stdlib>\nusing namespace metal;\n"
 "vertex float4 triangle(uint i [[vertex_id]]) { const float2 p[3] = {float2(-1,-1), float2(3,-1), float2(-1,3)}; return float4(p[i], 0, 1); }\n"
 "struct O { float4 a [[color(0)]]; float4 b [[color(1)]]; };\n"
@@ -49,6 +59,7 @@ int main(void) { @autoreleasepool {
     char map[] = "/tmp/t_rt_dup_map_XXXXXX", user[] = "/tmp/t_rt_dup_user_XXXXXX";
     int fd = mkstemp(map); REQUIRE(fd >= 0); close(fd); fd = mkstemp(user); REQUIRE(fd >= 0); close(fd);
     setenv("DM_NVN_SHMAP", map, 1); setenv("DM_PSO_USER", user, 1); setenv("DM_PSO_ARCHIVE", "0", 1);
+    setenv("DM_NVN_NOLOAD", "0", 1);
     setenv("DM_NVN_TBDR", "0", 1); mtl_init(); printf("BACKEND Metal%d\n", g_m3 ? 3 : 4);
     const op_hdr empty = {OP_END, sizeof(op_hdr)}; nvn_be_exec((const uint8_t *)&empty);
     NSError *error = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:source options:nil error:&error];
@@ -78,5 +89,34 @@ int main(void) { @autoreleasepool {
           good, px[0], px[1], px[2], px[3]);
     CHECK(g_rtdup_made > made0 && g_rtdup_merged == merged0 + 1, "② 1 号槽经影子画、遍末并回一次（影子新建 %llu、并回 %llu）",
           (unsigned long long)(g_rtdup_made - made0), (unsigned long long)(g_rtdup_merged - merged0));
+    // 关闭开遍前的免加载，单独验证遍末决定。第 2 笔才写的通道也要保留。
+    for (int late = 0; late <= 1; late++) {
+        put(tex_mtl(&t), init);
+        uint64_t stores = g_bw_store, merges = g_rtdup_merged;
+        nvn_be_sub_begin(); state_reset(); S.prog = &p;
+        rp_flush(); memset(&R.rt, 0, sizeof R.rt); R.rt.n = 2;
+        R.rt.color[0] = R.rt.color[1] = &t; R.has_rt = 1; R.has_sc = 0;
+        S.chmask.mask = 7; g_pso_dirty = 1; args_dirty_all(); draw(&d, NULL);
+        REQUIRE(g_rtdup[1].on && !g_rtdup[1].wmask);
+        if (late) {
+            S.chmask.mask = 0x80; g_pso_dirty = 1; draw(&d, NULL);
+            REQUIRE(g_rtdup[1].wmask == 8);
+        }
+        // 直接核对发给编码器的动作，防止只改了写回统计。真实编码器继续完成本遍并验证像素。
+        DupStores *record = [DupStores new];
+        id<MTL4RenderCommandEncoder> enc = g_enc;
+        uint64_t before = g_bw_store;
+        g_enc = (id)record; rtdup_finish_stores(); g_enc = enc; g_bw_store = before;
+        CHECK(record->calls == 1 && record->slot == 1 && record->action == (late ? MTLStoreActionStore : MTLStoreActionDontCare),
+              "第 2 笔写透明度 %d，临时槽收到的写回动作 %lu", late, (unsigned long)record->action);
+        finish();
+        get(tex_mtl(&t), px); good = 0;
+        for (int i = 0; i < W * W; i++)
+            good += px[4 * i] == 100 && px[4 * i + 1] == 110 && px[4 * i + 2] == 120 && px[4 * i + 3] == (late ? 230 : 40);
+        CHECK(good == W * W && g_rtdup_merged == merges + late, "第 2 笔写透明度 %d，颜色与合并数正确 (%d/16)", late, good);
+        uint64_t want = (late + 1) * W * W * 4;
+        CHECK(g_bw_store - stores == want, "第 2 笔写透明度 %d，颜色附件写回预期 %llu 字节，实际 %llu", late,
+              (unsigned long long)want, (unsigned long long)(g_bw_store - stores));
+    }
     unlink(map); unlink(user);
 } printf("%s t_nvn_rt_dup: %u checks, %u failures; backend Metal%d\n", failures ? "✗" : "✓", checks, failures, g_m3 ? 3 : 4); return failures ? 1 : 0; }

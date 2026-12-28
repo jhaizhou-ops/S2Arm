@@ -33,6 +33,7 @@ int main(void) { @autoreleasepool {
     // ② 其余按旧局地址 / 序号 / 栅栏号记的表：各放一条，销毁后都要是空的
     uint64_t ser = 77, pk = 0x7100200000ull, ra = 0x7100300000ull; alias_key ak; memset(&ak, 0, sizeof ak); ak.off = 0x1000;
     pthread_mutex_lock(&g_smu); nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)901); pthread_mutex_unlock(&g_smu);
+    g_fb_array.seq = 7; g_fb_array.slice = 1;
     g_ghost_ring[0] = ser; g_ghost_next = 1;
     pthread_mutex_lock(&g_gpw_mu); nvn_hm_put(&g_gpw_own, &ser, calloc(1, sizeof(gpw_own))); pthread_mutex_unlock(&g_gpw_mu);
     pthread_mutex_lock(&g_pool_gpuw_mu); nvn_hm_put(&g_pool_gpuw, &pk, (void *)1); pthread_mutex_unlock(&g_pool_gpuw_mu);
@@ -75,6 +76,7 @@ int main(void) { @autoreleasepool {
       CHECK(g_nxq==0,"② 跨队列挂起记录 %d 条（期望 0）",g_nxq);
       CHECK(!aw && !g_ghost_ring[0] && !go,"② 共享存储最后写入 %d、幽灵淘汰环首格 %llu、贴图 GPU 写入归属 %d（期望都 0）",aw,(unsigned long long)g_ghost_ring[0],go);
       CHECK(!pg && atomic_load(&g_pool_gpuw_gen) > gen0,"② GPU 写过的池 %d、代数 %llu → %llu（期望 0、变大）",pg,(unsigned long long)gen0,(unsigned long long)atomic_load(&g_pool_gpuw_gen));
+      CHECK(!g_fb_array.seq && !g_fb_array.slice, "新会话不复用上局的数组贴图快照");
       CHECK(!g_wd_t[0].ser && !g_wd_s3d[0] && !g_wd_s3d_n,"② 宽屏贴图表首格序号 %llu、3D 标记 %d 条（期望都 0）",(unsigned long long)g_wd_t[0].ser,g_wd_s3d_n);
       CHECK(!g_adhoc_nk && !g_rc_nsubmitted && !g_rc_on && !g_neva,"② 兜底池键 %d、条件渲染已提交 %u、写过报告的地址 %u、见过的事件地址 %d（期望都 0）",g_adhoc_nk,g_rc_nsubmitted,g_rc_on,g_neva); }
     g_nxq = 0; g_adhoc_nk = 0;   // 没清时（负对照）不带进后面的登记

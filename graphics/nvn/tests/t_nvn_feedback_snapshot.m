@@ -86,6 +86,90 @@ static void finish(void) {
     REQUIRE(nvn_be_wait(fence,10000000000ull)); REQUIRE(!mtl_last_commit_error());
 }
 
+// A fresh whole snapshot must be identical to a reused array with its
+// previously rendered plane refreshed. Give every plane independent data.
+static void array_feedback(NvProg *program, pool_t *pool, const p_draw *triangle, int forced) {
+    tex_t a = {.magic=MAGIC('T','E','X',0), .serial=nvn_new_serial(), .pool=pool, .off=655360};
+    a.d = (nvn_texdesc){.target=NVN_TEXTURE_TARGET_2D_ARRAY, .format=NVN_FORMAT_RGBA8,
+            .flags=NVN_TEXTURE_FLAGS_IMAGE, .width=8, .height=8, .depth=4, .levels=2};
+    a.mem=pool->mem+a.off;
+    nvn_tex_layout(&a.d,&a.L); nvn_be_tex_init(&a);
+    id<MTLTexture> image=tex_mtl(&a);
+    REQUIRE(image && image.arrayLength==4 && image.mipmapLevelCount==2);
+    nvn_be_reg_tex(11,&a,NULL);
+
+    NSError *err=nil;
+    id<MTLLibrary> lib=[g_dev newLibraryWithSource:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Data {texture2d_array<float,access::read> src [[id(0)]];};\n"
+        "fragment float4 next_pixel(constant Data& d [[buffer(0)]]) {\n"
+        " float4 v=d.src.read(uint2(0),1,0);\n"
+        " return float4(v.r+1.f/255.f,d.src.read(uint2(0),2,1).g,d.src.read(uint2(0),0,0).b,1);\n"
+        "}\n" options:nil error:&err];
+    if(!lib)fprintf(stderr,"MSL %s\n",err.localizedDescription.UTF8String);
+    REQUIRE(lib);
+    NvProg *pr=[NvProg new]; pr->sh[0]=program->sh[0];
+    NvShader *fs=shader(lib,@"next_pixel",1); pr->sh[1]=fs;
+    strlcpy(fs->key,"acacacacacacacac_b",sizeof fs->key);
+    fs->rf.nb=1; fs->rf.b[0].dtt=MTLTextureType2DArray; fs->rf.color_mask=1;
+    prog_t p={.magic=MAGIC('P','R','O','G'), .serial=nvn_new_serial()}; serial_put(p.serial,pr);
+
+    enum { plane=8*256, bytes=8*plane, whole=4*(8*8+4*4)*4, single=8*8*4 };
+    id<MTLBuffer> data=[g_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue=[g_dev newCommandQueue]; REQUIRE(data && queue);
+    nvn_be_sub_begin(); state_reset(); S.prog=bind_stages(&p,0x1f); S.tex[1][0]=11;
+    for (int i=0;i<8;i++) {
+        int w=8>>(i%2);
+        p_clear_tex init={.tex=&a,.has_view=1,.value_type=CLEAR_TEX_FLOAT,.mask=15,
+            .view={.set_levels=1,.base_level=i%2,.nlevels=1,.set_layers=1,.min_layer=i/2,.nlayers=1},
+            .r={0,0,0,w,w,1}};
+        for(int c=0;c<4;c++) init.c.f[c]=(24+8*i)/255.f;
+        clear_tex(&init);
+    }
+    memset(&R.rt,0,sizeof R.rt); R.has_rt=1; R.rt.n=1; R.rt.color[0]=&a;
+    R.rt.has_cview[0]=1;
+    R.rt.cview[0]=(view_t){.set_levels=1,.base_level=0,.nlevels=1,.set_layers=1,.min_layer=1,.nlayers=1};
+    args_dirty_all(); g_pso_dirty=1;
+    for (int n=0;n<9;n++) {
+        if (n==3) rp_end();
+        if (n==4) {
+            // Mutating a different layer and mip must invalidate the saved input.
+            p_clear_tex change={.tex=&a,.has_view=1,.value_type=CLEAR_TEX_FLOAT,.mask=15,
+                .view={.set_levels=1,.base_level=1,.nlevels=1,.set_layers=1,.min_layer=2,.nlayers=1},
+                .r={0,0,0,4,4,1}};
+            for (int c=0;c<4;c++) change.c.f[c]=103/255.f;
+            clear_tex(&change);
+        }
+        if (n==6) { finish(); nvn_be_sub_begin(); args_dirty_all(); g_pso_dirty=1; }
+        if (n==7) { rp_end(); R.rt.cview[0].min_layer=2; args_dirty_all(); g_pso_dirty=1; }
+        uint64_t before=g_fb_bytes;
+        draw(triangle,NULL);
+        unsigned expected=!forced && !g_m3 && (n==1 || n==2 || n==5 || n==8) ? single : whole;
+        CHECK(g_fb_n==1 && g_fb_bytes-before==expected,"array feedback draw %d copied %llu bytes, expected %u",n,
+            (unsigned long long)(g_fb_bytes-before),expected);
+    }
+    finish();
+    memset(data.contents,0,bytes);
+    id<MTLCommandBuffer> cb=[queue commandBuffer]; id<MTLBlitCommandEncoder> bl=[cb blitCommandEncoder];
+    for(int i=0;i<8;i++) {
+        int w=8>>(i%2);
+        [bl copyFromTexture:image sourceSlice:i/2 sourceLevel:i%2 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(w,w,1) toBuffer:data destinationOffset:i*plane destinationBytesPerRow:256
+            destinationBytesPerImage:256*w];
+    }
+    [bl endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status==MTLCommandBufferStatusCompleted);
+    const uint8_t *raw=data.contents;
+    unsigned wrong=0, first[4]={47,103,24,255}, next[4]={48,103,24,255};
+    for(int i=0;i<8;i++) {
+        int w=8>>(i%2);
+        for(int y=0;y<w;y++)for(int x=0;x<w;x++)for(int c=0;c<4;c++)
+            wrong+=raw[i*plane+y*256+x*4+c]!=(i==2?first[c]:i==4?next[c]:i==5?103u:(unsigned)(24+8*i));
+    }
+    CHECK(!wrong,"four layers and two mip levels, wrong channels=%u, final=%u,%u,%u,%u",
+        wrong,raw[2*plane],raw[2*plane+1],raw[2*plane+2],raw[2*plane+3]);
+}
+
+
 static void pending_clear_draw(const p_draw *triangle) {
     struct {
         op_hdr h0; p_clear_color c0;
@@ -238,19 +322,19 @@ static void unused_depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, te
     view_t changed = {.set_format=1};
     CHECK(!depth_read_base(depth,1,&changed), "changed view format needs the snapshot path");
     int known=reader->sh[1]->rf.color_known;
-    for (int k=0; k<8; k++) {
+    for (int sample=0; sample<=1; sample++) for (int k=0; k<8; k++) {
         nvn_be_sub_begin(); state_reset();
         clear(b,160,192,224); clear(out,0,0,0);
         targets(NULL,NULL,out); R.rt.depth=depth;
         R.clear_d=1; R.cd=0.75; rp_flush();
         dsnap_stale();
-        S.prog=bind_stages(reader_p,0x1f); S.tex[1][0]=4; S.tex[1][1]=2;
+        S.prog=bind_stages(reader_p,0x1f); S.tex[1][0]=sample?4:2; S.tex[1][1]=2;
         S.ds.dt=k==1; S.ds.df=NVN_DEPTH_FUNC_ALWAYS; S.ds.dw=k==2;
         S.ds.st=k==5; g_pso_dirty=g_dss_dirty=1;
         reader->sh[1]->color_outputs_only=k!=3;
         reader->sh[1]->rf.color_known=k==7?0:known;
         if (k==4) { R.clear_d=1; R.cd=0.25; }
-        uint64_t old=g_fb_depth;
+        uint64_t old=g_fb_depth, omitted=g_stat_ds_omit;
         if (k==6) {
             struct { op_hdr h0; p_draw d0; op_hdr h1; p_draw d1; op_hdr end; } more={
                 cmd.h,cmd.d,cmd.h,cmd.d,cmd.end
@@ -258,11 +342,50 @@ static void unused_depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, te
             nvn_be_exec((const uint8_t *)&more);
         } else nvn_be_exec((const uint8_t *)&cmd);
         rp_flush(); finish();
-        CHECK(g_fb_depth-old==(uint64_t)(k!=0), "depth sample %d: copies %llu (expected %d)",k,
-              (unsigned long long)(g_fb_depth-old),k!=0);
-        pixels("color read from depth",out,k==4?64:191,160,k==4?64:191);
+        CHECK(g_fb_depth-old==(uint64_t)(sample && k!=0), "depth sample=%d case=%d: copies %llu (expected %d)",sample,k,
+              (unsigned long long)(g_fb_depth-old),sample && k!=0);
+        CHECK(g_stat_ds_omit-omitted==(uint64_t)(k==0), "depth sample=%d case=%d: omitted %llu (expected %d)",sample,k,
+              (unsigned long long)(g_stat_ds_omit-omitted),k==0);
+        if (sample) pixels("color read from depth",out,k==4?64:191,160,k==4?64:191);
+        else pixels("unused depth, both inputs are color",out,160,160,192);
+        if (!sample && k==0) {
+            // Read the original depth value from a later submission without clearing it again.
+            nvn_be_sub_begin(); state_reset(); clear(out,0,0,0);
+            targets(NULL,NULL,out); S.prog=bind_stages(reader_p,0x1f);
+            S.tex[1][0]=4; S.tex[1][1]=2; g_pso_dirty=g_dss_dirty=1;
+            nvn_be_exec((const uint8_t *)&cmd); rp_flush(); finish();
+            pixels("unused depth was preserved",out,191,160,191);
+        }
     }
     reader->sh[1]->rf.color_known=known;
+    // A settled extended canvas is eligible only when storage, registration
+    // and viewport agree. Query the production decision before drawing.
+    nvn_be_sub_begin(); state_reset(); targets(NULL,NULL,out); R.rt.depth=depth;
+    S.prog=bind_stages(reader_p,0x1f); S.tex[1][0]=4; S.tex[1][1]=2;
+    S.has_vp=1; S.vp[0][0]=S.vp[0][1]=0; S.vp[0][2]=S.vp[0][3]=4;
+    S.ds.dt=S.ds.dw=S.ds.st=0; R.clear_s=R.clear_d=0;
+    int previous=g_wd; unsigned gen=g_wd_gen;
+    const uint8_t *next=g_exec_next; g_exec_next=(const uint8_t *)&cmd.end;
+    g_wd=S2A_WIDEN_ALL; g_wd_gen=s2a_screen_gen();
+    reader->sh[1]->color_outputs_only=1;
+    unsigned c=wd_slot(out->serial), d=wd_slot(depth->serial);
+    REQUIRE(c!=d && !g_wd_t[c].ser && !g_wd_t[d].ser);
+    g_wd_t[c]=(typeof(g_wd_t[c])){out->serial,4,4,4,6};
+    g_wd_t[d]=(typeof(g_wd_t[d])){depth->serial,4,4,4,6};
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"unallocated extended backing must retain depth");
+    REQUIRE(tex_resize(out,4,6,1) && tex_resize(depth,4,6,1));
+    CHECK(wd_depth_plane_ready(depth),"wide plane agrees with registered extent");
+    CHECK(single_color_without_depth(reader,triangle,NULL),"settled extended canvas can omit unused depth");
+    g_wd_t[d].rh=5;
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"mismatched canvas keeps depth");
+    g_wd_t[d].rh=6; S.vp[0][1]=1;
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"inset viewport keeps depth");
+    S.vp[0][1]=0; g_wd_gen++;
+    CHECK(!single_color_without_depth(reader,triangle,NULL),"pending screen change keeps depth");
+    g_wd_t[c]=(typeof(g_wd_t[c])){0}; g_wd_t[d]=(typeof(g_wd_t[d])){0};
+    g_exec_next=next; g_wd=previous; g_wd_gen=gen;
+    REQUIRE(tex_resize(out,4,4,1) && tex_resize(depth,4,4,1));
+    finish();
     reader->sh[1]->color_outputs_only=0;
 }
 
@@ -617,6 +740,7 @@ int main(int argc, char **argv) {
         CHECK(program->sh[1]->fb_tex==2 && notex->sh[1]->fb_tex==1 && g_fb_n==0,
               "fb_prepare fb_tex cache: textured=%u (expect 2), untextured=%u (expect 1)",
               program->sh[1]->fb_tex, notex->sh[1]->fb_tex);
+        array_feedback(program,pool,&triangle,all);
         unlink(map); unlink(user);
     }
     printf("%s t_nvn_feedback_snapshot %s: %u checks, %u failures\n",failures?"✗":"✓",all?"snap-all":"default",checks,failures);

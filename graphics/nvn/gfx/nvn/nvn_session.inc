@@ -210,6 +210,7 @@ static int nvn_be_shutdown_session_body(void) {
     free(g_post); g_post = NULL; g_npost = g_postcap = 0;
     for (int i = 0; i < 8; i++) { g_bcrt_sh[i] = nil; g_bcrt_buf[i] = nil; g_ms_att[i] = nil; g_ts_att[i] = nil; }
     for (int i = 0; i < 4; i++) { g_fb_src[i] = nil; g_fb_use[i] = nil; g_fb_rid[i] = 0; }
+    memset(&g_fb_array, 0, sizeof g_fb_array);
     dsnap_stale();
     for (int i = 0; i < DSNAP_CACHE; i++) { g_dsnap_cache[i].snap = nil; g_dsnap_cache[i].use = nil; g_dsnap_cache[i].src = nil; g_dsnap_cache[i].base = nil; }
     g_nbcrt = g_ms_na = g_ts_na = g_fb_n = 0;
