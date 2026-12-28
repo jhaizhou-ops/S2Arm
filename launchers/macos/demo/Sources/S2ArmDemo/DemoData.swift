@@ -204,6 +204,10 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
         case "targetDevice":
             let on = scene.phones.map { ["id": $0["device"]!, "udid": $0["device"]!, "name": $0["name"]!, "productType": $0["kind"] as? String == "iPad" ? "iPad16,3" : "iPhone18,1", "model": $0["kind"] as? String == "iPad" ? "iPad Pro" : "iPhone 17 Pro", "os": 27, "wired": $0["kind"] as? String != "iPad"] as [String: Any] }
             return work { end("", ["connected": on, "models": [], "osChoices": []]) }
+        case "sgradeScan": return work { try? await Task.sleep(for: .milliseconds(self.tick * 5)); end("", ["games": self.sgradeScan()]) }
+        case "sgradeUpgradeStatus": return work { end("", self.sgradeStatus) }
+        case "sgradeUpgradeStop": return work { self.sgradeRun?.stop = true; try? await Task.sleep(for: .milliseconds(200)); end("", ["stopped": true]) }
+        case "sgradeUpgradeBatch": return work { await self.sgradeUpgrade(r["gameIds"] as? [String] ?? [], h, send, end, cancelled) }
         case "updateHints": return work { end("", ["games": self.scene.hints.map { ["gameId": $0.key, "reasons": $0.value] as [String: Any] }]) }
         case "locations":
             let lib = URL(fileURLWithPath: r["library"] as? String ?? "/Demo/S2Arm").path
@@ -342,6 +346,47 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
         default: [:]
         }
         return work { end(op == "signingProject" ? "tool_missing" : "", fixed) }
+    }
+
+    // MARK: S 级优化升级：队列规则照 pack/jobs/sgrade.py，只在内存里
+
+    private var sgradeQueue: [(id: String, state: String, progress: Double)] = []
+    /// 正在跑队列的那个作业；没在跑＝nil
+    private var sgradeRun: Handle?
+    /// 没有任何包的款找不到原始程序；没有 S 级的能升；其余的已经升过
+    private func sgradeScan() -> [[String: Any]] {
+        scene.games.map { g in
+            let packed = ["ready", "iphoneReady", "androidReady"].contains { g[$0] as? Bool == true }
+            return ["id": g["id"]!, "name": g["name"]!, "program": packed ? "kept" : "none", "total": 3, "patches": ["widescreen": 1, "fps": 1, "gfx": 1],
+                    "iphone": g["iphoneReady"] as? Bool ?? false, "bfPending": ["mac": g["sgrade"] as? Bool != true]]
+        }
+    }
+    private var sgradeStatus: [String: Any] {
+        let ended = sgradeQueue.filter { !["queued", "running"].contains($0.state) }.count
+        return ["running": sgradeRun != nil, "index": sgradeQueue.firstIndex { $0.state == "running" }.map { $0 + 1 } ?? ended, "count": sgradeQueue.count,
+                "games": sgradeQueue.map { ["gameId": $0.id, "state": $0.state, "progress": $0.progress] as [String: Any] }]
+    }
+    @MainActor private func sgradeUpgrade(_ ids: [String], _ h: Handle, _ send: ([String: Any]) -> Void, _ end: (String, [String: Any]) -> Void, _ cancelled: () -> Void) async {
+        let added = ids.map { (id: $0, state: "queued", progress: 0.0) }
+        if sgradeRun != nil { sgradeQueue += added; return end("", ["joined": "demo"]) }   // 已经在跑：排到队尾，作业立刻返回
+        sgradeQueue = added; sgradeRun = h
+        while let i = sgradeQueue.firstIndex(where: { $0.state == "queued" }) {
+            let id = sgradeQueue[i].id
+            func batch(_ more: [String: Any]) { send(["type": "batch", "message": "", "gameId": id, "index": i + 1, "count": sgradeQueue.count].merging(more) { $1 }) }
+            sgradeQueue[i].state = "running"; batch(["phase": "start"])
+            for step in 0...100 {
+                let part = Double(step) / 100
+                sgradeQueue[i].progress = part
+                send(["type": "progress", "message": "", "gameId": id, "index": i + 1, "count": sgradeQueue.count, "sgradeProgress": part])
+                await hold(part, h); try? await Task.sleep(for: .milliseconds(tick))
+                if h.stop {   // 停止：在升的那款没做完，排着的不做
+                    sgradeQueue[i].state = "incomplete"; sgradeQueue.removeAll { $0.state == "queued" }; sgradeRun = nil; edit(id, ["sgradeIncomplete": true])
+                    return cancelled()
+                }
+            }
+            sgradeQueue[i].state = "done"; edit(id, ["sgrade": true, "sgradeIncomplete": false]); batch(["phase": "end", "status": "updated"])
+        }
+        sgradeRun = nil; end("", sgradeStatus)
     }
 
     // MARK: 批次：规则照 pack/jobs/batch.py，只在内存里

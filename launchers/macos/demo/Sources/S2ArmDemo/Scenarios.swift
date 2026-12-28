@@ -15,7 +15,7 @@ struct Scenario: Identifiable {
 struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
 
 @MainActor enum Scenarios {
-    static let groups = [games, keys, export, sheet, batch, login, console, signing, tv, saves, pads, others]
+    static let groups = [games, keys, export, sheet, batch, login, console, signing, tv, saves, sgrade, pads, others]
     static var all: [Scenario] { groups.flatMap(\.items) }
 
     private static func signedOut(_ d: inout DemoScene) { d.account = ["account": "", "enabled": true] }
@@ -471,6 +471,30 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
     ])
 
     // MARK: 其他页面
+
+    /// 除了示例赛车，都还没有 S 级优化
+    static func sgradeGames(_ d: inout DemoScene) { for i in d.games.indices where i != 1 { d.games[i]["sgrade"] = false } }
+    static let sgrade = ScenarioGroup(id: "S 级优化升级", items: [
+        Scenario(id: "sgrade", title: "选要升级的游戏", data: sgradeGames) { s in try await s.press("library.sgradeUpgrade"); try await s.pause(1200) },
+        Scenario(id: "sgrade-run", title: "首页：主按钮写进度（一直走到完成）", data: sgradeGames) { s in
+            s.model.upgradeSGrade(["fixture"]); try await s.until("开始升级") { s.model.sgradeProgress("fixture") != nil }
+        },
+        Scenario(id: "sgrade-hold", title: "首页：主按钮写进度（停住）", data: sgradeGames) { s in
+            s.hold(0.4); s.model.upgradeSGrade(["fixture"]); try await s.until("升到一半") { s.runner.holding }
+        },
+        Scenario(id: "sgrade-queued", title: "首页：这款在排队，另一款在升（停住）", data: sgradeGames) { s in
+            s.hold(0.4); s.model.upgradeSGrade(["fixture-2", "fixture"]); try await s.until("升到一半") { s.runner.holding }
+        },
+        Scenario(id: "sgrade-batch", title: "升级页：一款在升、一款排队（停住）", data: sgradeGames) { s in
+            s.hold(0.4); s.model.upgradeSGrade(["fixture", "fixture-2"]); try await s.until("升到一半") { s.runner.holding }
+            try await s.press("library.sgradeUpgrade"); try await s.pause(600)
+        },
+        Scenario(id: "sgrade-incomplete", title: "停止之后：升级没做完", data: sgradeGames) { s in
+            s.hold(0.4); s.model.upgradeSGrade(["fixture", "fixture-2"]); try await s.until("升到一半") { s.runner.holding }
+            s.model.stopSGrade(); try await s.until("停下来") { s.model.sgradeState("fixture") == "incomplete" }
+            try await s.press("library.sgradeUpgrade"); try await s.pause(1200)
+        },
+    ])
 
     static let others = ScenarioGroup(id: "其他页面", items: [
         Scenario(id: "credits", title: "致谢名单", figma: "N35") { $0.model.showCredits = true },

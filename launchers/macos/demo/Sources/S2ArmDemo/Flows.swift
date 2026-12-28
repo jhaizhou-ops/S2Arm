@@ -140,6 +140,14 @@ extension Stage {
             s.model.consoleTVSelection = ["FIXTURE-2"]; try await s.pause(300); try await s.press("console.tv.push"); try await s.until("任务出现") { !s.model.tasks.isEmpty }; try await s.idle()
             try s.expect("完成", s.model.tasks.allSatisfy { $0.state == .completed })
         },
+        Flow(id: "sgrade", title: "S 级优化升级：全选、开始、关掉页面，主按钮写进度，全部做完", data: { Scenarios.sgradeGames(&$0) }) { s in
+            try await s.press("library.sgradeUpgrade"); try await s.opened(); try await s.pause(1000)
+            try await s.press("sgrade.upgrade.selectAll"); try await s.press("sgrade.upgrade.batch")
+            try await s.until("第一款在升") { (s.model.sgradeProgress("fixture") ?? 0) > 0 }; try await s.press("sgrade.upgrade.close"); try await s.shut()
+            try s.expect("别的款在排队", s.model.sgradeQueued("fixture-2"))
+            try await s.until("全部升完", seconds: 60) { s.model.sgradeBatch == nil && s.game("fixture-2").sgrade }
+            try s.expect("主按钮能按了，封面有 S", !s.model.sgradeUpgrading("fixture") && s.game().sgrade)
+        },
         Flow(id: "batch", title: "批量：勾选没出过的和要装的，开始，全部做完", data: { Scenarios.batchGames(&$0) }) { s in
             try await s.press("home.more"); try await s.pause(300); try await s.press("home.batch"); try await s.until("读设备") { !s.model.batchReading }; try await s.pause(500)
             for id in ["batch.rebuild.b6", "batch.android.b7", "batch.tvos.b1", "batch.android.b1", "batch.android.b2"] { try await s.press(id) }
