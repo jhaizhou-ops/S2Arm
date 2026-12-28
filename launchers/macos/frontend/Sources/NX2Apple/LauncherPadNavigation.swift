@@ -171,6 +171,7 @@ enum LauncherPadSpatial {
             self.refreshFocusGeometry()
         }
     }
+    private func focusedControl(in clip: NSClipView) -> Bool { controls.values.contains { $0.id == focusedID && $0.view.isDescendant(of: clip) } }
     func refreshFocusGeometry() {
         guard visible, !trackingMenu, let window = activeWindow else { clearRings(); return }
         let previousID = focusedID, previousScope = scope
@@ -247,6 +248,7 @@ enum LauncherPadSpatial {
             notifications.append(center.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { [weak self] note in
                 MainActor.assumeIsolated {
                     guard let clip = note.object as? NSClipView, clip.window === self?.activeWindow else { return }
+                    if clip.enclosingScrollView?.identifier == .launcherEndlessScroll, self?.focusedControl(in: clip) != true { return }   // 它每一帧都在动，焦点不在里面就不用重扫
                     self?.requestGeometryRefresh()
                 }
             })
@@ -465,7 +467,7 @@ enum LauncherPadSpatial {
                 ?? LauncherPadSpatial.next(from: selected.frame, targets: all.filter { $0.id != selected.id && !$0.sharesRing(with: selected) }, action: action) {
                 focus(landing(next.id, from: selected.id))
                 if next.role == "AXRow" { _ = S2ALauncherAX.pick(next.element) }
-            } else if let selected, action == .up || action == .down,
+            } else if let selected, action == .up || action == .down, (selected.element as? NSView)?.enclosingScrollView?.identifier != .launcherEndlessScroll,
                       scroll(action == .up ? -1 : 1, page: false, window: currentWindow, selected: selected) {
                 let oldScope = scope
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak currentWindow] in
@@ -564,7 +566,7 @@ enum LauncherPadSpatial {
     @discardableResult private func scroll(_ step: Int, page: Bool, window: NSWindow, selected: LauncherPadTarget?) -> Bool {
         func scrollViews(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews) }
         guard let content = window.contentView else { return false }
-        let views = scrollViews(content).filter { $0.hasVerticalScroller && !$0.isHidden }
+        let views = scrollViews(content).filter { ($0.hasVerticalScroller || $0.identifier == .launcherEndlessScroll) && !$0.isHidden }
         let scrollView = views.first { view in
             guard let selected else { return true }
             return view.convert(view.bounds, to: nil).intersects(window.convertFromScreen(selected.frame))
@@ -651,4 +653,15 @@ struct LauncherPadHost: NSViewRepresentable {
     func makeNSView(context: Context) -> Host { let host = Host(); host.navigation = navigation; return host }
     func updateNSView(_ view: Host, context: Context) { update(); if let window = view.window { navigation.attach(window) } }
     static func dismantleNSView(_ view: Host, coordinator: ()) { if view.navigation?.window === view.lastWindow { view.navigation?.detach(teardown: true) } }
+}
+
+/// 导航停在这一颗上时告诉按钮自己：底色跟着亮
+struct LauncherFocusWatch: View {
+    @ObservedObject var navigation: LauncherPadNavigation
+    let id: String
+    @Binding var focused: Bool
+    var body: some View {
+        let on = navigation.visible && navigation.focusedID == id
+        Color.clear.onAppear { focused = on }.onChange(of: on) { focused = $0 }
+    }
 }

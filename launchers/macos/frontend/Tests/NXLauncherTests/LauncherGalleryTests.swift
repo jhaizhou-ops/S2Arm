@@ -399,6 +399,131 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         try await show("R37-build", fixture, size: size, act: on("card.fixture"), page)
     }
 
+    /// 致谢名单：顶栏那颗平时纯文字，导航停上去才亮；卡片里停在一个人身上显示名字，方向键能从程序贡献走到问题回报
+    func testCreditsFollowTheFocus() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, pad = m.gamepad
+        try await library(fixture, [Self.game()])
+        let home = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        for (name, id) in [("rest", nil), ("focus", "top.credits")] as [(String, String?)] {
+            try await show("R35-top-" + name, fixture, size: CGSize(width: 1440, height: 848), act: { window in
+                guard let id else { return }
+                try await waitForUI { pad.controlTargets(in: window).contains { $0.id == id } }
+                pad.focus(id); try await waitForUI { pad.focusedID == id }
+            }, home)
+        }
+        try await show("R35-top-narrow", fixture, size: CGSize(width: 760, height: 560), home)
+        let people = Self.people(30, 40), nav = fixture.navigation
+        func at(_ ids: String...) -> (NSWindow) async throws -> Void { { window in
+            for id in ids {
+                let id = CreditsSheet.personPrefix + id
+                try await waitForUI { nav.controlTargets(in: window).contains { $0.id == id } }
+                nav.focus(id); try await waitForUI { nav.focusedID == id }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+        } }
+        let sheet = { AnyView(CreditsSheet(people: people, moves: false)) }
+        try await show("R40-card", fixture, sheet)
+        try await show("R40-card-focus", fixture, act: at("author.nevenhsu"), sheet)
+        try await show("R40-card-disclaimer", fixture, act: { window in
+            try await waitForUI { nav.controlTargets(in: window).contains { $0.id == "credits.disclaimer" } }
+            nav.focus("credits.disclaimer")
+        }, sheet)
+        // 往下一路走到最后一排：停住，不绕回开头，下一步落到底栏
+        try await show("R40-card-last", fixture, act: { window in
+            try await at("c6")(window)
+            var seen: [String] = []
+            for _ in 0 ..< 12 {
+                nav.handle(.down); try await Task.sleep(for: .milliseconds(80))
+                guard let id = nav.focusedID, id.hasPrefix(CreditsSheet.personPrefix) else { break }
+                seen.append(String(id.dropFirst(CreditsSheet.personPrefix.count)))
+            }
+            XCTAssertEqual(seen, ["c19", "c29", "r3", "r16", "r29", "r39"])
+            XCTAssertTrue(["credits.close", "credits.disclaimer"].contains(nav.focusedID ?? ""), nav.focusedID ?? "-")
+            try await at("author.LNPANDY")(window)
+            nav.handle(.up); XCTAssertEqual(nav.focusedID, CreditsSheet.personPrefix + "author.LNPANDY", "第一排再往上也停住")
+        }, sheet)
+        try await show("R40-card-real", fixture) { AnyView(CreditsSheet(moves: false)) }
+        for person in CreditsSheet.sections(Contributor.all)[0].people where ["shenxianmq", "realskyrin"].contains(person.login) {
+            try await show("R40-ask-" + person.login, fixture) { AnyView(CreditsLinkSheet(person: person)) }
+        }
+        try await show("R40-about", fixture) { AnyView(AboutPage(name: "S2Arm") {}) }
+        try await show("R40-disclaimer", fixture) { AnyView(DisclaimerSheet()) }
+        try await show("R40-disclaimer-end", fixture, act: { window in
+            try await waitForUI { nav.controlTargets(in: window).contains { $0.id == "disclaimer.close" } }
+            nav.focus("disclaimer.close")
+            for _ in 0 ..< 40 { nav.handle(.down) }
+        }) { AnyView(DisclaimerSheet()) }
+        for language in Lang.all {
+            XCTAssertTrue(S2ArmAboutMenu.title("S2Arm", language).contains("S2Arm") && !S2ArmAboutMenu.title("S2Arm", language).contains("{0}"), language.code)
+            for clause in Disclaimer.clauses { for part in ["title", "body"] { XCTAssertNotNil(L10n.catalogs[language.code]?["disclaimer.\(clause).\(part)"], "\(language.code) \(clause)") } }
+        }
+    }
+
+    static func people(_ code: Int, _ reports: Int) -> [Contributor] {
+        (0 ..< code).map { Contributor(login: "c\($0)", name: "Coder \($0)", pr: true) } + (0 ..< reports).map { Contributor(login: "r\($0)", name: "Reporter \($0)", pr: false) }
+    }
+
+    /// 随包的名单：每个人都有名字，几乎都有头像；四位作者的头像齐
+    func testBundledCreditsAreComplete() {
+        let all = Contributor.all
+        XCTAssertGreaterThan(all.filter(\.pr).count, 50); XCTAssertGreaterThan(all.filter { !$0.pr }.count, 300)
+        XCTAssertTrue(all.allSatisfy { !$0.name.isEmpty })
+        XCTAssertLessThan(all.filter { ContributorAvatar.image($0.login) == nil }.count, all.count / 20)
+        for author in CreditsSheet.sections(all)[0].people { XCTAssertNotNil(ContributorAvatar.image(author.login), author.login) }
+    }
+
+    /// 自动滚动：等 2 秒才走；滚轮一动马上让开、停手 3 秒后接着走；停在头像上不动；走完一轮接回开头；每一格都很快，不拖慢操作
+    func testCreditsWheelNeverGetsInTheWay() throws {
+        _ = NSApplication.shared
+        let wheel = CreditsWheel(CreditsSheet.sections(Contributor.all))
+        let host = NSHostingView(rootView: CreditsWall(wheel: wheel) { _ in }.frame(width: 680, height: 520).environmentObject(Localizer(.en)).environment(\.colorScheme, .dark))
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.05)); host.layoutSubtreeIfNeeded()
+        func scrollView(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scrollView).first }
+        let scroll = try XCTUnwrap(scrollView(host)), clip = scroll.contentView, start = CGFloat(CreditsWheel.home) * wheel.period
+        for case let probe as CreditsWheelDriver.Probe in [host].flatMap(Self.all) { probe.wheel = nil }   // 时间由测试给
+        func y() -> CGFloat { clip.bounds.minY - start }
+        var now = ProcessInfo.processInfo.systemUptime
+        func run(_ seconds: Double) { for _ in 0 ..< Int(seconds * 60) { now += 1.0 / 60; wheel.tick(now) } }
+        XCTAssertEqual(y(), 0, accuracy: 0.5); XCTAssertEqual(wheel.edge.fade, 0, "开头的标题不淡出")
+        run(1.5); XCTAssertEqual(y(), 0, accuracy: 0.5)
+        run(2.5); XCTAssertGreaterThan(y(), 20)
+        // 只滚了 0.2 点也算有人在滚
+        let slow = clip.bounds.minY + 0.2
+        clip.scroll(to: CGPoint(x: 0, y: slow)); NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        now = ProcessInfo.processInfo.systemUptime
+        run(2.5); XCTAssertEqual(clip.bounds.minY, slow, accuracy: 0.01, "停手后先不动")
+        run(2); XCTAssertGreaterThan(clip.bounds.minY, slow + 10)
+        // 往上滚过开头，接到上一轮的末尾；接着走时画面不跳
+        clip.scroll(to: CGPoint(x: 0, y: start - 300)); XCTAssertEqual(y(), -300, accuracy: 1)
+        run(3.2); XCTAssertEqual(y(), wheel.period - 300, accuracy: 20, "换回中间那一轮，内容一样")
+        let someone = wheel.rows.lazy.compactMap { row -> String? in if case .people(let people) = row.content { return people[0].id } else { return nil } }.first
+        for hold in [{ wheel.hovered = $0 ? someone : nil }, { wheel.asking = $0 }, { wheel.focused = $0 ? someone : nil }] as [(Bool) -> Void] {
+            hold(true); let at = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, at, accuracy: 0.01)
+            hold(false); run(2.5); XCTAssertEqual(clip.bounds.minY, at, accuracy: 0.01); run(1.5); XCTAssertGreaterThan(clip.bounds.minY, at)
+        }
+        // 走一整轮：一直待在中间那一轮，画面上一直有东西；量每一格连排版的耗时
+        var cost: [Double] = [], lowest = CGFloat.infinity, highest = -CGFloat.infinity
+        for frame in 0 ..< 3000 {
+            if frame == 1500 { clip.scroll(to: CGPoint(x: 0, y: start + wheel.period - 500)); now = ProcessInfo.processInfo.systemUptime + 10; wheel.tick(now); now += 4; wheel.tick(now) }   // 跳到接缝前，走过去
+            now += 1.0 / 60
+            let from = ProcessInfo.processInfo.systemUptime
+            wheel.tick(now); RunLoop.main.run(until: Date()); host.layoutSubtreeIfNeeded()
+            cost.append(ProcessInfo.processInfo.systemUptime - from)
+            lowest = min(lowest, y()); highest = max(highest, y())
+            XCTAssertLessThanOrEqual(wheel.y(wheel.span.lowerBound), clip.bounds.minY); XCTAssertGreaterThanOrEqual(wheel.y(wheel.span.upperBound), clip.bounds.maxY)
+        }
+        XCTAssertGreaterThanOrEqual(lowest, 0); XCTAssertLessThan(highest, wheel.period); XCTAssertGreaterThan(highest, wheel.period - 5)
+        cost.sort()
+        print("credits wheel ms: median \(cost[cost.count / 2] * 1000) p99 \(cost[cost.count * 99 / 100] * 1000) max \(cost.last! * 1000)")
+        XCTAssertLessThan(cost[cost.count / 2], 0.004, "大多数格子几乎不花时间")
+        // 系统开了减少动态效果：不自己走
+        wheel.moves = false; let still = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, still, accuracy: 0.01)
+    }
+    private static func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+
     /// 首页右下的提示：接上手柄才有；X 打开搜索；开始游戏那颗不画键
     func testHomeHintsAndSearchKey() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }

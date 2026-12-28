@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """README 联合开发者名单补新人（11-09 维护方：README 写「感谢每一位提交过 PR 或 Issue 的人」，名单不全这句话就是假的）。
 
-用法：python3 tools/thanks_list.py [--write] [--events <json>]
+用法：python3 tools/thanks_list.py [--write] [--events <json>] [--profiles <json>]
   取公开仓全部 Issue / PR 的作者（gh api，含已关闭），每人取首次贡献时间；去掉机器人（类型 Bot / 名字带 [bot]）和维护方账号（OWN）；
   README.zh-CN.md 与 README.md 联合开发者那一行里没有的人，按首次贡献时间接在现有名单后面（已有的人顺序不动）。
   显示名照 DISPLAY 表改写（链接仍是原账号）。不带 --write 只列出要补的人；--write 两份 README 一起改。--events 给一份 [{"login","created_at","type"}] 代替 gh（单测用）。
   同时算一份名单档 launchers/macos/Branding/contributors.json（Mac 启动器的致谢卡用，随包带走，App 不查 GitHub）：账号、显示名、开没开过 PR、首次贡献时间；
   记下已取到的最新 created_at，下次只取这之后有更新的（since 比的是更新时间，旧的会重复回来，按账号合并）；没有这份或读不出就取全部。
+  --write 时另取每个人在 GitHub 上填的显示名（没填就用账号；DISPLAY 表里的一律用打码的），头像缩成 72 px 的 JPEG 放 Branding/avatars/<账号小写>.jpg，只取还没有的
+  （要 Pillow；全部重取就先删掉那个文件夹）。查不到的账号沿用原来的名字、没有头像，卡片上显示首字母。--profiles 给一份 {"账号": {"name", "avatar"}} 代替 gh（单测用）。
   先提 Issue、后来才开 PR 的人合并时改成开过 PR。README 里有、GitHub 上查不到 PR / Issue 的人也列，没有时间、排最后。
   发版前合入运维跑一遍补新人；不进门禁。退出码：0 成功（含没有新人）；1 读不到 / 改不成（README 里找不到名单行等）。
 """
-import argparse, json, re, subprocess, sys
+import argparse, io, json, re, subprocess, sys, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = 'jhaizhou-ops/S2Arm'
@@ -23,6 +26,8 @@ DISPLAY = {
 }
 ROOT = Path(__file__).resolve().parent.parent
 PEOPLE = ROOT / 'launchers/macos/Branding/contributors.json'
+AVATARS = PEOPLE.with_name('avatars')
+AUTHORS = ('LNPANDY',)   # 致谢卡「界面设计与开发」里、不在名单上的账号：只取头像
 FILES = [(ROOT / 'README.zh-CN.md', '- **联合开发者**：', '。'), (ROOT / 'README.md', '- **Co-developers**:', '.')]
 LINK = re.compile(r'\[@[^\]]+\]\(https://github\.com/([^)/]+)\)')   # 按链接里的账号认人（显示名可能被改写）
 
@@ -57,6 +62,58 @@ def merge(people, evs):
         p['pr'] = p['pr'] or bool(e.get('pr'))
 
 
+def profiles(path, logins):
+    """{账号小写: {name, avatar}}；查不到的账号不在里面。一次查 100 人，部分账号不存在时 gh 退出码非 0、其余照样有"""
+    if path:
+        return {k.lower(): v for k, v in json.loads(Path(path).read_text(encoding='utf-8')).items()}
+    out = {}
+    for i in range(0, len(logins), 100):
+        part = logins[i:i + 100]
+        query = 'query{' + ' '.join(f'u{j}:user(login:{json.dumps(lg)}){{name avatarUrl(size:72)}}' for j, lg in enumerate(part)) + '}'
+        r = subprocess.run(['gh', 'api', 'graphql', '-f', 'query=' + query], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        try:
+            data = json.loads(r.stdout)['data']
+        except (ValueError, KeyError):
+            sys.exit(f'【红】thanks_list：gh 读不到显示名（{r.stderr.strip()[:200]}）')
+        out.update({lg.lower(): dict(name=u['name'], avatar=u['avatarUrl']) for j, lg in enumerate(part) if (u := (data or {}).get(f'u{j}'))})
+    return out
+
+
+def shown_name(person, profile):
+    lg = person['login']
+    if lg in DISPLAY:
+        return DISPLAY[lg].replace('\\', '')
+    if profile is None:
+        return person.get('name') or lg
+    return ' '.join((profile.get('name') or '').split())[:40] or lg
+
+
+def save_avatars(found):
+    todo = {lg: p['avatar'] for lg, p in found.items() if p.get('avatar') and not (AVATARS / f'{lg}.jpg').is_file()}
+    if not todo:
+        return
+    try:
+        from PIL import Image
+    except ImportError:
+        sys.exit('【红】thanks_list：取头像要 Pillow，换一个装了 Pillow 的 Python 跑')
+    AVATARS.mkdir(parents=True, exist_ok=True)
+
+    def one(item):
+        lg, url = item
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                im = Image.open(io.BytesIO(r.read())).convert('RGBA').resize((72, 72), Image.LANCZOS)
+            flat = Image.new('RGB', im.size, 'white')
+            flat.paste(im, mask=im.getchannel('A'))
+            flat.save(AVATARS / f'{lg}.jpg', quality=80, optimize=True)
+            return None
+        except OSError as e:
+            return f'{lg}（{e}）'
+    with ThreadPoolExecutor(8) as pool:
+        bad = [b for b in pool.map(one, todo.items()) if b]
+    print(f'头像：新取 {len(todo) - len(bad)} 张' + (f'，🟡 {len(bad)} 张没取到、下次再补：{", ".join(bad)}' if bad else ''))
+
+
 def ordered(people):
     return sorted(people.values(), key=lambda p: (not p['first'], p['first'], p['login']))
 
@@ -65,6 +122,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--write', action='store_true')
     ap.add_argument('--events')
+    ap.add_argument('--profiles')
     a = ap.parse_args()
     texts = {}
     for p, head, end in FILES:
@@ -90,7 +148,9 @@ def main():
     if a.write:
         for lg in haves[0]:
             people.setdefault(lg.lower(), dict(login=lg, first='', pr=False))
-        rows = [dict(login=p['login'], name=DISPLAY.get(p['login'], p['login']).replace('\\', ''), pr=p['pr'], first=p['first']) for p in ordered(people)]
+        found = {} if a.events and not a.profiles else profiles(a.profiles, [p['login'] for p in ordered(people)] + list(AUTHORS))
+        save_avatars(found)
+        rows = [dict(login=p['login'], name=shown_name(p, found.get(p['login'].lower())), pr=p['pr'], first=p['first']) for p in ordered(people)]
         PEOPLE.parent.mkdir(parents=True, exist_ok=True)
         PEOPLE.write_text(json.dumps(dict(since=max([since] + [e['created_at'] for e in evs]), people=rows), ensure_ascii=False, indent=0) + '\n', encoding='utf-8')
         print(f'已写入 {PEOPLE.name}：开过 PR {sum(p["pr"] for p in rows)} 人，问题反馈 {sum(not p["pr"] for p in rows)} 人')

@@ -550,19 +550,9 @@ private struct SaveBackupRow: View {
         .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
         .environment(\.padRingBox, PadRingBox(height: Self.height, leading: LauncherTheme.Space.small, trailing: LauncherTheme.Space.small))
         .controllerID(Self.controlID(row.id)).focused($key).disabled(!enabled).onHover { over = $0 }
-        .background { if let navigation { SaveFocusWatch(navigation: navigation, id: Self.controlID(row.id), focused: $focused) } }
+        .background { if let navigation { LauncherFocusWatch(navigation: navigation, id: Self.controlID(row.id), focused: $focused) } }
         .accessibilityLabel([checked == nil ? loc.t("save.delete.short") : "", title, row.tag].filter { !$0.isEmpty }.joined(separator: " · ")).accessibilityValue(FreeSpaceView.size(row.bytes))
         .accessibilityAddTraits(checked == true ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-private struct SaveFocusWatch: View {
-    @ObservedObject var navigation: LauncherPadNavigation
-    let id: String
-    @Binding var focused: Bool
-    var body: some View {
-        let on = navigation.visible && navigation.focusedID == id
-        Color.clear.onAppear { focused = on }.onChange(of: on) { focused = $0 }
     }
 }
 

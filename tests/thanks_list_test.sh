@@ -37,6 +37,11 @@ print(d["since"][:10], " ".join(f'{p["login"]}:{p["name"]}:{int(p["pr"])}:{p["fi
 P
 )
 ck "名单档：合并、分类、顺序、打码（${o}）" '[ "$o" = "2026-01-06 A:A:0:01 b:b:0:01 d:d:1:02 c:c:0:03 fucknima:f*******:0:05" ]'
+# 显示名：填了就用填的（换行、连续空格收成一个空格），清空了退回账号，查不到的沿用原来的，打码表里的不用填的
+printf '{"C":{"name":" Cat \\n Chen "},"b":{"name":null},"fucknima":{"name":"Real"},"d":{"name":"D"}}' > "$T/pro.json"
+python3 "$T/tools/thanks_list.py" --events "$T/ev3.json" --profiles "$T/pro.json" --write > /dev/null 2>&1; r=$?
+o=$(python3 -c 'import json,sys; print(" ".join(p["login"]+":"+p["name"].replace(" ","_") for p in json.load(open(sys.argv[1]))["people"]))' "$L")
+ck "显示名（rc=${r}：${o}）" '[ $r = 0 ] && [ "$o" = "A:A b:b d:D c:Cat_Chen fucknima:f*******" ]'
 printf '# x\n- **Co-developers**: thanks: [@a](https://github.com/a).\n' > "$T/README.md"
 o=$(python3 "$T/tools/thanks_list.py" --events "$T/ev.json" 2>&1); r=$?
 ck "中英现有名单不一致 → 退 1、点名（rc=${r}）" '[ $r = 1 ] && [[ "$o" == *不一致* ]]'

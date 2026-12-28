@@ -65,6 +65,8 @@ struct LauncherView: View {
     @State private var returnToEnvFromSpace = false
     /// 从存档分页去设置的那款：关掉设置就回来
     @State private var returnToSaves: String?
+    /// 导航停在顶栏的致谢名单上
+    @State private var creditsFocused = false
     let brand: String
 
     init(model: S2ArmLauncherModel, brand: String) {
@@ -404,7 +406,8 @@ struct LauncherView: View {
     }
     private var credits: some View {
         Button(loc.t("credits.open")) { model.showCredits = true }
-            .controllerButtonStyle(TopBarTextButtonStyle()).controllerRingRadius(LauncherTheme.Radius.small).controllerID("top.credits").accessibilityIdentifier("top.credits")
+            .controllerButtonStyle(TopBarTextButtonStyle(focused: creditsFocused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("top.credits")
+            .background { LauncherFocusWatch(navigation: navigation, id: "top.credits", focused: $creditsFocused) }.accessibilityIdentifier("top.credits")
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
@@ -429,7 +432,7 @@ struct LauncherView: View {
     private var topBarRow: some View {
         HStack(spacing: 12) {
             // 点品牌字标回欢迎页（社区贡献者补丁 #2）
-            HStack(alignment: .center, spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: .center, spacing: LauncherTheme.Space.small) {
                 Button { installFor = nil; model.goToLibrary(); model.welcomeHome = true } label: {
                     // 字标 957×247，左边 247×247 是 S 图标：右侧按钮太宽（法语窄窗口）时只留图标，不被挤到红绿灯上
                     ViewThatFits(in: .horizontal) {
@@ -437,10 +440,10 @@ struct LauncherView: View {
                         wordmark.frame(width: 28, alignment: .leading).clipped()
                     }
                 }
-                .controllerButtonStyle(.plain).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
+                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: 2).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
                 // 窄窗口先收版本号、再收致谢名单，不压右侧按钮
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: LauncherTheme.Space.medium) { version; credits }
+                    HStack(spacing: LauncherTheme.Space.small) { version; credits }
                     credits
                     Color.clear.frame(width: 0, height: 0)
                 }
