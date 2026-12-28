@@ -98,14 +98,14 @@ import TestPixels
         XCTAssertFalse(UpdateGameResult(outcome: [:], diagnostics: [["code": "update_incomplete", "summary": "没装工具"]]).relinkSource, "没 action 的黄字不给按钮")
     }
 
-    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.create
+    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.append
     private func assertNoBatchQueued(_ why: String) async {
-        let queued = await waitRequests("batch.create", count: 1)
+        let queued = await waitRequests("batch.append", count: 1)
         XCTAssertEqual(queued.count, 0, why)
     }
 
     private func assertWholeRebuildQueued(_ why: String) async {
-        let reqs = await waitRequests("batch.create", count: 1)
+        let reqs = await waitRequests("batch.append", count: 1)
         XCTAssertEqual(reqs.count, 1, why)
         let items = reqs.first?["items"] as? [[String: Any]] ?? []
         XCTAssertEqual(items.compactMap { $0["gameId"] as? String }, ["0100A"], "排进的正是这款")
@@ -702,11 +702,11 @@ private final class RecordingRunner: JobProcessRunner {
         var request: [String: Any] = [:]
         if let last = arguments.last, last.hasSuffix(".json"), let data = try? Data(contentsOf: URL(fileURLWithPath: last)),
            let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { request = r }
-        // 批量出包（batch.py create|show ... --json <清单>）：清单直接是参数里的 JSON 串，不是文件；记成 batch.<子命令> 便于断言
+        // 批量出包（batch.py append|show ... --json <清单>）：清单直接是参数里的 JSON 串，不是文件；记成 batch.<子命令> 便于断言
         if request.isEmpty, let i = arguments.firstIndex(of: "--json"), arguments.indices.contains(i + 1),
            let obj = (try? JSONSerialization.jsonObject(with: Data(arguments[i + 1].utf8))) as? [String: Any] {
             request = obj
-            request["operation"] = "batch." + (arguments.first { ["create", "show", "mark", "recover", "cancel", "resume", "retry", "clear"].contains($0) } ?? "")
+            request["operation"] = "batch." + (arguments.first { ["append", "show", "mark", "recover", "cancel", "resume", "retry", "clear"].contains($0) } ?? "")
         }
         lock.lock(); seen.append(request); lock.unlock()
         let op = request["operation"] as? String ?? ""
@@ -721,8 +721,8 @@ private final class RecordingRunner: JobProcessRunner {
             event["diagnostics"] = updateDiagnostics
         case "updateHints":
             event["result"] = ["games": hints.map { ["gameId": $0.key, "reasons": $0.value] }]
-        case "batch.create":
-            event["result"] = ["batch": ["items": [Any](), "summary": [String: Any]()], "summary": [String: Any]()]
+        case "batch.append":
+            event = ["batch": ["items": [Any]()], "summary": [String: Any]()]
         case "phoneChooseApp":
             choiceDevice = nil
         case "install" where request["device"] as? String == choiceDevice && choiceDevice != nil:

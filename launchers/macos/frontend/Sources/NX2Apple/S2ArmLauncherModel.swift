@@ -47,7 +47,7 @@ struct ExportRun: Equatable {
         var installReason: String? = nil
         var installSerial: String? = nil
     }
-    let platforms: [ExportPlatform]
+    var platforms: [ExportPlatform]
     /// 正在做的那个平台（platforms 的下标）。
     var index = 0
     var outcomes: [ExportPlatform: Outcome] = [:]
@@ -353,7 +353,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 「S 级优化升级」页开着（v0.4.0；SGradeUpgradeView）
     @Published var sgradeUpgradeOpen = false
     var updateRepack: [String] = []
-    var batchInstallAfter = false
+    var batchInstallAfter: Set<String> = []
     var installAfterQueue: [String] = []
     var installAfterDevice: String?   // 「更新并重新出」出完逐款回装装到哪台：发起更新时那台（#1946：原先不带，多台在线时报 device_required 或装到界面选中的另一台）
     /// 导出确认页点了「开始」、这款还没做好 iPhone 版（或是旧格式）：先出 iPhone 包，出完按这份计划接着导出 / 逐台导入（S2ArmLauncherModel+UpdateExport）
@@ -438,7 +438,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 任务清单里每一件装机的「重试」（LauncherTask.key → 同样的参数再来）
     var installRetries: [String: () -> Void] = [:]
     /// 正在从手机队列里接着起下一单：不是玩家刚点的，不切到任务页
-    private var pumping = false
+    var pumping = false
     /// 最近一次结束的手机作业（装机页的结局区读它：作业结束后 session 可能已被别的作业替换）
     @Published var lastPhoneSession: JobSession?
     /// 欢迎页上排着队的一键下载（作业同一时刻只有一个）。
@@ -479,13 +479,16 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var batchShown = false
     @Published var batchDraft: [BatchRow] = []
     @Published var batchLocation = ""
-    /// 这批安卓包出好推到哪台手机（adb 序列号，计划顶层 androidSerial）；启动器重开后为 nil（只出两个文件）
-    var batchAndroidSerial: String?
-    /// 清单页「出好后传到」选的 iPhone / iPad（设备标识）：nil = 没动过，按缺省挑；"" = 不传
+    /// 清单页选的 iPhone / iPad、Apple TV（设备标识）：nil = 没动过，按缺省挑；"" = 不安装
     @Published var batchPhoneChoice: String?
-    /// 这一批的 iPhone 包出好装到哪台（开始那一刻定下，nil = 不装）；已经排去装过的款
-    var batchPhone: ExportPlan.Device?
-    var batchPhoneSent: Set<String> = []
+    @Published var batchTVChoice: String?
+    /// 正在读设备上装了什么；按了开始、批次还没接好
+    @Published var batchReading = false
+    @Published var batchStarting = false
+    /// 批次有要出的、主槽在忙别的：空出来就开始
+    @Published var batchWaiting = false
+    /// 出好接着装到电视的；ready = 包已经在，主槽空了就装
+    @Published var tvAfterPack: [QueuedTVInstall] = []
     @Published var batchState: [String: Any]? { didSet { pumpQueuedDeletes() } }   // 这批里排队删的款出完了：接着删
     @Published var batchRunning = false { didSet { pumpQueuedDeletes() } }
     /// 正在跑的那个批量出包编排作业（取消 = 取消它，剃刀 H13）
@@ -1309,7 +1312,10 @@ public final class S2ArmLauncherModel: ObservableObject {
     ///   原先批次结束只看自动装机，批次期间排进 exportQueue 的单款永远「排队中」
     func pumpQueue() {
         if !installAfterQueue.isEmpty, !phoneBusy { installNextQueued() }   // 出完等着装的：手机槽空就装，主槽在出别的也照装
-        guard !mainBusy, !sideBusy, !batchRunning, let i = exportQueue.firstIndex(where: { !phoneHolds($0.game.id) }) else { return }   // 按款作业槽在删 / 搬：做完再接（同 exportBlocker）
+        guard !mainBusy, !sideBusy, !batchRunning else { return }
+        if installNextTV() { return }
+        if batchWaiting, exportQueue.isEmpty { session = nil; runBatchExport(); return }
+        guard let i = exportQueue.firstIndex(where: { !phoneHolds($0.game.id) }) else { return }   // 按款作业槽在删 / 搬：做完再接（同 exportBlocker）
         let next = exportQueue.remove(at: i); session = nil; runExport(next)
     }
     /// 现在点出包会排队而不是马上开始：正在出别的 / 一批正在出 / 别的款在删或在搬 / 这款正在装到手机
@@ -1396,9 +1402,10 @@ public final class S2ArmLauncherModel: ObservableObject {
                                                              installReason: facts["reason"] as? String, installSerial: facts["serial"] as? String))
                 // 导出确认页「开始」点在还没做好 iPhone 版的款上：iPhone 包出好就按那份计划接着导出 / 逐台导入（D-9ZF9：原先出完包停在完成页，要再点一次）。
                 //   排进 installAfterQueue，这次出包会话结束后由 pumpQueue 接着跑（installNextQueued 按 exportAfterPack 走）
-                if platform == .ios, state == .completed, let gid = self.session?.gameID, self.exportAfterPack[gid] != nil,
-                   !self.batchRunning, !self.installAfterQueue.contains(gid) { self.installAfterQueue.append(gid) }
-                if self.batchRunning { self.batchStepEnded() }
+                if platform == .ios, state == .completed, let gid = self.session?.gameID, self.exportAfterPack[gid] != nil || self.batchInstallAfter.contains(gid),
+                   !self.installAfterQueue.contains(gid) { self.installAfterQueue.append(gid); self.batchInstallAfter.remove(gid) }
+                if platform == .tvos, state == .completed, let gid = self.session?.gameID { for i in self.tvAfterPack.indices where self.tvAfterPack[i].id == gid { self.tvAfterPack[i].ready = true } }
+                if self.batchRunning { self.batchStepEnded(); self.installNextQueued() }   // 批量：手机槽空着就边出边装
             default:
                 sink.emit(event)
             }
@@ -2418,8 +2425,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         }
         setJob(slot, session)
         recordTask(session)
-        if session.kind == .export, state != .completed, let gid = session.gameID,
-           batchRunning || session.export?.outcomes[.ios]?.state != .completed { dropFollowing(gid) }   // 没有可安装的档案：接着装的一起取消
+        if session.kind == .export, let gid = session.gameID { dropFollowing(gid, after: session.export) }   // 没有可安装的档案：接着装的一起取消
         if session.isPhoneJob { lastPhoneSession = session; offerAppleLogin(after: session) }
         // 出包 / 推完 / 装完：game.json 的产物记录和设备记录才会变，建议更新和总控台再读一次（开关关着不读）
         if phoneOverview != nil, session.isPhoneJob || [.export, .prepare].contains(session.kind) { refreshUpdateHints(); refreshPhoneOverview() }
@@ -2437,13 +2443,13 @@ public final class S2ArmLauncherModel: ObservableObject {
         if session.kind == .installUpdate { phoneUpdateEnded(completed: state == .completed) }
         // 导出确认页要先出包的款：出包没成（起不来 / 失败 / 取消）就没排进 installAfterQueue，计划清掉——
         //   否则这款以后正常出包会被接着导出、批量「更新并重新出」排进来的装机会误走导出
-        if session.kind == .export, let gid = session.gameID, !installAfterQueue.contains(gid) { exportAfterPack[gid] = nil }
         if session.isPhoneJob || (session.kind == .export && !installAfterQueue.isEmpty) { Task { pumpQueue() } }   // 手机作业结束：排着的装机 / 等它的出包接上   // 导出模式出完包排了导出（runExport / exportSink）
         if case .side = slot { Task { pumpQueue() } } else if slot == .main, Self.sideKinds.contains(session.kind) || session.kind == .downloadIosPlatform { Task { pumpQueue() } }   // 按款作业槽的删 / 搬做完：主槽那单出包结束时没接上的下一单（等它）接着出
         if [.delete, .clearCache].contains(session.kind), let n = libraryNotice, n.kind == .running {   // 删除 / 清缓存的结果写进游戏库页顶部那条提示
             libraryNotice = LibraryNotice(kind: state == .completed ? .done : .failed, key: n.key, name: n.name,
                                           detail: state == .completed ? "" : (session.message.isEmpty ? JobOutcome.interruptedMessage : session.message))
         }
+        if batchWaiting || !tvAfterPack.isEmpty { Task { pumpQueue() } }
         // 一局结束：开了 iCloud 存档就上传这局的进度（失败写在出包页错误行上，本地存档不动）
         if session.kind == .play, let id = session.gameID, cloudFolder != nil {
             cloudSyncing = true
@@ -2506,7 +2512,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         let apple = exportChoice.filter { $0 != ExportPlatform.android.rawValue }
         exportChoice = welcomeAndroid && androidEnabled ? [ExportPlatform.android.rawValue] : apple.isEmpty ? [ExportPlatform.ios.rawValue] : apple
         do { try provider.settings.setExportTargets(exportChoice) } catch { choiceError = error.localizedDescription }
-        if ids.count > 1 { openBatch(ids) } else { exportFor = first }
+        if ids.count > 1 { batchShown = false; openBatch(ids) } else { exportFor = first }
         welcomeHome = false
         welcomeGameIDs = []
     }

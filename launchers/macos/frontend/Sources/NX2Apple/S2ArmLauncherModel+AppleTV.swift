@@ -18,7 +18,24 @@ struct AppleTVRun: Equatable {
     var notes: [String] = []
 }
 
+/// 出好接着装到电视的一款
+struct QueuedTVInstall: Equatable {
+    let id: String, name: String, device: TaskDevice
+    var ready: Bool
+}
+
 extension S2ArmLauncherModel {
+    /// 主槽空了：装排着的下一款到电视 → 有没有开始。手机在装时先等（两边都要签名）
+    func installNextTV() -> Bool {
+        guard !mainBusy, !sideBusy, !phoneBusy, let i = tvAfterPack.firstIndex(where: \.ready) else { return false }
+        let next = tvAfterPack.remove(at: i)
+        guard let game = games.first(where: { $0.id == next.id }) else { return installNextTV() }
+        pumping = true; defer { pumping = false }
+        session = nil
+        runAppleTV(game, install: true, export: false, folder: nil, device: next.device.id)
+        return true
+    }
+
     /// 存档自动备份间隔（同 TVPort Model.backupInterval：30 分钟）
     static let appleTVBackupInterval: UInt64 = 30 * 60
 
@@ -56,7 +73,7 @@ extension S2ArmLauncherModel {
 
     /// 「安装到 Apple TV」弹窗的开始：两样都勾就先装再导出，一样没成不挡另一样，各自的结果都写在作业页上（AppleTVJobPage）
     func runAppleTV(_ game: GameSummary, install: Bool, export: Bool, folder: String?, device picked: String? = nil) {
-        guard install || export, !busy else { return }
+        guard install || export, !mainBusy, !sideBusy, !phoneBusy else { return }
         failAction(nil, game: nil)
         let device = picked ?? preferredAppleTV
         appleTVRun = AppleTVRun(gameID: game.id, install: install, export: export, device: device,

@@ -129,9 +129,18 @@ def pick(c, want=""):
 
 
 def devices_job(c):
-    """作业 tvDevices：连着（配对过）的 Apple TV → {devices: [{id, udid, name, model, os, kind, online}]}；读不到 / 没有 = 空表，不报错"""
+    """作业 tvDevices：连着（配对过）的 Apple TV → {devices: [{id, udid, name, model, os, kind, online, free, games}]}；读不到 / 没有 = 空表，不报错。
+    free = 上次装它时用的签名团队是不是免费的（没装过 = None）；games = 这台电脑往它装过的款 [{gameId, matchesLibrary}]（matchesLibrary：装的就是现在这一包）。只看这台电脑的安装记录，没去问电视：
+    别的电脑装的、在电视上删掉的看不出来"""
     tvs, _ = tv_list(c, retry=False)
-    return dict(devices=[row(d) for d in tvs])
+    return dict(devices=[dict(row(d), **recorded(c, d)) for d in tvs])
+
+
+def recorded(c, d):
+    rec = load_rec(c, tv_key(d))
+    games = rec.get("games")
+    return dict(free=(rec.get("signed") or {}).get("free"), games=[dict(gameId=gid.upper(), matchesLibrary=tv_ready(c, gid) and g["pack"] == install.pack_id(tv_pack(c, gid)))
+            for gid, g in sorted((games if isinstance(games, dict) else {}).items()) if isinstance(g, dict) and g.get("pack")])
 
 
 # ---- 临时错误重试（TVPort backend.py:1331 with_retries）----

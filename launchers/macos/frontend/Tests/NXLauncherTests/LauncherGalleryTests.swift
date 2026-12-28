@@ -917,28 +917,18 @@ import S2ArmAppleAdapter
         }
         try await show("R09-01-upgrade", fixture) { upgrade() }
         try await show("R09-03-upgrading", fixture) { upgrade(["alpha": "running", "beta": "queued"], SGradeBatch(running: true, index: 1, count: 2)) }
-        let page: () -> AnyView = { AnyView(InLanguage { BatchExportView(model: m, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: $0) }) }
+        let page: () -> AnyView = { AnyView(InLanguage { BatchExportView(model: m, covers: CoverCache(), uiLanguage: $0) }) }
         let sizes = [("", CGSize(width: 1440, height: 848)), ("-narrow", CGSize(width: 900, height: 600))]
-        m.batchDraft = [BatchRow(id: "alpha", name: "示例冒险", iphone: true, mac: false, problem: nil, android: true), BatchRow(id: "beta", name: "示例赛车 特别长的完整名称 年度完整收藏版", iphone: false, mac: false, problem: "keys", android: true)]
         m.androidPhones = [["serial": "a1", "model": "Pixel Probe", "state": "device"]]
         m.exportPhones = [Self.device("P1", "我的 iPhone"), Self.device("P2", "我的 iPad", online: nil)]
         m.batchUnrecognized = ImportSource.rows(in: ["sources": [["id": "bad", "path": "/x/示例损坏.nsp", "name": "示例损坏", "fileName": "示例损坏.nsp", "needsKeys": false,
                                                                   "status": "failed", "code": "source_incomplete", "reason": "", "diagnostic": ""]]])
         XCTAssertEqual(m.batchUnrecognized.count, 1)
+        m.batchDraft = [BatchRow(id: "alpha", name: "示例冒险", picked: [.ios, .android]), BatchRow(id: "beta", name: "示例赛车 特别长的完整名称 年度完整收藏版", problem: "keys", picked: [.mac]),
+                        BatchRow(id: "gamma", name: "示例游戏三")]
         for (tag, size) in sizes { try await show("R09-05-batch" + tag, fixture, size: size, page) }
-        m.androidPhones = []; m.exportPhones = []   // 没接手机：下拉照样在，写「无选项」
+        m.androidPhones = []; m.exportPhones = []   // 没接手机：下拉照样在，选单里写怎么连上
         try await show("R09-05-nophone", fixture, size: sizes[1].1, page)
-        func batch(_ last: [String: Any], _ summary: [String: Any]) -> [String: Any] {
-            ["batch": ["items": [["gameId": "alpha", "name": "示例冒险", "platforms": ["iphone", "android"], "results": ["iphone": ["state": "completed"], "android": ["state": "completed"]]],
-                                 ["gameId": "beta", "name": "示例赛车", "platforms": ["android"], "results": ["android": last]],
-                                 ["gameId": "gamma", "name": "示例游戏三", "platforms": ["android"], "results": ["android": ["state": summary["failed"] == nil ? "pending" : "completed"]]]]], "summary": summary]
-        }
-        m.batchRunning = true
-        m.batchState = batch(["state": "running"], ["total": 3])
-        for (tag, size) in sizes { try await show("R09-07-running" + tag, fixture, size: size, page) }
-        m.batchRunning = false
-        m.batchState = batch(["state": "failed", "code": "android_install_failed"], ["total": 3, "completed": 3, "failed": 0, "unsent": 1])
-        for (tag, size) in sizes { try await show("R09-08-result" + tag, fixture, size: size, page) }
     }
 
     func testUpdateAndMessagesFitInEveryLanguage() async throws {

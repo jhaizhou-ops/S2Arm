@@ -292,7 +292,7 @@ import S2ArmAppleAdapter
         model.importGames([a, b], partialResults: true)
         await waitForImport()
         XCTAssertTrue(model.batchShown)
-        XCTAssertEqual(model.batchDraft.map(\.id), ["NEW1", "NEW2"])
+        XCTAssertEqual(model.batchDraft.map(\.id), ["NEW1", "NEW2", "OLD"], "刚加入的排最前面，后面是库里原有的")
     }
 
     /// 停在总控台时重读游戏库（推完、更新完都会重读）：不跳到第一款游戏

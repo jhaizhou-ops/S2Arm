@@ -137,24 +137,9 @@ extension S2ArmLauncherModel {
         refresh()
         guard !repack.isEmpty else { return }
         Task {
-            openBatch(repack)
-            for i in batchDraft.indices { batchDraft[i].iphone = batchDraft[i].problem == nil; batchDraft[i].mac = false }
-            batchInstallAfter = true
-            if await createBatch() != nil { batchInstallAfter = false }
+            batchInstallAfter.formUnion(repack)
+            if await createBatch(games.filter { repack.contains($0.id) }.map { BatchItem(id: $0.id, name: $0.name, platforms: ["iphone"]) }) != nil { batchInstallAfter.subtract(repack) }
         }
-    }
-
-    /// 批次出完（没有下一个了）：由更新发起的那批，出好的 iPhone 包逐款装上（暂停 / 取消的不装）
-    func batchFinished() {
-        sendBatchPhones()
-        guard batchInstallAfter else { return }
-        batchInstallAfter = false
-        guard batchPaused == nil else { return }
-        installAfterQueue = batchItems.compactMap { item in
-            let r = item["results"] as? [String: [String: Any]] ?? [:]
-            return r["iphone"]?["state"] as? String == "completed" ? item["gameId"] as? String : nil
-        }
-        installNextQueued()
     }
 
     func installNextQueued() {

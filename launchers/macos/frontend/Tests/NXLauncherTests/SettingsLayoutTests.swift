@@ -1226,7 +1226,7 @@ import S2ArmAppleAdapter
             XCTAssertTrue(model.games.contains { $0.id == dropped }, "只从这次的清单拿掉，游戏还在库里")
             model.oneClickExport()
             XCTAssertTrue(model.batchShown); XCTAssertNil(model.exportFor)
-            XCTAssertEqual(model.batchDraft.count, 2)
+            XCTAssertEqual(model.batchDraft.filter { !$0.wanted.isEmpty }.count, 2)
             XCTAssertEqual(model.exportChoice.contains("android"), android)
             XCTAssertEqual(model.exportChoice.contains { $0 != "android" }, !android)
         }

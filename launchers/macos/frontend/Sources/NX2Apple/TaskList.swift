@@ -97,7 +97,7 @@ struct LauncherTask: Identifiable, Equatable {
     }
     enum Page: String { case pack, device }
     /// 在哪里：停、取消时找它
-    enum Place: Equatable { case slot(S2ArmLauncherModel.Slot), export, batch, phone(UUID), afterPack, flow, delete, history }
+    enum Place: Equatable { case slot(S2ArmLauncherModel.Slot), export, batch, phone(UUID), afterPack, tv, flow, delete, history }
 
     var id: String
     let kind: JobSession.Kind
@@ -211,7 +211,7 @@ extension S2ArmLauncherModel {
                 guard let id = item["gameId"] as? String, id != current else { continue }
                 let results = item["results"] as? [String: [String: Any]] ?? [:]
                 let left = (item["platforms"] as? [String] ?? []).filter { results[$0]?["state"] as? String == "pending" }
-                if !left.isEmpty { out.append(row(.export, id, item["name"] as? String ?? id, nil, .batch, note: batchRunning ? "" : "task.batch.paused", platforms: left.compactMap(Self.exportPlatform))) }
+                if !left.isEmpty { out.append(row(.export, id, item["name"] as? String ?? id, batchSendDevice(item), .batch, note: batchRunning || batchWaiting ? "" : "task.batch.paused", platforms: left.compactMap(Self.exportPlatform))) }
             }
         }
         for q in phoneQueue {
@@ -224,13 +224,8 @@ extension S2ArmLauncherModel {
             out += plan.devices.map { row(.install, id, name(id), TaskDevice(id: $0.key, name: $0.name, kind: $0.kind ?? ""), .afterPack, note: waits) }
         }
         out += installAfterQueue.filter { exportAfterPack[$0] == nil }.map { row(.install, $0, name($0), taskDevice(installAfterDevice), .afterPack) }
-        if batchRunning, let phone = batchPhone {   // 这批出好要传到手机的
-            for item in batchItems {
-                guard let id = item["gameId"] as? String, !batchPhoneSent.contains(id), (item["platforms"] as? [String] ?? []).contains("iphone"),
-                      ["pending", "running"].contains((item["results"] as? [String: [String: Any]])?["iphone"]?["state"] as? String ?? "") else { continue }
-                out.append(row(.install, id, name(id), TaskDevice(id: phone.key, name: phone.name, kind: phone.kind ?? ""), .batch, note: "task.after.pack"))
-            }
-        }
+        out += batchInstallAfter.sorted().map { row(.install, $0, name($0), taskDevice(installAfterDevice), .afterPack, note: "task.after.pack") }
+        out += tvAfterPack.map { row(.installTV, $0.id, $0.name, $0.device, .tv, note: $0.ready ? "" : "task.after.pack") }
         for flow in exportFlows.values.sorted(by: { $0.started < $1.started }) {
             out += flow.rows.filter { $0.state == .queued && !$0.isFolder }
                 .map { row(.install, flow.gameID, name(flow.gameID), TaskDevice(id: $0.device, name: $0.name, kind: $0.kind ?? ""), .flow) }
@@ -332,7 +327,10 @@ extension S2ArmLauncherModel {
             recordCancelled(task)
         case .batch:
             guard let gid = task.gameID else { return }
-            if task.kind == .install { batchPhoneSent.insert(gid) } else { dropFollowing(gid); dropBatchGame(gid) }
+            dropFollowing(gid); dropBatchGame(gid)
+            recordCancelled(task)
+        case .tv:
+            tvAfterPack.removeAll { $0.id == task.gameID && $0.device.id == task.device?.id }
             recordCancelled(task)
         case .phone(let queued):
             if let i = phoneQueue.firstIndex(where: { $0.id == queued }) {
@@ -353,13 +351,16 @@ extension S2ArmLauncherModel {
     }
 
     /// 这款不出了 / 没出成：后面接着装的一起取消，清单上写明原因
-    func dropFollowing(_ gameID: String) {
-        for task in queuedTasks where task.gameID == gameID && task.note == "task.after.pack" { recordCancelled(task, note: "task.cancelled.noPackage") }
-        exportAfterPack[gameID] = nil; installAfterQueue.removeAll { $0 == gameID }
-        if batchRunning { batchPhoneSent.insert(gameID) }
+    ///   `after`：出完了看哪几个平台没出成，只取消等它们的；包已经好、排着要装的照样装
+    func dropFollowing(_ gameID: String, after run: ExportRun? = nil) {
+        let lost = { (p: ExportPlatform) in run.map { $0.platforms.contains(p) && $0.outcomes[p]?.state != .completed } ?? true }
+        let phone = lost(.ios) && !installAfterQueue.contains(gameID), tv = lost(.tvos)
+        for task in queuedTasks where task.gameID == gameID && task.note == "task.after.pack" && (task.kind == .installTV ? tv : phone) { recordCancelled(task, note: "task.cancelled.noPackage") }
+        if phone { exportAfterPack[gameID] = nil; batchInstallAfter.remove(gameID) }
+        if tv { tvAfterPack.removeAll { $0.id == gameID && !$0.ready } }
     }
     private func dropAfterPack(_ gameID: String, device: String?) {
-        guard let plan = exportAfterPack[gameID] else { installAfterQueue.removeAll { $0 == gameID }; return }
+        guard let plan = exportAfterPack[gameID] else { installAfterQueue.removeAll { $0 == gameID }; batchInstallAfter.remove(gameID); return }
         let left = plan.devices.filter { $0.key != device }
         if left.isEmpty { exportAfterPack[gameID] = nil; installAfterQueue.removeAll { $0 == gameID } }
         else { exportAfterPack[gameID] = ExportPlan(sign: plan.sign, devices: left, layout: plan.layout, alsoFolder: plan.alsoFolder, folder: plan.folder) }
@@ -398,7 +399,10 @@ extension S2ArmLauncherModel {
         case .installRemove: return game.map { g in { [weak self] in self?.removeFromPhone(g, device: t.device?.id) } }
         case .phoneIdentity: return { [weak self] in self?.phoneIdentity(device: t.device?.id, force: true) }
         case .installTV, .exportTV:
-            guard let game, let run = appleTVRun, run.gameID == game.id else { return nil }
+            guard let game else { return nil }
+            guard let run = appleTVRun, run.gameID == game.id else {   // 批量装的几款里，不是最后那一款
+                return t.kind == .installTV ? { [weak self] in self?.runAppleTV(game, install: true, export: false, folder: nil, device: t.device?.id) } : nil
+            }
             return { [weak self] in self?.runAppleTV(game, install: run.install, export: run.export, folder: run.folder, device: run.device) }
         case .delete: return game.map { g in { [weak self] in self?.deleteGame(g) } }
         case .clearCache: return game.map { g in { [weak self] in self?.clearCache(g) } }
@@ -406,9 +410,6 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 打开批量出包 / 安装；一批正在出时打开它的任务
-    func openBatchSetup() {
-        if batchRunning { openTasks(kind: .export); return }
-        closeTasks(); openBatch(games.map(\.id))
-    }
+    /// 打开批量出包 / 安装。一批正在出时也能打开，加的排在后面
+    func openBatchSetup() { closeTasks(); openBatch() }
 }

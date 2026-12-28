@@ -96,7 +96,7 @@ struct LauncherView: View {
             } else if model.tasksOpen {
                 TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
             } else if model.batchShown {
-                BatchExportView(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
+                BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
             } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
                 ExportView(model: model, covers: covers, game: game)
             } else {

@@ -182,6 +182,32 @@ class BatchCli(unittest.TestCase):
         rc, got = self.run_cli("create", "--json", two)
         self.assertEqual((rc, got["batch"]["items"][0]["gameId"]), (0, B))
 
+    def test_append_goes_last_and_keeps_what_is_queued(self):
+        add = lambda *items: self.run_cli("append", "--json", json.dumps({"items": list(items)}))
+        rc, got = add({"gameId": A, "platforms": ["iphone"]}, {"gameId": B, "platforms": ["mac"]})   # 没有批次：就是新建
+        self.assertEqual((rc, got["next"]), (0, {"gameId": A, "platform": "iphone"}))
+        self.run_cli("mark", "--game", A, "--platform", "iphone", "--state", "running")
+        # 正在出的那款再勾 iPhone 和安卓：iPhone 不重复、安卓排上；新的一款排最后
+        rc, got = add({"gameId": A, "platforms": ["iphone", "android"], "update": ["iphone"], "androidSerial": "S1"}, {"gameId": C, "platforms": ["iphone"], "update": ["iphone"]})
+        items = got["batch"]["items"]
+        self.assertEqual([(i["gameId"], i["platforms"]) for i in items], [(A, ["iphone", "android"]), (B, ["mac"]), (C, ["iphone"])])
+        self.assertEqual((items[0]["results"]["iphone"]["state"], items[0]["results"]["android"]["state"]), ("running", "pending"))
+        self.assertEqual((items[0].get("update"), items[0]["androidSerial"], items[2]["update"]), (None, "S1", ["iphone"]))
+        self.assertIsNone(got["next"])   # 还在出 A
+        # 出完的那款再加：挪到最后整款重新排
+        for p in ("iphone", "android"):
+            self.run_cli("mark", "--game", A, "--platform", p, "--state", "completed")
+        rc, got = add({"gameId": A, "platforms": ["mac"]})
+        self.assertEqual([i["gameId"] for i in got["batch"]["items"]], [B, C, A])
+        self.assertEqual(got["batch"]["items"][2]["results"], {"mac": {"state": "pending"}})
+
+    def test_append_continues_a_paused_batch_and_keeps_own_location(self):
+        self.run_cli("create", "--json", json.dumps({"items": [{"gameId": A, "platforms": ["iphone"]}, {"gameId": B, "platforms": ["iphone"]}], "location": "/a"}))
+        self.run_cli("mark", "--game", A, "--platform", "iphone", "--state", "failed", "--code", "disk_full")
+        rc, got = self.run_cli("append", "--json", json.dumps({"items": [{"gameId": C, "platforms": ["iphone"]}], "location": "/b"}))
+        self.assertEqual((rc, got["batch"]["paused"], got["next"]), (0, None, {"gameId": B, "platform": "iphone"}))
+        self.assertEqual((got["batch"]["location"], got["batch"]["items"][2]["location"]), ("/a", "/b"))
+
     def test_held_lock_is_an_error_not_a_silent_write(self):   # 审计 P2-270：另一个进程正改着 batch.json → 等不到锁报错，不写
         self.run_cli("create", "--json", json.dumps({"items": [{"gameId": A, "platforms": ["iphone"]}]}))
         before = Path(self.root, "batch.json").read_text(encoding="utf-8")
