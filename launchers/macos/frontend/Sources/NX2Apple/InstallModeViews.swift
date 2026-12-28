@@ -15,10 +15,13 @@ private func ix(_ loc: Localizer, _ id: String) -> String { BackendText.launcher
 struct InstallModeCard: View {
     @ObservedObject var model: S2ArmLauncherModel
     @EnvironmentObject var loc: Localizer
+    @State private var managing = false
 
-    var body: some View {
-        CardGroup(ix(loc, "install.mode.device")) {
-            DevCertRow(model: model).launcherRow()
+    @ViewBuilder var body: some View {
+        CardGroup(loc.t("sign.default")) {
+            CardRow(loc.t(way == .devCert ? "s2arm.sign.cert" : way == .external ? "exportsheet.sign.none.title" : "sign.mode.appleId"), detail: summary) {
+                Button(loc.t("sign.manage"), icon: "signature") { managing = true }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign.default")
+            }
             CardDivider()
             // 免费签名到期提醒（11-20，缺省开）：游戏库顶部横幅点「×」即关，在这里重新打开
             CardRow(ix(loc, "settings.freeSignReminder"), detail: loc.t("s2arm.env.expiry.detail"), toggles: true) {
@@ -28,9 +31,51 @@ struct InstallModeCard: View {
                     .controllerID("settings.freeSignReminder")
             }
         }
-        .onAppear { model.refreshInstallMode(); model.refreshDevCert() }
+        .onAppear { model.refreshInstallMode(silent: true); model.refreshDevCert(); model.refreshAppleAccount(); model.loadAppleTVs() }
+        .sheet(isPresented: $managing) { DefaultSigningSheet(model: model).environmentObject(loc) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("env.installMode")
+        if !phones.isEmpty || !model.appleTVs.isEmpty { devices.background(Color.clear.signingSheet(model, host: "settings")) }
+    }
+
+    private var way: PhoneOverview.SignMode { switch model.defaultExportSign() { case "devCert": return .devCert; case "none": return .external; default: return .appleId } }
+    private var summary: String {
+        switch way {
+        case .appleId: return model.appleAccount.flatMap { a in a.signedIn ? [a.account, a.teamName.isEmpty ? a.team : a.teamName].filter { !$0.isEmpty }.joined(separator: " · ") : nil } ?? loc.t("s2arm.sign.noAccount")
+        case .devCert:
+            guard let c = model.devCert?.cert else { return loc.t("sign.cert.none") }
+            return [c.teamName.isEmpty ? c.teamId : c.teamName, c.profileExpires.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: c.profileExpires)].filter { !$0.isEmpty }.joined(separator: " · ")
+        case .external: return loc.t("s2arm.sign.externalNote")
+        }
+    }
+
+    private var phones: [PhoneOverview.Phone] { model.phoneOverview?.phones ?? [] }
+
+    /// 每台一行，各自打开「签署管理」
+    private var devices: some View {
+        CardGroup(loc.t("sign.devices")) {
+            ForEach(phones, id: \.device) { p in
+                let left = p.expiresAtEstimate.map { LauncherView.daysLeft($0, loc) } ?? ""
+                row(TaskDevice(id: p.device, name: p.name.isEmpty ? p.device : p.name, kind: p.kind ?? ""), p.signing.map { signingSummary($0, loc, days: left) } ?? "", pending: p.signing?.pending == true)
+                CardDivider()
+            }
+            ForEach(Array(model.appleTVs.enumerated()), id: \.offset) { k, tv in
+                if k > 0 { CardDivider() }
+                row(S2ArmLauncherModel.tvDevice(tv), [loc.t("sign.mode.xcode"), tv["teamName"] as? String ?? tv["team"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), pending: tv["pending"] as? Bool == true)
+            }
+        }
+        .accessibilityIdentifier("env.signDevices")
+    }
+
+    private func row(_ d: TaskDevice, _ detail: String, pending: Bool) -> some View {
+        HStack(spacing: LauncherTheme.Space.medium) {
+            PlatformMark(symbol: d.tv ? "appletv" : d.kind == "iPad" ? "ipad" : "iphone", size: LauncherTheme.IconSize.button).frame(width: LauncherTheme.IconSize.status)
+            SigningLine(title: d.name, note: pending ? loc.t("sign.pending") : detail, color: pending ? LauncherPalette.warning : nil) {
+                Button(loc.t("sign.manage"), icon: "signature") { model.openSigning(d, host: "settings") }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign." + d.id)
+            }
+        }
+        .launcherRow()
     }
 }
 

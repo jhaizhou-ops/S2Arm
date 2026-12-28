@@ -188,7 +188,7 @@ struct LauncherView: View {
         }
         .background(DownstreamPromptHost(model: model))   // 下游深度方案确认页（DownstreamConfirmSheet.swift）
         .background(CrashPromptHost(model: model))
-        .background(PhoneRestoreHost(model: model, ask: $restoreAsk))   // 手机上的 S2Arm 装回上一版：确认框和进度弹窗
+        .background(PhoneRestoreHost(model: model, ask: $restoreAsk).background(Color.clear.signingSheet(model, host: "main")))   // 手机上的 S2Arm 装回上一版：确认框和进度弹窗
         .background(CloudConflictHost(model: model))   // iCloud 和这台 Mac 的存档都改过：选一份
         .background(PreviousSavePromptHost(model: model))   // 上一局读存档出事：开始前问要不要回到上一份存档；回过去后提示可以换回来       // 上次开着金手指 / 补丁时异常退出：已当场关掉，开局时通知关了哪几条
         .alert(txt("game.delete.title").replacingOccurrences(of: "{0}", with: deleteFor?.name ?? ""), isPresented: Binding(get: { deleteFor != nil && !deleteAsks }, set: { if !$0 { deleteFor = nil } })) {

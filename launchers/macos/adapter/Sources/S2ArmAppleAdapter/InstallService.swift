@@ -318,8 +318,8 @@ public final class InstallService {
     /// 登录：密码只经环境变量给这一次作业（S2A_APPLE_PASSWORD），不进请求文件、不进日志。
     ///   要两步验证码时作业发 stageKey = appleLogin.needCode 的事件（AppleLoginPrompt(event:) 认），界面拿到码后调 appleLoginCode 写进去；
     ///   「没收到？再发一次」= 取消这次（外层 Task 取消）再调一次。成功回账号；失败抛 JobFailure（码见作业层文件头）
-    public func appleLogin(account: String, password: String, events: EventSink = .discard) async throws -> AppleAccount {
-        AppleAccount(result: try await client.perform("appleLogin", extra: ["account": account, "reportCooldown": true], secrets: [Self.applePasswordEnv: password], events: events).result)
+    public func appleLogin(account: String, password: String, keepSelected: Bool = false, events: EventSink = .discard) async throws -> AppleAccount {
+        AppleAccount(result: try await client.perform("appleLogin", extra: ["account": account, "reportCooldown": true].merging(keepSelected ? ["keepSelected": true] : [:]) { a, _ in a }, secrets: [Self.applePasswordEnv: password], events: events).result)
     }
 
     /// 当前登录的账号（没登录 → account 为空）

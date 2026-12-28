@@ -17,6 +17,7 @@ ROOT = JOBS.parents[1]
 sys.path.insert(0, str(JOBS))
 sys.path.insert(0, str(JOBS / "tests"))
 import apple_login  # noqa: E402
+import impactor  # noqa: E402
 import install  # noqa: E402
 import jobcase  # noqa: E402
 from core import Failure  # noqa: E402
@@ -112,6 +113,17 @@ class AppleLogin(unittest.TestCase):
         self.assertFalse((self.t / "private/login/login1.code").exists())   # 验证码读完即删
         self.assertIsNone(self.c.apple_password)
         self.assertEqual(apple_login.account(self.c), dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True))
+
+    def test_login_for_one_device_keeps_the_shared_account(self):
+        """只给某一台登录（keepSelected）：登录后把共用的账号选回原来那个；同一个账号、没登录过不用选"""
+        for before, want in (("other@example.com", ["account", "switch", "other@example.com"]), (ACCOUNT, None), (None, None)):
+            self.code()
+            self.c.r["keepSelected"], self.c.apple_password = True, PASSWORD
+            real, ran = apple_login.subprocess.run, []
+            with patch.object(impactor, "selected_account", lambda: before), \
+                 patch.object(apple_login.subprocess, "run", lambda argv, *a, **k: ran.append(argv[1:]) if argv[1:3] == ["account", "switch"] else real(argv, *a, **k)):
+                self.assertEqual(apple_login.login(self.c)["account"], ACCOUNT)
+            self.assertEqual(ran, [want] if want else [], before)
 
     def answer(self, replies):
         """界面替身：每收到一次 needCode 事件，按顺序往验证码文件写下一句（记下事件带的 canSms / sms）"""

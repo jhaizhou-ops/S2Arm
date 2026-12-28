@@ -223,7 +223,7 @@ struct ImportSheet: View {
             }
             Spacer(minLength: 0)
             if let notice, notice.failed {
-                CopyReportButton(model: model, gameID: nil, operations: ["import", "keys", "setup"], fallback: notice.text).help(loc.reportHint)
+                CopyReportButton(model: model, gameID: nil, operations: ["import", "keys", "setup"], fallback: notice.text).fixedSize().help(loc.reportHint)
             }
             if !checking, page == .results {   // 读得了的已经收进游戏库，没有东西可以取消；缺密钥的留着，之后放好密钥接着检查
                 Button(loc.t("free.done"), icon: "checkmark") { model.finishImport() }
@@ -242,10 +242,14 @@ struct ImportSheet: View {
         }
     }
 
+    /// 后端说明太长、底栏放不下的两句，换成一句短的
+    private static let shortReasons = ["选的是游戏文件，不是密钥：这里要的是 prod.keys 文本文件（通常几十 KB）；游戏请从「添加游戏」导入。": "s2arm.keys.isGame",
+                                       "选的密钥文件找不到了（可能被移动、删除，或还在 iCloud 里没下载到本机）：请重新选择 prod.keys。": "s2arm.keys.gone"]
+
     private var notice: (text: String, failed: Bool)? {
         guard job == nil else { return nil }
         // 密钥没放成：原有的不变，原因写在这里，放密钥的地方留着
-        let refused = dropHint ?? (page == .keys || model.inlineFailure?.kind == .keys ? failure.map { LauncherCopy.note(loc.backend($0)) } : nil)
+        let refused = dropHint ?? (page == .keys || model.inlineFailure?.kind == .keys ? failure.map { Self.shortReasons[$0].map(loc.t) ?? LauncherCopy.note(loc.backend($0)) } : nil)
         if page != .selection, let refused { return (refused, true) }
         guard page == .results else { return nil }
         if let message = model.importBatchFailure { return (LauncherCopy.note(loc.backend(message)), true) }

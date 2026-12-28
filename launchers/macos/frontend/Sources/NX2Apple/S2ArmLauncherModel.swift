@@ -344,7 +344,6 @@ public final class S2ArmLauncherModel: ObservableObject {
     var consoleSeeded: Set<String> = []                  // 上次自动勾过的建议更新款（玩家取消的不重勾）
     @Published var consoleChoosing: String?              // 「选用哪个 S2Arm」正在记的那个包名（作业 phoneChooseApp 在跑）；nil = 没在选
     @Published var consoleChooseError: String?           // 上一次选没选成的原因（作业层原句，界面按当前语言翻）；nil = 没出错
-    @Published var consoleRechoose = false               // 选过了、玩家点了「换一个 S2Arm」：重新列出候选
     @Published var pushChoice: PushChoice?               // 推送停在「装着不止一个 S2Arm、还没选」：失败页就地列的候选与选好后重推的那一次；nil = 没有
     @Published var phoneUpdates: [PhoneUpdate] = []
     @Published var phoneDevices = 0   // catalog phoneDevices：这台电脑往几台手机装过游戏（更新弹窗按钮写「更新启动器和 iPhone App」）
@@ -519,6 +518,16 @@ public final class S2ArmLauncherModel: ObservableObject {
     var devCertAsked: Set<String> = []
     /// Apple ID 登录（0.6.0 Mac，S2ArmLauncherModel+AppleLogin.swift）：当前账号、登录面板挂在哪一层（install / settings / main，nil = 没开）与进行到哪
     @Published var appleAccount: AppleAccount?
+    /// 登录面板只给某一台设备登录时：邮箱框先填什么（nil = 给大家共用的那个账号登录）
+    @Published var appleLoginFor: String?
+    /// 开着「签署管理」的那台
+    @Published var signingFor: SigningTarget?
+    /// 总控台 Apple TV：勾上的款、正在备份存档的那台、上一次没备份成的原因
+    @Published var consoleTVSelection: Set<String> = []
+    @Published var consoleTVChoice: String?
+    @Published var consoleTVError: String?               // 「更新所选」没排进去的原因
+    @Published var tvBackingUp: String?
+    @Published var tvBackupFailure: String?
     @Published var appleLoginHost: String?
     @Published var appleLoginPhase: AppleLoginPhase = .idle
     /// 登录没成的码（apple_id_wrong 时密码框标红）；和 .failed 一起写

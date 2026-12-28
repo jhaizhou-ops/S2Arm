@@ -83,9 +83,9 @@ extension S2ArmLauncherModel {
     }
 
     /// 打开登录面板（host：挂在哪一层弹出——install 装机窗 / settings 设置 / main 主窗口；reason：expired = 登录过期；
-    ///   then：登录成功后接着做的事）；上一次的结局清掉，重新填。顺手重读当前账号：面板邮箱框带上原来的邮箱
-    func openAppleLogin(host: String, reason: String? = nil, then: (() -> Void)? = nil) {
-        if appleLoginHost == nil { appleLoginThen = [] }
+    ///   account：只给某一台设备登录——邮箱框先填它（空 = 换一个新的），大家共用的账号不变；then：登录成功后接着做的事）；上一次的结局清掉，重新填。顺手重读当前账号：面板邮箱框带上原来的邮箱
+    func openAppleLogin(host: String, reason: String? = nil, account: String? = nil, then: (() -> Void)? = nil) {
+        if appleLoginHost == nil { appleLoginThen = []; appleLoginFor = account }
         if let then { appleLoginThen.append(then) }
         if appleLoginHost != nil, then != nil { return }   // 已经开着：不打断正在填的，成功后一起接着做
         if case .needCode = appleLoginPhase {} else if appleLoginPhase != .signingIn { appleLoginPhase = .idle; appleLoginPrompt = nil }
@@ -103,7 +103,7 @@ extension S2ArmLauncherModel {
     func closeAppleLogin() {
         appleLoginTask?.cancel(); appleLoginTask = nil
         if case .done = appleLoginPhase {} else { appleLoginPhase = .idle }
-        appleLoginHost = nil; appleLoginReason = nil; appleLoginPrompt = nil; appleLoginResendAt = nil; appleLoginThen = []
+        appleLoginHost = nil; appleLoginFor = nil; appleLoginReason = nil; appleLoginPrompt = nil; appleLoginResendAt = nil; appleLoginThen = []
     }
 
     /// 登录成功页点「换账号」：面板不关，回到输入页（邮箱框清空，填新账号）；同设置里「换一个 Apple ID」
@@ -126,13 +126,13 @@ extension S2ArmLauncherModel {
         let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
         appleLoginTask = Task { [weak self] in
             do {
-                guard let got = try await self?.provider.appleLogin(account: trimmed, password: password, events: sink), let self else { return }
+                guard let got = try await self?.provider.appleLogin(account: trimmed, password: password, keepSelected: self?.appleLoginFor != nil, events: sink), let self else { return }
                 if Task.isCancelled { return }
                 if got.wait > 0 {   // 上次拒收的冷却还没过：这次没有送出，倒数完由玩家自己再按
                     self.appleLoginCool = Date().addingTimeInterval(TimeInterval(got.wait)); self.appleLoginPrompt = nil; self.appleLoginPhase = .idle
                     return
                 }
-                self.appleAccount = got
+                if self.appleLoginFor == nil { self.appleAccount = got }
                 self.appleLoginReason = nil; self.appleLoginRefused = nil; self.appleLoginCool = nil; self.appleLoginPrompt = nil
                 self.appleLoginPhase = .done(got)
                 self.afterAppleLogin()

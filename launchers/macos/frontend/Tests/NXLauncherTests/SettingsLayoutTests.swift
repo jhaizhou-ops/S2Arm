@@ -384,7 +384,7 @@ import S2ArmAppleAdapter
             }
             navigation.focus("settings.tab.iphone"); navigation.handle(.confirm)
             try await settled(window, fixture.navigation, fixture.model.gamepad)
-            navigation.focus("export.sign.appleId")
+            navigation.focus("settings.sign.default")
             for step in 0..<14 {
                 navigation.handle(.scrollDown)
                 try await Task.sleep(for: .milliseconds(25))
@@ -1772,12 +1772,12 @@ import S2ArmAppleAdapter
         defer { fixture.remove() }
         for language in [Lang.zh, .en] {
             for width: CGFloat in [680, 820] {
-                let page = AnyView(ScrollView { InstallModeCard(model: fixture.model).padding(32) }.frame(width: width, height: 700)
+                let page = AnyView(ScrollView { VStack(alignment: .leading) { InstallModeCard(model: fixture.model) }.padding(32) }.frame(width: width, height: 700)
                     .background(LauncherWindowMaterial()).foregroundStyle(LauncherTheme.Colors.text).preferredColorScheme(.dark))
                 let (host, window) = try await render(page, fixture: fixture, language: language)
                 defer { window.close() }
                 let controls = fixture.navigation.controlTargets(in: window)
-                let identity = try XCTUnwrap(controls.first { $0.id == "export.sign.importCert" })
+                let identity = try XCTUnwrap(controls.first { $0.id == "settings.sign.default" })
                 XCTAssertFalse(controls.contains { $0.id.hasPrefix("env.installMode.") }, "导出不再是设置中的装法选项")
                 let rightEdge = window.convertToScreen(host.bounds).maxX - 32   // 平铺的行：内容右缘就是页面右缘
                 let delta = rightEdge - identity.frame.maxX
@@ -2688,7 +2688,7 @@ import S2ArmAppleAdapter
             defer { fixture.navigation.detach(); window.close() }
             let expected: [(tab: String, controls: [String])] = [
                 ("settings.tab.general", ["settings.language", "settings.library.open", "settings.keys.import"]),
-                ("settings.tab.iphone", ["export.sign.appleId", "export.sign.devCert", "export.sign.none", "env.cloud.sync"]),
+                ("settings.tab.iphone", ["settings.sign.default", "env.cloud.sync"]),
                 ("settings.tab.environment", ["settings.tab.environment"]),
                 ("settings.tab.updates", ["settings.updates.check", "env.aiControl"]),
             ]
@@ -3020,7 +3020,8 @@ final class SettingsRunner: JobProcessRunner {
         }
         if let op = request["operation"] as? String, let fixed = overrides[op] { result = fixed }
         if let part = result["stayAt"] as? Double {   // 停在这个进度不结束（出「进行中」的图），按取消才退
-            let event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "progress", "message": "", "done": Int(part * 100), "total": 100, "overall": part]
+            var event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "progress", "message": "", "done": Int(part * 100), "total": 100, "overall": part]
+            event.merge(result["event"] as? [String: Any] ?? [:]) { _, given in given }
             let data = try JSONSerialization.data(withJSONObject: event), handle = Handle()
             handle.stopped = { DispatchQueue.main.async { onExit(130) } }
             DispatchQueue.main.async { onLine(data) }
@@ -3031,7 +3032,7 @@ final class SettingsRunner: JobProcessRunner {
         let event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "result",
                                   "state": failed ? "failed" : "succeeded", "result": result,
                                   "message": failed ? result["message"] ?? "原创测试：引导项目暂不可用" : "", "code": failed ? code ?? "tool_missing" : "",
-                                  "diagnostics": code.map { [["code": $0, "severity": "error", "suggestion": result["suggestion"] ?? ""]] } ?? []]
+                                  "diagnostics": code.map { [["code": $0, "severity": "error", "suggestion": result["suggestion"] ?? "", "facts": result["facts"] ?? [String: Any]()]] } ?? []]
         let data = try JSONSerialization.data(withJSONObject: event)
         lock.withLock { pending += 1 }
         DispatchQueue.main.async { onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }

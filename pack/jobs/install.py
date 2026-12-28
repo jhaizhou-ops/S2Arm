@@ -1137,6 +1137,8 @@ def mac_free_mb(c):
 
 def save_backup_stuck(c, gid, why, nospace=False):
     """备份做不成时的出口：云端有这款的快照 → 记一笔照装（返回 None）；磁盘满 → 按「Mac 空间不够」问玩家；其余照旧 backup_failed"""
+    if getattr(c, "strict_backup", False):   # 接着要删掉手机上的原件（signing）：没备份成就是没备份成，不拿云端旧快照顶
+        raise Failure("没能备份手机上的存档（" + why + "）。", code="save_backup_failed", internal=why)  # 非玩家句
     at = cloud_save_copy(c, gid)
     if at:
         c.emit("message", "这款存档在 iCloud 云存档里有一份（{0}），覆盖装不会碰它：这次不另备份，照装".format(time.strftime("%Y-%m-%d %H:%M", at)))
@@ -1888,6 +1890,9 @@ def readiness(c):
             item("package", True, "这款游戏的 iPhone 版已经做好", "")
         except Failure:
             item("package", False, "这款游戏的 iPhone 版已经做好", "还没做好：先做 iPhone 版，做好后这里自动打勾。", who="app", action="openExport")
+    if c.r.get("device"):
+        import signing
+        signing.adopt(c, c.r["device"].strip())
     use_cert = devcert.active(c)
     team = None
     if not use_cert:   # Apple ID 用随包 plumesign 登录（mac_plume）：看它当前选中的账号，不看 Xcode
@@ -2479,7 +2484,8 @@ def keep_installed_team(c, W, key, apps=None):
     imp.use_team(None)
     c.__dict__.pop("team_left", None)   # 同一个作业里换了手机：不沿用上一台的
     stored, rec = imp.selected_team(), layout.load_device(c, key)
-    found = [t for t in [installed_team(rec)] if t] or [t for t in (installed_team(a) for a in apps or []) if t]
+    mine = getattr(c, "device_team", None)   # 玩家给这台选定的团队（signing.adopt）
+    found = [mine] if mine else [t for t in [installed_team(rec)] if t] or [t for t in (installed_team(a) for a in apps or []) if t]
     if not stored or not found or stored.upper() in found:
         return None
     exe = W.plumesign_path((imp.bundled(c.r.get("resources")) or {}).get("plumesign"))
@@ -2809,6 +2815,9 @@ def plume_home(c):
         return
     home = Path(c.private) / "plumesign"
     make_dirs(home, mode=0o700)
+    view = getattr(c, "plume_view", None)   # 这台设备用的不是选中的那个 Apple ID（signing.use_account）
+    if isinstance(view, tuple):
+        home = view[0]
     os.environ[win_install_mod(c).impactor.PLUME_HOME_ENV] = str(home)
 
 
@@ -2891,6 +2900,10 @@ class ExternalPhone(MacPhone):
 
 
 def mac_phone(c, team=None, dev=None, udid=None):
+    import signing
+    dev = dev or phone(c)
+    udid = udid if udid is not None else udid_of(c, dev["id"])
+    signing.adopt(c, udid or dev["id"])   # 用哪种签名、哪个 Apple ID、哪个团队按这台的设置
     return PlumeMacPhone(c, dev, udid) if mac_plume(c) else MacPhone(c, team, dev, udid)
 
 
@@ -3925,6 +3938,8 @@ def phone_choose_app(c):
     rec = {k: v for k, v in rec.items() if k != "pendingChoice"}   # 选好了：推送时记下的「待选」作废
     rec.pop("liveContainerTarget", None)
     rec.pop("chosenLCHostId", None)
+    import signing
+    rec = signing.switch_app(rec, hit)   # 每个 S2Arm 各有各的游戏记录
     layout.save_device(c, udid, dict(rec, chosenBundleId=hit))
     return dict(device=udid, bundleId=hit)
 
@@ -4770,6 +4785,7 @@ def _install_shell(c, ph, ipa, sid, back, before):
     now = signer_kind(c, ph)
     import cheats
     # appVersion：这次装上的 S2Arm 版本（= 本启动器发版号，同 cheats.app_version）：诊断包按它写手机端 App 版本（library.phone_apps，12-05 D-TK48 定不了因缺的就是它）
+    rec = {k: v for k, v in rec.items() if k not in ("removedAt", "removedOnline")}   # 又往这台装了：从清单移除过也算回来了
     layout.save_device(c, ph.key, dict(rec, shellId=sid, bundleId=ph.bid or rec.get("bundleId", ""), at=time.time(), signer=now,
                                        appVersion=cheats.app_version(c) or None, **signed))
     packer.commit_phone_ipa(c, ipa, sid)

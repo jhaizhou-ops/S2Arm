@@ -74,11 +74,11 @@ struct AppleLoginSheet: View {
             }
         }
         .onAppear {
-            if email.isEmpty { email = model.appleAccount?.account ?? "" }
+            if email.isEmpty { email = model.appleLoginFor ?? model.appleAccount?.account ?? "" }
             field = email.isEmpty ? .email : .password   // 打开就能直接输入
         }
         .onReceive(clock) { if cooling != nil || refusedLeft != nil || resendLeft != nil { now = $0 } }
-        .onChange(of: model.appleAccount) { a in if email.isEmpty, let a, a.signedIn { email = a.account } }   // 重读账号回来晚于面板出现：补上原来的邮箱
+        .onChange(of: model.appleAccount) { a in if email.isEmpty, model.appleLoginFor == nil, let a, a.signedIn { email = a.account } }   // 重读账号回来晚于面板出现：补上原来的邮箱
         .onChange(of: model.appleLoginPhase) { phase in
             now = Date()
             if case .done = phase { password = ""; code = "" }
@@ -133,7 +133,7 @@ struct AppleLoginSheet: View {
             Image(systemName: warning ? "exclamationmark.triangle" : "xmark").font(LauncherTheme.TypeStyle.caption).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 Text(text).launcherWrap()
-                if !next.isEmpty { Text(next).foregroundStyle(.secondary).launcherWrap() }
+                if !next.isEmpty { Text(next).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap() }
             }
         }
         .font(LauncherTheme.TypeStyle.caption).foregroundStyle(warning ? LauncherPalette.warning : LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)

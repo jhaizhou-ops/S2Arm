@@ -36,7 +36,7 @@ package enum LauncherDropdownLayout {
     package static func width(labels: [String], button: CGFloat) -> CGFloat {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let widest = labels.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width * 1.1) }.max() ?? 0
-        return min(max(widest + 12 * 2 + 16 + 12 + padding * 2, button, minWidth), maxWidth)
+        return min(max(widest + 12 * 2 + 16 + 12 + 8 * 2 + padding * 2, button, minWidth), maxWidth)
     }
 
     /// The list opens below the button, above it when there is no room below, and takes the bigger side when it fits on

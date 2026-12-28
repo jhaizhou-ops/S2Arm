@@ -297,6 +297,13 @@ extension S2ArmLauncherModel {
     /// 选中的那一件；它被清掉了就换下一件
     func selectedTask(_ all: [LauncherTask]) -> LauncherTask? { all.first { $0.id == taskSelection } ?? all.first { $0.page == taskPage } ?? all.first }
 
+    /// 换到「出包」或「装置」：右边跟着换成那一边的，先看进行中的
+    func showTaskPage(_ page: LauncherTask.Page) {
+        guard page != taskPage else { return }
+        let mine = tasks.filter { $0.page == page }
+        taskPage = page; taskSelection = (mine.first { $0.state.rank == 0 } ?? mine.first)?.id
+    }
+
     func clearTask(_ id: String) {
         let all = tasks
         if taskSelection == id, let i = all.firstIndex(where: { $0.id == id }) {

@@ -170,6 +170,22 @@ extension S2ArmLauncherModel {
         }
     }
 
+    /// 总控台「更新所选」：还没出 Apple TV 包的先出，出好接着装；一款一件任务
+    func updateAppleTV(_ ids: [String], device: TaskDevice) {
+        let picked = ids.compactMap { id in games.first { $0.id.uppercased() == id.uppercased() } }.filter { tvTask($0.id, on: device.id)?.state.live != true }
+        let packs = picked.filter { !$0.appleTvReady }
+        consoleTVError = nil
+        Task {
+            if !packs.isEmpty, let why = await addBatch(packs.map { BatchItem(id: $0.id, name: $0.name, platforms: [Self.batchPlatform(.tvos)].compactMap { $0 }) }) {
+                consoleTVError = why; return
+            }
+            for g in picked { installAfterPacking(g.id, g.name, tv: device, ready: g.appleTvReady) }
+            consoleTVSelection.subtract(picked.map { $0.id.uppercased() })
+            if !packs.isEmpty { launchBatch() }
+            pumpQueue()
+        }
+    }
+
     /// iPhone / iPad：出好就装；`ready` = 包已经在，手机槽空了就装
     private func installAfterPacking(_ id: String, _ phone: ExportPlan.Device, ready: Bool) {
         var plan = exportAfterPack[id] ?? ExportPlan(sign: defaultExportSign(), devices: [])

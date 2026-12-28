@@ -1485,7 +1485,7 @@
   "install.login.title": "Signer avec l’identifiant Apple",
   "install.login.note": "Connectez-vous une fois avec votre identifiant Apple (un compte gratuit suffit) ; il sert ensuite pour signer et renouveler. Le mot de passe n’est envoyé qu’à Apple et S2Arm ne le conserve pas.",
   "install.login.intro": "Connectez-vous une fois : ce compte servira à signer et à renouveler ; un compte gratuit suffit",
-  "install.login.privacy": "Le mot de passe n’est envoyé qu’à Apple ; S2Arm ne le conserve pas",
+  "install.login.privacy": "Mot de passe envoyé à Apple uniquement, jamais conservé",
   "install.login.email": "Identifiant Apple (e-mail)",
   "install.login.password": "Mot de passe",
   "install.login.signIn": "Se connecter",
@@ -1561,6 +1561,7 @@
   "confirm.alternate.exportNewPackage": "Exporter la nouvelle version"
  },
  "text": {
+  "找 iPhone": "Recherche de l’iPhone",
   "S2Arm 正在 {0} 上运行": "S2Arm est en cours d'exécution sur l'{0}",
   "会撤掉一张已有的开发证书": "Un certificat de développement existant sera révoqué",
   "会顶掉手机上的另一个 App": "Cela remplacera une autre app sur l'appareil",
@@ -4870,6 +4871,20 @@
   "耳机虚拟环绕": "Surround virtuel pour casque",
   "仅设备类型 = 耳机时生效：游戏按 5.1 输出，经双耳渲染折回两声道；没开时游戏按立体声输出": "Avec un casque : ramène le 5.1 du jeu à deux canaux en binaural ; désactivé, stéréo",
   "诊断局（下一局）": "Session de diagnostic (la prochaine)",
-  "仅下一局启用，问题发生后停留至少 3 分钟再导出诊断，运行速度可能降低": "Pour la prochaine session seulement. Restez au moins 3 minutes sur le problème avant d’exporter le diagnostic. Le jeu peut ralentir"
+  "仅下一局启用，问题发生后停留至少 3 分钟再导出诊断，运行速度可能降低": "Pour la prochaine session seulement. Restez au moins 3 minutes sur le problème avant d’exporter le diagnostic. Le jeu peut ralentir",
+  "{1} 的存档没有备份成功，{0} 上的东西都还没删。": "La sauvegarde de {1} n’a pas été copiée. Rien n’a été supprimé sur l’{0}.",
+  "备份存档到这台电脑": "Copie des sauvegardes sur cet ordinateur",
+  "没能从 {0} 上删掉 S2Arm：确认它连着、已解锁，再试一次。": "Impossible de supprimer S2Arm de l’{0}. Vérifiez qu’il est connecté et déverrouillé, puis réessayez.",
+  "删除手机上的 S2Arm": "Suppression de S2Arm sur l’appareil",
+  "删除 Apple TV 上的 S2Arm": "Suppression de S2Arm sur l’Apple TV",
+  "从清单移除": "Retrait de la liste",
+  "先在 {0} 上退出 S2Arm，再删。": "Quittez S2Arm sur l’{0}, puis supprimez-le.",
+  "要移除的这台 {0} 没连着：连上它再试。": "Cet {0} n’est pas connecté. Connectez-le et réessayez.",
+  "要移除的这台 Apple TV 没连着：连上它再试。": "Cette Apple TV est injoignable. Connectez-la et réessayez.",
+  "读不出这台 {0} 上有哪些游戏，什么都没删：确认它连着、已解锁，再试一次。": "Impossible de lire les jeux de cet {0}, rien n’a été supprimé. Vérifiez qu’il est connecté et déverrouillé, puis réessayez.",
+  "找 Apple TV": "Recherche de l’Apple TV",
+  "读不出这台 Apple TV 上装了哪些 App：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de lire les apps de cette Apple TV. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez.",
+  "没能从 Apple TV 上删掉 S2Arm：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de supprimer S2Arm de l’Apple TV. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez.",
+  "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de lire les jeux de cette Apple TV, rien n’a été supprimé. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez."
  }
 }

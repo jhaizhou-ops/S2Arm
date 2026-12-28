@@ -11794,5 +11794,61 @@
  {
   "source": "手机上装着同一个包名、别的签名的 {0}，装不上。先打开它在 App 里备份存档，再从手机设置里卸载那个版本，然后点「重新发送」。",
   "en": "The phone already has {0} with the same package name but a different signature, so it can't be installed. Open it and back up your saves in the app, uninstall that version from the phone's Settings, then click Send again."
+ },
+ {
+  "source": "{1} 的存档没有备份成功，{0} 上的东西都还没删。",
+  "en": "{1}’s save wasn’t backed up. Nothing on the {0} was deleted."
+ },
+ {
+  "source": "备份存档到这台电脑",
+  "en": "Backing up saves to this computer"
+ },
+ {
+  "source": "没能从 {0} 上删掉 S2Arm：确认它连着、已解锁，再试一次。",
+  "en": "Couldn’t delete S2Arm from the {0}. Make sure it’s connected and unlocked, then try again."
+ },
+ {
+  "source": "删除手机上的 S2Arm",
+  "en": "Deleting S2Arm from the device"
+ },
+ {
+  "source": "删除 Apple TV 上的 S2Arm",
+  "en": "Deleting S2Arm from the Apple TV"
+ },
+ {
+  "source": "从清单移除",
+  "en": "Removing it from the list"
+ },
+ {
+  "source": "先在 {0} 上退出 S2Arm，再删。",
+  "en": "Quit S2Arm on the {0}, then delete it."
+ },
+ {
+  "source": "要移除的这台 {0} 没连着：连上它再试。",
+  "en": "This {0} isn’t connected. Connect it and try again."
+ },
+ {
+  "source": "要移除的这台 Apple TV 没连着：连上它再试。",
+  "en": "This Apple TV isn’t reachable. Connect to it and try again."
+ },
+ {
+  "source": "读不出这台 {0} 上有哪些游戏，什么都没删：确认它连着、已解锁，再试一次。",
+  "en": "Couldn’t read the games on this {0}, so nothing was deleted. Make sure it’s connected and unlocked, then try again."
+ },
+ {
+  "source": "找 Apple TV",
+  "en": "Looking for the Apple TV"
+ },
+ {
+  "source": "读不出这台 Apple TV 上装了哪些 App：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t read the apps on this Apple TV. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "没能从 Apple TV 上删掉 S2Arm：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t delete S2Arm from the Apple TV. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t read the games on this Apple TV, so nothing was deleted. Make sure it’s on and on the same network as this computer, then try again."
  }
 ]

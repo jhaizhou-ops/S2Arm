@@ -22,19 +22,21 @@ extension S2ArmLauncherModel {
         Task { await loadPhoneOverview(probe: probe); backgroundReads -= 1 }
     }
 
-    /// 页顶切换器的一项：iPhone 和安卓手机排在同一张单子里
+    /// 页顶切换器的一项：iPhone、安卓手机、Apple TV 排在同一张单子里
     enum ConsoleDevice: Equatable {
-        case iphone(String), android(String)
-        var key: String { switch self { case .iphone(let id): return "ios:" + id; case .android(let id): return "android:" + id } }
+        case iphone(String), android(String), appleTV(String)
+        var key: String { switch self { case .iphone(let id): return "ios:" + id; case .android(let id): return "android:" + id; case .appleTV(let id): return "tv:" + id } }
         init?(key: String) {
             if key.hasPrefix("ios:") { self = .iphone(String(key.dropFirst(4))) }
             else if key.hasPrefix("android:") { self = .android(String(key.dropFirst(8))) }
+            else if key.hasPrefix("tv:") { self = .appleTV(String(key.dropFirst(3))) }
             else { return nil }
         }
     }
 
     /// 此刻页顶写着的那台
     var consoleCurrent: ConsoleDevice? {
+        if consoleShowsTV { return (consoleTV?["id"] as? String).map(ConsoleDevice.appleTV) }
         if consoleShowsAndroid { return (consoleAndroidPhone?["serial"] as? String).map(ConsoleDevice.android) }
         return consolePhone.map { .iphone($0.device) }
     }
@@ -46,11 +48,15 @@ extension S2ArmLauncherModel {
         case .iphone(let id):   // 换了一台：现查它装了哪些 S2Arm
             consolePlatform = .iphone
             if id != consolePhone?.device { consoleSelection = []; consoleSeeded = [] }   // 上一台 iPhone 勾的不带到这一台；只是从 Android 切回来就留着
-            consoleDevice = id; consoleRechoose = false; consoleChooseError = nil
+            consoleDevice = id; consoleChooseError = nil
             seedConsoleSelection(); refreshPhoneOverview(probe: true)
         case .android(let serial):
             consolePlatform = .android
             androidPhoneChoice = serial
+        case .appleTV(let id):
+            if id != consoleTV?["id"] as? String { consoleTVSelection = []; tvBackupFailure = nil }
+            consolePlatform = .appleTV
+            consoleTVChoice = id
         }
     }
 
@@ -97,6 +103,7 @@ extension S2ArmLauncherModel {
                 if let new = consoleAndroidPhones.compactMap({ $0["serial"] as? String }).first(where: { !serials.contains($0) }) { androidPhoneChoice = new }
             }
             if consoleAndroidSerial != nil { consoleArrived = nil }
+        case .appleTV: consoleArrived = nil   // 电视不用数据线
         }
     }
 
@@ -122,7 +129,7 @@ extension S2ArmLauncherModel {
             seedConsoleSelection()
         } catch { NSLog("S2Arm phoneOverview: %@", String(describing: error)) }
         if probe, android || consoleArrived == .android || adbPresent() { await refreshAndroidPhones(games: true) }   // 现查连着谁时安卓手机（adb）一起查：总控台有任一手机就出；没有 adb 不问（不触发下载）
-        if probe { settleArrival(online: online, serials: serials) }
+        if probe { loadAppleTVs(); settleArrival(online: online, serials: serials) }
     }
 
     /// 介绍卡「连上 iPhone 开始」（11-19 自签走查结构 5：从连着的手机上实际装了什么出发）：先现查连着的手机（probe）；
@@ -184,7 +191,6 @@ extension S2ArmLauncherModel {
             var retry: (() -> Void)?
             do {
                 try await self.provider.phoneChooseApp(device: device, bundleId: bundleId)
-                self.consoleRechoose = false
                 if let p = self.pushChoice, p.device == device { retry = p.retry; self.pushChoice = nil }
             } catch { self.consoleChooseError = error.localizedDescription }
             self.consoleChoosing = nil

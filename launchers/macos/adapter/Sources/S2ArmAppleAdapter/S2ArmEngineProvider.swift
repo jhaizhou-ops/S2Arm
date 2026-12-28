@@ -251,9 +251,9 @@ public final class S2ArmEngineProvider: EngineProvider {
         try await client.perform("tvExport", extra: ["gameId": gameId], events: events).result
     }
 
-    /// 电视存档自动备份一轮（tvSaveBackup 作业）：没连电视不算错（state = unreachable）。
-    public func appleTVSaveBackup() async throws -> [String: Any] {
-        try await client.perform("tvSaveBackup").result
+    /// 电视存档自动备份一轮（tvSaveBackup 作业）：没连电视不算错（state = unreachable）。device = 只备份这一台
+    public func appleTVSaveBackup(device: String? = nil) async throws -> [String: Any] {
+        try await client.perform("tvSaveBackup", extra: device.map { ["device": $0] } ?? [:]).result
     }
 
     /// 打 iPhone 包的目标设备探测（targetDevice 作业）：connected / models / osChoices；quick 只给静态机型表、不读设备。
@@ -323,8 +323,8 @@ public final class S2ArmEngineProvider: EngineProvider {
     public func signModeSet(_ mode: String) async throws -> String { try await installer.signModeSet(mode) }
     public func diagCodeSet(_ code: String) async throws -> String { try await installer.diagCodeSet(code) }
     public func layoutSet(_ layout: String?, gameId: String? = nil) async throws -> String { try await installer.layoutSet(layout, gameId: gameId) }
-    public func appleLogin(account: String, password: String, events: EventSink = .discard) async throws -> AppleAccount {
-        try await installer.appleLogin(account: account, password: password, events: events)
+    public func appleLogin(account: String, password: String, keepSelected: Bool = false, events: EventSink = .discard) async throws -> AppleAccount {
+        try await installer.appleLogin(account: account, password: password, keepSelected: keepSelected, events: events)
     }
     public func appleAccount() async throws -> AppleAccount { try await installer.appleAccount() }
     public func skipPush(_ gameId: String, taskId: String) throws { try installer.skipPush(gameId, taskId: taskId) }

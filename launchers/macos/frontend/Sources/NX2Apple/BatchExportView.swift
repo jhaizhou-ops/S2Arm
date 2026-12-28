@@ -24,7 +24,7 @@ struct BatchExportView: View {
     var body: some View {
         let cells = model.batchCells(), rows = shown(cells)
         GeometryReader { area in
-            let wide = area.size.width >= Self.twoColumns, columns = Columns(area.size.width)
+            let wide = area.size.width >= Self.twoColumns, columns = Columns(area.size.width, roomy: loc.lang.code.hasPrefix("zh"))
             VStack(spacing: 0) {
                 if wide {
                     VStack(alignment: .leading, spacing: LauncherTheme.Space.page) {
@@ -208,8 +208,9 @@ struct BatchExportView: View {
     /// 勾选框那几栏的宽。平台名只写在表头，下面每一格和它左缘对齐
     struct Columns {
         var rebuild: CGFloat = 116, platforms: [ExportPlatform: CGFloat] = [.ios: 104, .tvos: 112, .android: 152, .mac: 84]
-        init(_ width: CGFloat) {
-            if width < BatchExportView.twoColumns { rebuild = 96; platforms = [.ios: 88, .tvos: 100, .android: 128, .mac: 60] }
+        /// `roomy`：中文的状态短，间距照设计稿；其他语言在一般大小的窗口就收窄，留给游戏名和状态
+        init(_ width: CGFloat, roomy: Bool) {
+            if width < BatchExportView.twoColumns + (roomy ? 0 : 240) { rebuild = 96; platforms = [.ios: 88, .tvos: 100, .android: 128, .mac: 60] }
         }
     }
 
@@ -297,9 +298,9 @@ struct BatchExportView: View {
                 .frame(width: 70, height: 40).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 Text(row.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).launcherTooltip(row.name)
-                HStack(spacing: LauncherTheme.Space.info) {
+                HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.info) {
                     if let symbol = note.symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).accessibilityHidden(true) }
-                    Text(note.text).font(LauncherTheme.TypeStyle.caption).lineLimit(1)
+                    Text(note.text).font(LauncherTheme.TypeStyle.caption).lineLimit(2)
                 }
                 .foregroundStyle(note.color).launcherTooltip(note.text)
             }

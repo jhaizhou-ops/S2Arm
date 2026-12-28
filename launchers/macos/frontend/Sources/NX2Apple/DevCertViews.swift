@@ -113,6 +113,7 @@ struct SignChoiceList: View {
 /// 设置「一键装到 iPhone」里的签名方式
 struct DevCertRow: View {
     @ObservedObject var model: S2ArmLauncherModel
+    var host = "settings"
     @EnvironmentObject var loc: Localizer
 
     var body: some View {
@@ -126,7 +127,7 @@ struct DevCertRow: View {
                 .launcherGroupLine()
                 Text(loc.t("s2arm.env.identity.detail")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
             }
-            SignChoiceList(model: model, selection: selection, id: "export.sign", host: "settings") {
+            SignChoiceList(model: model, selection: selection, id: "export.sign", host: host) {
                 model.setSignChoice($0 == "devCert" ? "certificate" : $0 == "none" ? "external" : "apple")
             }
         }

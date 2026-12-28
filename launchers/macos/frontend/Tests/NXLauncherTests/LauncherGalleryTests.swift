@@ -264,6 +264,10 @@ import S2ArmAppleAdapter
             m.openTasks(kind: .install)
             try await show("R31-device-" + tag, fixture, size: size, page)
         }
+        m.showTaskPage(.pack)
+        XCTAssertEqual(m.selectedTask(m.tasks)?.kind, .export, "换到出包，右边也换过去")
+        m.showTaskPage(.device)
+        XCTAssertEqual(m.selectedTask(m.tasks)?.page, .device, "换到装置，右边也换过去")
         for wait in [JobWait.Reason.unlock, .reconnect] {
             m.phoneSession?.wait = JobWait(reason: wait, until: Date().addingTimeInterval(118))
             try await show("R31-wait-\(wait.rawValue)", fixture, size: narrow, page)
@@ -570,9 +574,79 @@ import S2ArmAppleAdapter
         try await console("R02-X03-console-help", CGSize(width: 1440, height: 1200), latest)
     }
 
-    static func device(_ id: String, _ name: String, installed: Bool = true, by: PhoneOverview.InstalledBy = .launcher, online: String? = "usb") -> PhoneOverview.Phone {
+    /// N20 签署管理的每一步、N27 总控台里的 Apple TV、设置里各设备的签署
+    func testSigningAndTVFitInEveryLanguage() async throws {
+        let fixture = try SettingsFixture()
+        defer { fixture.remove() }
+        let m = fixture.model, info = DeviceSigningTests.phone
+        try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true]), Self.game("fixture-1", "示例赛车", ["appleTvReady": true]), Self.game("fixture-2", "示例游戏三"), Self.game("fixture-3", "示例游戏四")])
+        fixture.runner.overrides["devCert"] = ["imported": true, "active": true, "cert": Self.cert]
+        let iphone = TaskDevice(id: "P1", name: "我的 iPhone", kind: "iPhone"), tv = TaskDevice(id: "T1", name: "客厅 Apple TV", kind: "Apple TV")
+        let two: [PhoneOverview.Candidate] = [.init(bundleId: "a", team: "A", byThisLauncher: true, identityTeam: nil), .init(bundleId: "b", team: "B", byThisLauncher: false, identityTeam: nil)]
+        var one = Self.device("P1", "我的 iPhone", candidates: two)
+        one.signing = SigningBrief(result: ["mode": "appleId", "account": "player@example.com", "team": "ABCDE12345", "teamName": "示例团队"])
+        m.phoneOverview = PhoneOverview(phones: [one])
+        func sheet(_ name: String, _ device: TaskDevice, _ result: [String: Any]) async throws {
+            fixture.runner.overrides["signingInfo"] = result
+            try await show(name, fixture) { AnyView(DeviceSigningSheet(model: m, target: SigningTarget(device: device, host: "main"))) }
+        }
+        try await sheet("R20-01-signing", iphone, info)
+        try await sheet("R20-02-signing-one-team", iphone, info.merging(["teams": [["id": "ABCDE12345", "name": "示例团队", "free": true]]]) { $1 })
+        try await sheet("R20-03-signing-expired", iphone, info.merging(["teams": [[String: Any]](), "problem": "apple_session_expired"]) { $1 })
+        m.phoneOverview = PhoneOverview(phones: [Self.device("P1", "我的 iPhone", installed: false, online: nil)])
+        try await sheet("R20-04-signing-new-phone", iphone, ["mode": "appleId", "teams": [[String: Any]](), "apps": [[String: Any]](), "certs": [[String: Any]]()])
+        m.phoneOverview = PhoneOverview(phones: [one])
+        try await sheet("R20-05-signing-tv", tv, DeviceSigningTests.tv)
+        func step(_ name: String, _ device: TaskDevice = iphone, _ result: [String: Any]? = nil, prepare: (DeviceSigningState) async throws -> Void = { _ in }, _ page: (DeviceSigningState) -> AnyView) async throws {
+            fixture.runner.overrides["signingInfo"] = result ?? info
+            let state = DeviceSigningState(model: m, target: SigningTarget(device: device, host: "main"))
+            state.load()
+            try await waitForUI { !state.loading }
+            try await prepare(state)
+            try await show(name, fixture) { page(state) }
+        }
+        try await step("R20-06-teams") { AnyView(SigningPickSheet(state: $0, certs: false)) }
+        try await step("R20-07-team-id", tv, DeviceSigningTests.tv) { AnyView(SigningTeamIDSheet(state: $0)) }
+        try await step("R20-08-move", prepare: { $0.draft?.team = "FGHIJ67890" }) { AnyView(SigningMoveSheet(state: $0)) }
+        let removal = { (s: DeviceSigningState) in AnyView(DeviceRemovalSheet(model: m, state: s)) }
+        try await step("R20-09-remove-device", prepare: { $0.ask(.device) }, removal)
+        try await step("R20-10-delete-app", prepare: { $0.ask(.app($0.draft!.apps[0])) }, removal)
+        fixture.runner.overrides["deviceForget"] = ["stayAt": 0.4, "event": ["current": "FIXTURE-1", "stageIndex": 2, "stageCount": 4, "done": 1, "total": 3]]
+        try await step("R20-11-removing", prepare: { s in s.ask(.device); s.uninstall = true; s.remove(); try await waitForUI { s.current == "FIXTURE-1" } }, removal)
+        fixture.runner.overrides["deviceForget"] = ["failCode": "save_backup_failed", "message": "x", "facts": ["gameId": "FIXTURE-1", "locked": true]]
+        try await step("R20-12-backup-failed", prepare: { s in s.ask(.device); s.uninstall = true; s.remove(); try await waitForUI { !s.removing } }, removal)
+
+        let row: [String: Any] = ["id": "T1", "name": "客厅 Apple TV", "online": true, "installed": true, "version": "0.8.5", "current": false, "teamName": "Example Studio", "backupAt": Date().timeIntervalSince1970 - 720,
+                                  "expiresAtEstimate": Date().timeIntervalSince1970 + 200 * 86400, "games": [["gameId": "FIXTURE", "matchesLibrary": true], ["gameId": "FIXTURE-1", "matchesLibrary": false]]]
+        fixture.runner.overrides["tvDevices"] = ["devices": [row]]
+        fixture.runner.overrides["phoneOverview"] = ["phones": [[String: Any]]()]
+        func console(_ name: String, _ size: CGSize, open: Bool = false) async throws {
+            try await show(name, fixture, size: size, act: { window in
+                m.selectedID = S2ArmLauncherModel.consoleID
+                m.gamepad.focus("card." + S2ArmLauncherModel.consoleID)
+                try await waitForUI { m.gamepad.focusedID == "card." + S2ArmLauncherModel.consoleID }
+                m.phoneOverview = PhoneOverview(phones: open ? [one] : [])
+                m.appleTVs = [row]; m.consoleTVSelection = ["FIXTURE-1", "FIXTURE-2"]
+                m.switchConsole(to: open ? .iphone("P1") : .appleTV("T1"))
+                try await settledUI(window, fixture.navigation, m.gamepad)
+                if open {
+                    m.gamepad.focus("console.phonePicker"); m.gamepad.handle(.confirm)
+                    try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
+                }
+            }, { AnyView(LauncherView(model: m, brand: "S2ARM")) })
+        }
+        try await console("R20-13-console-tv", CGSize(width: 1440, height: 900))
+        try await console("R20-14-console-tv-narrow", CGSize(width: 800, height: 900))
+        m.phoneOverview = PhoneOverview(phones: [one])
+        try await console("R20-15-console-switch", CGSize(width: 1440, height: 900), open: true)
+        fixture.runner.overrides["phoneOverview"] = nil
+        try await show("R20-16-settings", fixture, act: { _ in m.phoneOverview = PhoneOverview(phones: [one]); m.appleTVs = [row]; fixture.navigation.focus("settings.tab.iphone"); fixture.navigation.handle(.confirm) }) { AnyView(EnvironmentView(model: m)) }
+        try await show("R20-17-settings-default", fixture) { AnyView(DefaultSigningSheet(model: m)) }
+    }
+
+    static func device(_ id: String, _ name: String, installed: Bool = true, by: PhoneOverview.InstalledBy = .launcher, online: String? = "usb", candidates: [PhoneOverview.Candidate] = []) -> PhoneOverview.Phone {
         .init(device: id, name: name, installed: installed, shellCurrent: true, bundleId: "io.s2arm.games.teamfixa", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some(online),
-              lastSeen: nil, signMode: .appleId, games: [], installedBy: by, actions: [], needsChoice: false, candidates: [])
+              lastSeen: nil, signMode: .appleId, games: [], installedBy: by, actions: [], needsChoice: false, candidates: candidates)
     }
 
     /// 出包页两个用例共用的起点（12-26 从一个用例拆成两个：一个用例 138 张图、单独 52 秒，门禁按用例分进程并行时一个进程独长）。

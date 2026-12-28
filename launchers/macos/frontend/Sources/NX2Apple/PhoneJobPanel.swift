@@ -334,9 +334,14 @@ struct PhoneJobPanel: View {
                 }
                 // 装到 iPhone / 更新没走成（没连手机、签不上…）：换另一条路——导出自签包，不连手机也能一步走完
                 if !exporting, session.kind == .install || session.kind == .installUpdate {
+                    if session.kind == .installUpdate, let device = session.device {   // 换个账号、证书再更新，或改成自签
+                        Button(loc.t("sign.title"), icon: "signature") { model.openSigning(device, host: "main") }
+                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("phone.signing")
+                    } else {
                     Button { model.switchToSelfSign(session, language: language) } label: { Label(loc.t("s2arm.phoneFailed.selfSign"), systemImage: "signature") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.phoneBusy).controllerID("phone.switchExport")
                         .launcherTooltip(t("phone.switch_export.tip"))
+                    }
                 }
                 CopyReportButton(model: model, gameID: session.gameID, operations: [session.kind.rawValue], fallback: session.message)
             }

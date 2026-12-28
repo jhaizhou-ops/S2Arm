@@ -194,7 +194,7 @@ struct TaskPage: View {
                 LauncherTabs(options: pages.map { ($0.rawValue, loc.t("task.tab." + $0.rawValue)) }, selection: page.rawValue, idPrefix: "tasks.tab.",
                              symbols: ["pack": "shippingbox", "device": "iphone"],
                              counts: Dictionary(uniqueKeysWithValues: pages.map { p in (p.rawValue, all.filter { $0.page == p }.count) }),
-                             alerts: Set(pages.filter { p in all.contains { $0.page == p && $0.state == .failed } }.map(\.rawValue))) { model.taskPage = LauncherTask.Page(rawValue: $0) ?? .pack }
+                             alerts: Set(pages.filter { p in all.contains { $0.page == p && $0.state == .failed } }.map(\.rawValue))) { model.showTaskPage(LauncherTask.Page(rawValue: $0) ?? .pack) }
             }
             LauncherScroll {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {

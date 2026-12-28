@@ -52,7 +52,8 @@ class DevicesTest(TvCase):
     def test_devices_job_lists_only_tvs(self):
         with self.listed([PHONE, TV]):
             rows = tvos.devices_job(self.c)["devices"]
-        self.assertEqual(rows, [dict(id="TV-ID", udid="TV-UDID", name="客厅", model="AppleTV14,1", os="26.1", kind="appleTV", online=True, free=None, games=[])])
+        self.assertEqual(rows, [dict(id="TV-ID", udid="TV-UDID", name="客厅", model="AppleTV14,1", os="26.1", kind="appleTV", online=True, free=None, games=[],
+                                     installed=False, version="", current=False, expiresAtEstimate=None, team=None, teamName="", backupAt=None, pending=False)])
 
     def test_devices_job_tells_what_this_mac_installed(self):
         """只认这台电脑的安装记录：装的是现在这一包 → matchesLibrary；包重出过 / 没了 → 对不上；只推了程序、没推资源的不算装过"""

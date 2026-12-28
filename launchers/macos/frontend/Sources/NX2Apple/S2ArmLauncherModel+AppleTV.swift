@@ -133,3 +133,56 @@ extension S2ArmLauncherModel {
         catch { NSLog("S2Arm：Apple TV 存档自动备份这一轮没成：%@", error.localizedDescription); return nil }
     }
 }
+
+// MARK: 总控台里的 Apple TV
+extension S2ArmLauncherModel {
+    /// 这一页给不给电视：玩家切过来的，或只有电视、没有手机
+    var consoleShowsTV: Bool {
+        guard !appleTVs.isEmpty else { return false }
+        return consolePlatform.map { $0 == .appleTV } ?? (phoneOverview?.phones.isEmpty != false && consoleAndroidPhones.isEmpty)
+    }
+    var consoleTV: [String: Any]? { appleTVs.first { $0["id"] as? String == consoleTVChoice } ?? appleTVs.first { $0["id"] as? String == preferredAppleTV } }
+
+    static func tvDevice(_ row: [String: Any]) -> TaskDevice {
+        TaskDevice(id: row["id"] as? String ?? "", name: (row["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Apple TV", kind: "Apple TV")
+    }
+
+    /// 问过、没连上；还没问过不算
+    func deviceOffline(_ target: SigningTarget) -> Bool {
+        if target.tv { return appleTVs.first { $0["id"] as? String == target.id }?["online"] as? Bool == false }
+        if case .some(.none) = phoneOverview?.phones.first(where: { $0.device == target.id })?.online { return true }
+        return false
+    }
+
+    enum TVGameState { case latest, old, notSent }
+    /// 电视上每一款和游戏库里的是不是同一份（作业 tvDevices 的 games）
+    static func tvGames(_ row: [String: Any]) -> [String: TVGameState] {
+        Dictionary((row["games"] as? [[String: Any]] ?? []).compactMap { g in
+            (g["gameId"] as? String).map { ($0.uppercased(), g["matchesLibrary"] as? Bool == true ? .latest : .old) }
+        }, uniquingKeysWith: { a, _ in a })
+    }
+    /// 这款在这台电视上正在做、排着、上次没成
+    func tvTask(_ gameID: String, on device: String) -> LauncherTask? {
+        tasks.last { $0.kind == .installTV && $0.gameID?.uppercased() == gameID.uppercased() && $0.device?.id == device && ($0.state.live || $0.state == .failed) }
+    }
+
+    /// 更新电视上的 S2Arm：和一款游戏一起装，挑已经在电视上、包也在的那款（资源没变就不重传）
+    func tvShellGame(_ row: [String: Any]) -> GameSummary? {
+        let on = Self.tvGames(row)
+        return games.first { $0.appleTvReady && on[$0.id.uppercased()] == .latest } ?? games.first { $0.appleTvReady && on[$0.id.uppercased()] != nil }
+    }
+
+    /// 「立即备份」：只备份这一台
+    func backupTV(_ device: String) {
+        guard tvBackingUp == nil else { return }
+        tvBackingUp = device; tvBackupFailure = nil
+        Task { @MainActor in
+            do {
+                let state = try await provider.appleTVSaveBackup(device: device)["state"] as? String
+                if state == "unreachable" { tvBackupFailure = "console.tv.backup.unreachable" } else if state == "partial" { tvBackupFailure = "console.tv.backup.partial" }
+            } catch { tvBackupFailure = error.localizedDescription }
+            tvBackingUp = nil
+            loadAppleTVs()
+        }
+    }
+}

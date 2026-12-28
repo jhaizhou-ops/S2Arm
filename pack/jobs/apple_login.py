@@ -18,7 +18,7 @@
   请求带 reportCooldown（Mac 登录面板）：冷却没过就不等、不连苹果，直接回 {account: None, wait: 还要等几秒}，由玩家倒数完自己再按。
 作业 appleAccount：当前登录的账号 → {account, team, teamName}；没登录 → {account: None}。
 通用壳开关关着（0.6.0 前缺省）两个作业都只回 {enabled: False}，什么都不做。"""
-import json, os, re, subprocess, threading, time
+import json, os, re, subprocess, sys, threading, time
 from pathlib import Path
 
 from core import Failure, make_dirs
@@ -125,6 +125,16 @@ def _account_result(c, W):
     return dict(got, enabled=True) if got else dict(account=None, team=None, teamName="", enabled=True)
 
 
+def _select_again(exe, W, before, account):
+    """只给某一台设备登录的账号（请求带 keepSelected）：登录会把它选成大家共用的那个，选回原来的。没选回去不算登录失败，记一笔"""
+    if not before or before.lower() == account.lower():
+        return
+    try:
+        subprocess.run([exe, "account", "switch", before], capture_output=True, timeout=60, env=W.impactor.plume_env())
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[s2a] 没选回原来的 Apple ID：{e}", file=sys.stderr)
+
+
 def _run_login(c, exe, account, password, W):
     """起一次 plumesign account login，驱动验证码交互。返回 (returncode, 已抹密码的输出, repeat, sms_sent, 最近一次验证码提示原文)。"""
     c.begin(SAY_SIGN_IN, 1, 1, key="appleLogin")
@@ -201,6 +211,7 @@ def login(c):
         raise Failure("这个 S2Arm 安装包里缺登录要用的组件，请重新下载安装 S2Arm。", code="job_failed", internal="plumesign 不在随包目录 / S2A_PLUMESIGN / PATH")  # 非玩家句（internal 只进诊断）
     if c.r.get("reportCooldown") and (left := _cool_left(c)):
         return dict(account=None, team=None, teamName="", enabled=True, wait=left)
+    before = W.impactor.selected_account() if c.r.get("keepSelected") else None
     _cool_wait(c)
     c.check()   # 等冷却时取消了：照作业取消收尾，不连苹果
     try:
@@ -212,7 +223,9 @@ def login(c):
     log.write_text(text, encoding="utf-8")   # plumesign 不回显密码，正文只有它的提示与报错
     if rc == 0 and LOGIN_OK in text:
         _cool_after(c, None)
-        return _account_result(c, W)
+        got = _account_result(c, W)
+        _select_again(exe, W, before, account)
+        return got
     _cool_after(c, None if repeat or REPEAT in text else _classify(text))
     if repeat or REPEAT in text:
         raise Failure(SAY_2FA_REPEAT, code="login_identity_rejected", internal=prompt.strip()[-300:] if repeat else text.strip().splitlines()[-1][-300:])

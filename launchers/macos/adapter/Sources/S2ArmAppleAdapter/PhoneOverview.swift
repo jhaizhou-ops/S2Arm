@@ -79,6 +79,9 @@ public struct PhoneOverview: Equatable {
         public var version: String = ""
         /// 能装回的上一版（作业 previousVersion）；没有为 nil，有、但读不出版本号为空串
         public var previousVersion: String? = nil
+        /// 这台自己的签署设置（作业 signing，signing.brief）；旧作业层不带 = nil
+        public var signing: SigningBrief? = nil
+
         /// 宿主探测失败的实际原因；不能将暂时无法读取当成未安装。
         public var liveContainerProbeError: String? = nil
         /// 这台的 S2Arm 有没有导入签名证书：作业直给的 > 候选里同包名那一个 > 不知道（nil）
@@ -94,7 +97,7 @@ public struct PhoneOverview: Equatable {
             self.needsChoice = needsChoice; self.candidates = candidates
         }
     }
-    public let phones: [Phone]
+    public var phones: [Phone]
 
     public init(phones: [Phone]) { self.phones = phones }
 
@@ -127,6 +130,7 @@ public struct PhoneOverview: Equatable {
             phone.sameAccount = p["sameAccount"] as? Bool == true
             phone.version = p["version"] as? String ?? ""
             phone.previousVersion = p["previousVersion"] as? String
+            phone.signing = SigningBrief(result: p["signing"])
             phone.liveContainerProbeError = p["liveContainerProbeError"] as? String
             return phone
         }
