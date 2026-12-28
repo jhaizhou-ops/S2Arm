@@ -2214,6 +2214,12 @@ import S2ArmAppleAdapter
             let txt = { (id: String) in BackendText.launcherText(id, language: code) }
             XCTAssertEqual(LauncherView.sgradeUpgradingTitle(0.379, txt), language == .zh ? "正在升级 37%" : "Upgrading 37%")
             XCTAssertEqual(LauncherView.sgradeUpgradingTitle(nil, txt), language == .zh ? "正在升级…" : "Upgrading…")
+            let widths = Set(([nil] + (0...100).map { Double($0) / 100 }).map { p in
+                NSHostingView(rootView: Button {} label: {
+                    HeroPercentLabel(title: LauncherView.sgradeUpgradingTitle(p, txt), widest: LauncherView.sgradeUpgradingTitle(0.88, txt), symbol: "play.fill")
+                }.buttonStyle(ConsolePlayButtonStyle(working: true))).fittingSize.width
+            })
+            XCTAssertEqual(widths.count, 1, "百分比怎么跳，按钮都一样宽：\(widths)")
         }
         for (name, p) in [("0", 0.0), ("37", 0.37), ("100", 1.0), ("wait", -1.0)] as [(String, Double)] {
             let progress: Double? = p < 0 ? nil : p

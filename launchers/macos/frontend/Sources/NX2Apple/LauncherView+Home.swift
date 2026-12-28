@@ -438,8 +438,12 @@ extension LauncherView {
                 .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(2)
                 .controllerID("hero.unqueue").controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         } else {
-            Button { homePrimary(game) } label: { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
-                .controllerButtonStyle(ConsolePlayButtonStyle(working: model.sgradeUpgrading(game.id) && !model.sgradeQueued(game.id))).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
+            let working = model.sgradeUpgrading(game.id) && !model.sgradeQueued(game.id)
+            Button { homePrimary(game) } label: {
+                if working { HeroPercentLabel(title: homePrimaryTitle(game), widest: Self.sgradeUpgradingTitle(0.88, txt), symbol: homePrimarySymbol(game)) }
+                else { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
+            }
+                .controllerButtonStyle(ConsolePlayButtonStyle(working: working)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
                 .disabled(homePrimaryBlocked(game))
                 .busyHint(model, disabled: homeSideBlocked(game))
                 .keyboardShortcut(.return, modifiers: [])

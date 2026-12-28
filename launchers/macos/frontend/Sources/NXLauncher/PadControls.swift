@@ -304,12 +304,17 @@ private struct PadControlModifier: ViewModifier {
             content.launcherSystemFocusRingHidden()
         }
     }
-    /// 输入框由 CursorArea 换，滑杆自己换
+    /// 按钮的游标由系统管（15 起）：控件自己重画（百分比在跳）时也不会闪回箭头。输入框由 CursorArea 换，滑杆自己换
+    private var systemCursor: Bool { if #available(macOS 15.0, *) { keyboardRing && !editsText && !shortcutOnly } else { false } }
     @ViewBuilder private func cursor<V: View>(_ view: V) -> some View {
-        if keyboardRing, !editsText, !shortcutOnly { view.launcherHandCursor(enabled) } else { view }
+        if #available(macOS 15.0, *), systemCursor {
+            view.launcherHandCursor(enabled).overlay {   // 置灰的控件自己设的游标系统不认：上面盖一层没置灰的透明区来设
+                if !enabled { Color.clear.contentShape(Rectangle()).pointerStyle(.launcherNotAllowed).environment(\.isEnabled, true).accessibilityHidden(true) }
+            }
+        } else if keyboardRing, !editsText, !shortcutOnly { view.launcherHandCursor(enabled) } else { view }
     }
     func body(content: Content) -> some View {
-        cursor(focusStyled(content).environment(\.padToken, token)).background { if !enabled, !shortcutOnly { CursorArea(cursor: .operationNotAllowed) } else if editsText { CursorArea(cursor: .pointingHand) } }.background {
+        cursor(focusStyled(content).environment(\.padToken, token)).background { if !enabled, !shortcutOnly, !systemCursor { CursorArea(cursor: .operationNotAllowed) } else if editsText { CursorArea(cursor: .pointingHand) } }.background {
             if registry != nil {
                 PadControlFrame(registry: registry, id: explicitID ?? identifier ?? "control." + token.uuidString,
                     scope: scope, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred && !shortcutOnly, shortcuts: forcedShortcuts ?? shortcuts,
@@ -318,6 +323,13 @@ private struct PadControlModifier: ViewModifier {
             }
         }
     }
+}
+@available(macOS 15.0, *) extension PointerStyle {
+    /// 系统的「禁止」游标：SwiftUI 没有现成的，拿 AppKit 那张图
+    @MainActor fileprivate static let launcherNotAllowed: PointerStyle = {
+        let c = NSCursor.operationNotAllowed, size = c.image.size
+        return .image(Image(nsImage: c.image), hotSpot: UnitPoint(x: c.hotSpot.x / size.width, y: c.hotSpot.y / size.height))
+    }()
 }
 /// 系统不会替我们换的两种游标：置灰的控件换成「禁止」；输入框和按钮一样换成手指，点进去打字时还给系统的文字游标。
 /// 移开就还原。所有按钮、下拉、开关、输入框都经过 PadControlModifier，各页不用另写

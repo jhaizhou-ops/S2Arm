@@ -400,6 +400,16 @@ struct MoreMenuRowLabel: View {
     }
 }
 
+/// 写着百分比的按钮文字：数字等宽，按两位数留好位置，百分比怎么跳按钮都不伸缩
+struct HeroPercentLabel: View {
+    let title: String, widest: String, symbol: String
+    var body: some View {
+        Label {
+            Text(widest).hidden().accessibilityHidden(true).overlay(alignment: .leading) { Text(title).fixedSize() }.monospacedDigit()
+        } icon: { Image(systemName: symbol) }
+    }
+}
+
 /// 详情区「更新」按钮（0.6.4）：没做过 iPhone 版不出；做过、没有原因 → 灰色不可点「无需更新」；有原因 → 主色「更新这款」。
 ///   点了不二次确认、按钮当场变进度（不只标题栏）；同款正在出包 / 推送 / 在玩时置灰（作业层同一款不并行做）
 struct HeroUpdateButton: View {
@@ -413,9 +423,9 @@ struct HeroUpdateButton: View {
         let run = model.gameUpdate(game)
         if state != .hidden {
             if let run, run.running {
-                let p = run.progress.overall ?? run.progress.fraction
+                let p = run.progress.overall ?? run.progress.fraction, title = txt("update.hint.running")
                 Button {} label: {
-                    Label(txt("update.hint.running") + (p.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? ""), systemImage: "arrow.triangle.2.circlepath").launcherProcessing()
+                    HeroPercentLabel(title: title + (p.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? ""), widest: title + " 88%", symbol: "arrow.triangle.2.circlepath").launcherProcessing()
                 }
                 .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true)
                 .controllerID("hero.update").accessibilityIdentifier("hero.update.running")
