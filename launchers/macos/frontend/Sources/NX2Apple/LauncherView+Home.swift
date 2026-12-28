@@ -387,14 +387,30 @@ extension LauncherView {
     }
 
     private var homeFooter: some View {
-        HStack(spacing: 20) {
-            Label(loc.t("home.navigate"), systemImage: "dpad").font(LauncherTheme.TypeStyle.caption)
-            Spacer(minLength: 8)
-            homeHint(.rightTrigger, homeSelected.map(homePrimaryTitle) ?? loc.t("home.select"))
+        HStack(spacing: LauncherTheme.Space.section) {
+            Spacer(minLength: 0)
+            if let title = homeConfirmHint { homeHint(.primary, title) }
             homeHint(.back, loc.t("home.back"))
-            homeHint(.tertiary, loc.t("home.details"))
-        }.foregroundStyle(.secondary).padding(.horizontal, LauncherTheme.Metrics.libraryInset).frame(height: 48)
+            homeHint(.secondary, loc.t("home.hint.search"))
+            if homeSelected != nil { homeHint(.tertiary, loc.t("home.hint.menu")) }   // 总控台没有游戏菜单
+        }.padding(.horizontal, LauncherTheme.Metrics.libraryInset).frame(height: 48)
             .accessibilityIdentifier("home.controller-hints").controllerConnectedOnly()
+    }
+    /// 停在游戏卡片上按确认等于按主按钮（下面 onAction），提示就写按下去会做的事；停在别处写「确认」。主按钮按不了时没有这条。
+    ///   焦点框还没出来时，第一下按键先落回选中的卡片，同样算停在卡片上
+    private var homeConfirmHint: String? {
+        guard let game = homeSelected, !navigation.visible || navigation.focusedID == "card." + game.id else { return loc.t("home.hint.confirm") }
+        let queued = model.exportQueued(game.id)
+        if !queued, homePrimaryBlocked(game) { return nil }
+        return loc.t(Self.homeConfirmHintKey(game, queued: queued, busy: homeReturnSlot(game) != nil))
+    }
+    /// 顺序同 homePrimaryButton、homePrimaryTitle，字更短
+    static func homeConfirmHintKey(_ game: GameSummary, queued: Bool, busy: Bool) -> String {
+        if queued { return "home.queue.cancel" }
+        if busy { return "console.game.open" }
+        if game.playable { return "library.play" }
+        if game.iphoneReady { return renews(game) ? "console.do.renew" : "exportsheet.go" }
+        return "home.hint.build"
     }
     private func homeHint(_ shortcut: PadShortcut, _ title: String) -> some View {
         HomeControllerHint(presentation: navigation.presentation, shortcut: shortcut, title: title)
@@ -412,21 +428,24 @@ extension LauncherView {
     private func homeSideBlocked(_ game: GameSummary) -> Bool {
         homeReturnSlot(game) == nil && model.sideBusy && (model.sideHolds(game.id) || (game.playable && !model.canPlay(game.id)))
     }
+    private func homePrimaryBlocked(_ game: GameSummary) -> Bool {
+        model.cloudSyncing || model.sgradeUpgrading(game.id) || homeSideBlocked(game)
+    }
     /// 主按钮：排着队的款是次要样式的「取消排队」，其余是奶油色主动作
     @ViewBuilder private func homePrimaryButton(_ game: GameSummary) -> some View {
         if model.exportQueued(game.id) {
             Button { model.cancelQueuedExport(game.id) } label: { Label(loc.t("home.queue.cancel"), systemImage: "xmark") }
                 .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(2)
-                .controllerID("hero.unqueue").controllerShortcut(.rightTrigger)
+                .controllerID("hero.unqueue").controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         } else {
             Button { homePrimary(game) } label: { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
                 .controllerButtonStyle(ConsolePlayButtonStyle()).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
-                .disabled(model.cloudSyncing || model.sgradeUpgrading(game.id) || homeSideBlocked(game))
+                .disabled(homePrimaryBlocked(game))
                 .busyHint(model, disabled: homeSideBlocked(game))
                 .overlay(alignment: .bottom) { if model.sgradeUpgrading(game.id) { SGradeUpgradeBar(progress: model.sgradeProgress(game.id)).padding(.horizontal, 16).padding(.bottom, 4) } }
                 .keyboardShortcut(.return, modifiers: [])
                 .accessibilityLabel(homePrimaryTitle(game))
-                .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger)
+                .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         }
     }
     private func homePrimarySymbol(_ game: GameSummary) -> String {
@@ -517,10 +536,10 @@ extension LauncherView {
                 navigation.focus("home.group." + home.group.rawValue)
                 return true
             case .details: if let game = homeSelected { moreFor = game.id }; return true
-            // 左右移动就是选中；焦点所在的卡片按 A = 主操作（同 ZR）。提示列确认键统一显示 A，单只 Joy-Con 没有 ZR
+            // 左右移动就是选中；焦点所在的卡片按 A = 主操作（同 ZR）
             case .confirm:
                 if let game = homeSelected, navigation.focusedID == "card." + game.id { navigation.handle(.submit); return true }
-            case .search:
+            case .search, .filter:
                 navigation.focus("home.search")
                 navigation.activateFocused(); return true
             case .back:

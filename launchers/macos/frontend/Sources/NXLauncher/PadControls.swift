@@ -65,7 +65,7 @@ private struct PadRingRadiusKey: EnvironmentKey { static let defaultValue: CGFlo
 private struct PadRingOutsetKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct PadRingBoxKey: EnvironmentKey { static let defaultValue: PadRingBox? = nil }
 /// A operates the focused control; the right trigger submits the current page.
-/// Hints follow the primary player's controller family and face-button mapping.
+/// Hints follow the controller that was used last: its family, hold and face-button mapping.
 package enum PadShortcut: String, CaseIterable {
     case primary, back, secondary, tertiary, leftTrigger, rightTrigger
     /// 界面上显示的键：确认键（rightTrigger）一律显示 A——单只 Joy-Con 没有 ZR（11-16）。ZR / R2 / RT 照样能按，只是不画出来
@@ -90,6 +90,7 @@ package enum PadShortcut: String, CaseIterable {
 }
 private struct PadShortcutsKey: EnvironmentKey { static let defaultValue: [PadShortcut] = [] }
 private struct PadShortcutsRequireFocusKey: EnvironmentKey { static let defaultValue = false }
+private struct PadShortcutHintHiddenKey: EnvironmentKey { static let defaultValue = false }
 private struct PadRegistryKey: EnvironmentKey { static let defaultValue: (any PadControlRegistry)? = nil }
 private struct PadTokenKey: EnvironmentKey { static let defaultValue: UUID? = nil }
 private struct PadControlIDKey: EnvironmentKey { static let defaultValue: String? = nil }
@@ -105,6 +106,7 @@ extension EnvironmentValues {
     package var padControlScope: String { get { self[PadControlScopeKey.self] } set { self[PadControlScopeKey.self] = newValue } }
     package var padPreferred: Bool { get { self[PadPreferredKey.self] } set { self[PadPreferredKey.self] = newValue } }
     package var padShortcuts: [PadShortcut] { get { self[PadShortcutsKey.self] } set { self[PadShortcutsKey.self] = newValue } }
+    package var padShortcutHintHidden: Bool { get { self[PadShortcutHintHiddenKey.self] } set { self[PadShortcutHintHiddenKey.self] = newValue } }
     package var padShortcutsRequireFocus: Bool { get { self[PadShortcutsRequireFocusKey.self] } set { self[PadShortcutsRequireFocusKey.self] = newValue } }
 }
 extension View {
@@ -136,6 +138,8 @@ extension View {
     package func controllerShortcuts(_ shortcuts: [PadShortcut], focused: Bool = false) -> some View {
         environment(\.padShortcuts, shortcuts).environment(\.padShortcutsRequireFocus, focused)
     }
+    /// 快捷键照样能按，按钮上不画键：首页的 A 是按焦点所在的那一颗，画在主按钮上会误导
+    package func controllerShortcutHintHidden() -> some View { environment(\.padShortcutHintHidden, true) }
     package func controllerConnectedOnly() -> some View { modifier(PadConnectedOnlyModifier()) }
     package func controllerButtonStyle<S: ButtonStyle>(_ style: S) -> some View { buttonStyle(PadVisualButtonStyle(style: style)) }
     package func controllerButtonStyle<S: PrimitiveButtonStyle>(_ style: S) -> some View { buttonStyle(PadPrimitiveButtonStyle(style: style)) }
@@ -206,9 +210,10 @@ private struct PadButtonLabel<Label: View>: View {
     let label: Label
     @Environment(\.padShortcuts) private var shortcuts
     @Environment(\.padShortcutsRequireFocus) private var requireFocus
+    @Environment(\.padShortcutHintHidden) private var hidden
     @Environment(\.padControls) private var registry
     /// 要有焦点才响应确认键的按钮，焦点框已经说明了，不再画 A：一排里只有主按钮带 A，不会两颗按钮都写 A
-    private var hint: PadShortcut? { requireFocus ? shortcuts.first { $0.displayed != .primary } : shortcuts.first }
+    private var hint: PadShortcut? { hidden ? nil : requireFocus ? shortcuts.first { $0.displayed != .primary } : shortcuts.first }
     @ViewBuilder var body: some View {
         if let shortcut = hint, let presentation = registry?.presentation {
             PadConnectedButtonLabel(label: label, shortcut: shortcut, presentation: presentation)
@@ -219,14 +224,33 @@ private struct PadConnectedButtonLabel<Label: View>: View {
     let label: Label
     let shortcut: PadShortcut
     @ObservedObject var presentation: PadPresentation
+    /// 按钮有没有自己的图标：有就由键的图示顶掉，没有就在文字前面加
+    @State private var hasIcon = false
+    private var glyph: PadKeyHint { PadKeyHint(symbol: presentation.symbols[shortcut.displayed] ?? shortcut.displayed.symbol) }
     @ViewBuilder var body: some View {
         if presentation.connected {
             HStack(spacing: 6) {
-                PadGlyph(presentation.symbols[shortcut.displayed] ?? shortcut.displayed.symbol)
-                    .font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).accessibilityHidden(true)
-                label
+                if !hasIcon { glyph }
+                label.labelStyle(PadKeyLabelStyle(glyph: glyph))
             }
+            .onPreferenceChange(PadLabelHasIconKey.self) { hasIcon = $0 }
         } else { label }
+    }
+}
+private struct PadKeyHint: View {
+    let symbol: String
+    var body: some View { PadGlyph(symbol).font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).accessibilityHidden(true) }
+}
+private struct PadLabelHasIconKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+/// 键的图示放在原图标的位置上，排法照按钮自己的样式，接上 / 断开手柄时按钮宽度不变
+private struct PadKeyLabelStyle: LabelStyle {
+    let glyph: PadKeyHint
+    func makeBody(configuration: Configuration) -> some View {
+        Label { configuration.title } icon: { configuration.icon.hidden().overlay { glyph.fixedSize() } }
+            .preference(key: PadLabelHasIconKey.self, value: true)
     }
 }
 private struct PadConnectedOnlyModifier: ViewModifier {

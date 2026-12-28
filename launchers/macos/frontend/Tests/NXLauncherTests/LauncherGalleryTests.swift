@@ -338,6 +338,58 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
     }
 
+    /// 停在游戏卡片上，确认那条提示写的就是主按钮会做的事
+    func testConfirmHintSaysWhatTheCardDoes() throws {
+        func key(_ extra: [String: Any], queued: Bool = false, busy: Bool = false) throws -> String {
+            LauncherView.homeConfirmHintKey(try XCTUnwrap(GameSummary(catalog: Self.game("fixture", "示例冒险", extra))), queued: queued, busy: busy)
+        }
+        XCTAssertEqual(try key([:]), "library.play")
+        XCTAssertEqual(try key(["ready": false]), "exportsheet.go")
+        XCTAssertEqual(try key(["ready": false, "iphoneInstall": ["at": 1, "free": true]]), "console.do.renew")
+        XCTAssertEqual(try key(["ready": false, "iphoneReady": false]), "home.hint.build")
+        XCTAssertEqual(try key([:], busy: true), "console.game.open")
+        XCTAssertEqual(try key(["ready": false], queued: true, busy: true), "home.queue.cancel")
+        for language in Lang.all {
+            for key in ["library.play", "exportsheet.go", "console.do.renew", "home.hint.build", "console.game.open", "home.queue.cancel"] {
+                XCTAssertNotEqual(Localizer(language).t(key), key, "\(language.code) 缺 \(key)")
+            }
+        }
+    }
+    /// 首页提示跟着焦点换字：停在卡片上写开始游戏 / 出包，走到下面的按钮写确认
+    func testConfirmHintFollowsTheFocus() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, pad = m.gamepad, size = CGSize(width: 1440, height: 848)
+        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        func on(_ id: String) -> (NSWindow) async throws -> Void {
+            { window in
+                pad.presentation.connected = true
+                try await waitForUI { pad.controlTargets(in: window).contains { $0.id == id } }
+                pad.focus(id); try await waitForUI { pad.focusedID == id }
+            }
+        }
+        try await library(fixture, [Self.game()])
+        try await show("R37-play", fixture, size: size, act: on("card.fixture"), page)
+        try await show("R37-button", fixture, size: size, act: on("hero.play"), page)
+        try await library(fixture, [Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "androidReady": false])])
+        try await show("R37-build", fixture, size: size, act: on("card.fixture"), page)
+    }
+
+    /// 首页右下的提示：接上手柄才有；X 打开搜索；开始游戏那颗不画键
+    func testHomeHintsAndSearchKey() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model
+        try await show("R36-home", fixture, size: CGSize(width: 1440, height: 848), act: { window in
+            let pad = m.gamepad
+            pad.presentation.symbols = ControllerFaceMapping.identity.symbols(for: .playstation); pad.presentation.connected = true
+            try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "home.search" } }
+            pad.handle(.filter)
+            XCTAssertEqual(pad.focusedID, "pad.key.q", "搜索打开，屏幕键盘也出来")
+            try await settledUI(window, pad)
+            pad.handle(.back)
+            try await settledUI(window, pad)
+        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+    }
+
     func testTopPillLayoutRules() {
         XCTAssertFalse(TopPill.collapses(window: 800, widths: [], icons: 6))
         XCTAssertFalse(TopPill.collapses(window: 800, widths: [200], icons: 6))
