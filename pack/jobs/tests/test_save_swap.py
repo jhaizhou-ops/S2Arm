@@ -145,7 +145,7 @@ class SaveSwap(unittest.TestCase):
         env = dict(S2A_SAVE_FOLDER=str(self.root.parent / "SaveData"))
         with patch.object(saves, "file_chunks", stop_midway), self.assertRaises(Cancelled):
             save_swap.guard(c, self.game, env)
-        self.assertEqual(list((self.root.parent / "save-backups/auto").iterdir()), [])
+        self.assertEqual([p for p in (self.root.parent / "save-backups").rglob("*") if p.is_file()], [])
         self.assertEqual((self.root / ts.PROGRESS).read_bytes(), b"checkpoint-one")
 
     def test_unrecognised_save_does_not_push_out_older_backups(self):
@@ -168,6 +168,7 @@ class SaveSwap(unittest.TestCase):
         (auto / "我的.s2asave").write_bytes(b"mine")
         for i in range(12):
             self.folder({"progress.bin": b"%d" % i})
+            self.put(ts.PROGRESS, b"played-%d" % i)
             self.run_guard()
         self.assertTrue((auto / "我的.s2asave").exists())
         self.assertEqual(len(self.backups()), save_swap.KEEP + 1)

@@ -1,7 +1,7 @@
 // S2Arm（不是上游文件）：释放空间（spaceSurvey / spaceFree 作业）。列这款可删的 5 项（解包、中间产物、着色器缓存、Mac 运行版本、
 // iPhone 包），每项给大小与「删了会怎样」（作业层定句），可勾选；存档、日志只显示大小、不能删。底部是勾选合计与「释放」：
 // 直接删除、不进废纸篓，点了先二次确认；删完重读大小并显示释放了多少。有作业在跑时「释放」置灰，作业层拒绝时显示它的原话。
-// 从某一款的菜单进来：顶上切到「存储总览」。从设置进来（没有指定哪一款）：先是总览，没有分页，点某一款才进它的释放空间，「返回」回总览（游戏库结构 v3「查」，StorageOverview.swift）：各存放位置占用 / 剩余、公共文件、各款大小。
+// 从某一款的菜单进来有三个分页：存储总览、存档（SavesTab）、释放空间；停在哪一页看入口。从设置进来（没有指定哪一款）：先是总览，没有分页，点某一款才进它的释放空间，「返回」回总览（游戏库结构 v3「查」，StorageOverview.swift）：各存放位置占用 / 剩余、公共文件、各款大小。
 import SwiftUI
 import NXCore
 import NXModel
@@ -15,6 +15,15 @@ struct FreeSpaceView: View {
     @Environment(\.dismiss) private var dismiss
     /// 从哪一款进来；`allGames` = 设置页的「存储总览」，没有指定哪一款
     let entry: String
+    enum Tab: String { case overview, saves, game }
+    /// 去设置里的 iCloud 同步那一列，关掉后回到存档分页
+    var openCloudSettings: () -> Void = {}
+    /// 拖到卡片上的存档：打开就选它来恢复
+    let file: URL?
+    init(model: S2ArmLauncherModel, entry: String, tab: Tab = .game, file: URL? = nil, openCloudSettings: @escaping () -> Void = {}) {
+        self.model = model; self.entry = entry; self.file = file; self.openCloudSettings = openCloudSettings
+        _tab = State(initialValue: tab)
+    }
     static let allGames = "*"
     @State private var picked: StorageOverview.Game?
     @State private var last: String?   // 上一次从总览点进去的那款
@@ -22,8 +31,9 @@ struct FreeSpaceView: View {
     private var gameID: String { picked?.id ?? entry }
     @State private var chosen: Set<String> = []
     @State private var confirming = false
-    @State private var overviewTab = false
-    private var overviewMode: Bool { picked == nil && (fromSettings || overviewTab) }
+    @State private var tab: Tab
+    private var overviewMode: Bool { picked == nil && (fromSettings || tab == .overview) }
+    private var savesMode: Bool { tabbed && tab == .saves }
     /// 有分页：从某一款的菜单进来、又没有从总览点进别的款
     private var tabbed: Bool { !fromSettings && picked == nil }
     /// 总览量的最新；还没读过总览就用游戏库里记的
@@ -49,11 +59,12 @@ struct FreeSpaceView: View {
             }
             // 切换单独一行，与页头和内容左对齐。两段都是固定的短词，不放游戏名。
             if tabbed {
-                LauncherTabs(options: [("game", loc.t("s2arm.space.title")), ("overview", storage("title"))],
-                                  selection: overviewMode ? "overview" : "game", idPrefix: "space.mode.", symbols: ["game": "trash", "overview": "internaldrive"]) { overviewTab = $0 == "overview" }
+                LauncherTabs(options: [(Tab.overview.rawValue, storage("title")), (Tab.saves.rawValue, loc.t("save.tab")), (Tab.game.rawValue, loc.t("s2arm.space.title"))],
+                                  selection: tab.rawValue, idPrefix: "space.mode.", symbols: ["overview": "internaldrive", "saves": "tray", "game": "trash"]) { tab = Tab(rawValue: $0) ?? .game }
             }
             }
             .launcherSheetHeader(tabbed ? .tabs : .title)
+            if savesMode { SavesTab(model: model, desk: model.saveDesk(entry), openSettings: openCloudSettings) } else {
             ScrollViewReader { proxy in
                 LauncherSheetScroll {
                     LauncherGroups(label: loc.groupLabelNarrow) {
@@ -84,9 +95,9 @@ struct FreeSpaceView: View {
                                     ForEach(space.kept) { item in
                                         CardRow(keptTitle(item.id)) {
                                             HStack(spacing: LauncherTheme.Space.medium) {
-                                                if item.id == "saves", let game {
-                                                    Button { model.openSaveFolder(game) } label: { Label(loc.t("s2arm.space.saves.open"), systemImage: "folder") }
-                                                        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(item.bytes == 0).controllerID("space.saves.open")
+                                                if item.id == "saves", tabbed {
+                                                    Button { tab = .saves } label: { Label(loc.t("s2arm.space.saves.open"), systemImage: "tray") }
+                                                        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("space.saves.open")
                                                 }
                                                 Text(Self.size(item.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
                                             }
@@ -108,9 +119,16 @@ struct FreeSpaceView: View {
                 }
                 .id(overviewMode ? Self.allGames : gameID)   // 每一页各从最上面开始，不沿用上一页滚到的位置
             }
+            }
             LauncherSheetFooter {
                 // 总览页没有可删的东西：不显示「已选」与「直接删除」。
-                if !overviewMode {
+                if savesMode {
+                    if model.busy, let note = model.lockWaitNote { LauncherSheetNote(loc.backend(note)) }
+                    else if model.busy || model.phoneBusy {   // 为什么按钮是灰的：先说状态，再说什么时候能用
+                        LauncherStateTag(loc.t(model.playBusy ? "save.state.playing" : "save.state.working"), symbol: model.playBusy ? "gamecontroller.fill" : "hourglass").layoutPriority(1)
+                        LauncherSheetNote(loc.t(model.playBusy ? "save.state.playing.note" : "save.state.working.note"))
+                    }
+                } else if !overviewMode {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(String(format: loc.t("s2arm.space.total"), Self.size(total))).font(LauncherTheme.TypeStyle.section).monospacedDigit()
                         Text(loc.t("s2arm.space.warn")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(chosen.isEmpty ? LauncherTheme.Colors.secondary : LauncherPalette.danger)   // 选了要删的才标红
@@ -124,8 +142,8 @@ struct FreeSpaceView: View {
                 Button { back() } label: {
                     if picked == nil { Label(loc.t("action.close"), systemImage: "xmark") } else { Label(loc.t("home.back"), systemImage: "chevron.left") }
                 }.controllerButtonStyle(LauncherSecondaryButtonStyle())
-                    .keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back, focused: !overviewMode)
-                if !overviewMode {
+                    .keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back, focused: !overviewMode && !savesMode).controllerID("space.close")
+                if !overviewMode, !savesMode {
                     Button { confirming = true } label: { Label(loc.t("s2arm.space.free"), systemImage: "trash") }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(!canFree).controllerShortcut(.rightTrigger)
                 }
@@ -141,9 +159,14 @@ struct FreeSpaceView: View {
         } message: {
             Text(confirmMessage)
         }
-        .onAppear { if !fromSettings { model.loadSpace(entry) } }
-        .launcherSheet(.form, height: 560)
-        .onDisappear { model.clearSpaceFreed() }
+        .onAppear {
+            model.cloudConflictInSpace = true
+            if !fromSettings { model.loadSpace(entry) }
+            if let file { model.saveDesk(entry).take(file) }
+        }
+        .background(CloudConflictHost(model: model, space: true))
+        .launcherSheet(.form, height: fromSettings ? 560 : LauncherTheme.Metrics.storageHeight)
+        .onDisappear { model.clearSpaceFreed(); model.cloudConflictInSpace = false }
         .onExitCommand { back() }
     }
 

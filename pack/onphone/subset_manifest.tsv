@@ -747,10 +747,13 @@
 文件	pack/jobs/rewrite_refresh.py
 文件	pack/jobs/save_formats.py
 文件	pack/jobs/save_previous.py
+文件	pack/jobs/save_shelf.py
+文件	pack/jobs/save_swap.py
 文件	pack/jobs/saves.py
 文件	pack/jobs/seed_refresh.py
 文件	pack/jobs/sgrade.py
 文件	pack/jobs/sgrade_bf.py
+文件	pack/jobs/signing.py
 文件	pack/jobs/sizes.py
 文件	pack/jobs/space_rule.py
 文件	pack/jobs/store_meta_bg.py

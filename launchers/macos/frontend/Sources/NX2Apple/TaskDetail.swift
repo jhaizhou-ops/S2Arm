@@ -274,9 +274,11 @@ struct TaskDetail: View {
 
 /// 装 iPhone、iPad 的事进行中都写这一句；是建议，锁着也不拦
 struct KeepUnlocked: View {
+    /// 只是读设备的那一步换一句
+    var text = "task.unlocked"
     @EnvironmentObject var loc: Localizer
     var body: some View {
-        Label(loc.t("task.unlocked"), systemImage: "lock").labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small))
+        Label(loc.t(text), systemImage: "lock").labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small))
             .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
     }
 }

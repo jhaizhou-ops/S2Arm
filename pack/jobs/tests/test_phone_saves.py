@@ -292,14 +292,16 @@ class PhoneSaves(unittest.TestCase):
         """备份记号里的包名是来源那台的团队签的；另一台要写进它自己装着这款的那个 S2Arm"""
         a = FakePhone(self.c, "PHONE-1"); a.bid = "io.team-a"; a.saves = {"a.dat": b"from-a"}
         name = self.snap(a)[G]
+        for rel in (install.PHONE_SAVE_INDEX_FILE, "Profiles.json"):
+            f = self.bk() / name / install.PHONE_SAVE_INDEX / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b"{}")
         for rec, bid in ((dict(games={G: {}}), "io.team-b"), (dict(games={}, apps={G: {"bundleId": "io.team-b.game"}}), "io.team-b.game")):
             layout.save_device(self.c, "PHONE-2", rec)
-            b = FakePhone(self.c, "PHONE-2"); b.bid = "io.team-b"; b.saves = {"a.dat": b"mine", "extra.dat": b"x"}
+            b = FakePhone(self.c, "PHONE-2"); b.bid = "io.team-b"; b.saves = {}
             wrote = []
             with patch.object(install, "write_phone_save", lambda c, ph, *a, **k: wrote.append((ph.key, ph.bid))), patch.object(install, "write_save_index", lambda *a: True):
                 r = self.restore(b, name)
             self.assertEqual(wrote, [("PHONE-2", bid)])
-            self.assertEqual(json.loads((self.bk() / r["safetyBackup"] / install.PHONE_SAVE_MARK).read_text())["device"], "PHONE-2", "先备份的是目标那台")
+            self.assertEqual((r["safetyBackup"], r["indexed"]), ("", True))
 
     def test_restore_writes_nothing_when_the_current_save_cannot_be_kept(self):
         ph = FakePhone(self.c); ph.saves = {"a.dat": b"v"}

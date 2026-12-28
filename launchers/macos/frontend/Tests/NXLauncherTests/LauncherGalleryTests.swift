@@ -1022,72 +1022,88 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         for (name, part) in [("R06-06-input-middle", 0.5), ("R06-06-input-end", 1)] {   // 滚到中间：上下两边都淡出；滚到底：只剩上边
             try await show(name, fixture, act: { Self.scroll($0, to: part) }) { AnyView(InputSettingsSheet(model: m, gameID: "fixture")) }
         }
-        try await show("R06-08-saves", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        fixture.runner.overrides["saveStatus"] = ["hasSave": false]
+        let saves = { AnyView(FreeSpaceView(model: m, entry: "fixture", tab: .saves)) }
+        try await show("R06-08-saves", fixture, saves)
         m.playSession = JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: "游戏运行中")
-        try await show("R06-X09-saves-playing", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
+        try await show("R06-X09-saves-playing", fixture, saves)
         m.playSession = nil
-        fixture.runner.overrides["saveStatus"] = nil
         try await show("R06-X06-tips", fixture) { AnyView(LauncherTipGallery().padding(24).launcherSheet(.compact, height: nil)) }
     }
 
-    /// 存档弹窗（没有设备、一台连着一台没连、有备份没设备）和备份 / 恢复弹窗的每一步：都用假作业，不碰真的存档
-    func testSaveSheets() async throws { try await saves(try SettingsFixture()) }
+    /// 存档分页（没有备份、几台、很多份、选取、各种备份和 iCloud 状态）和恢复弹窗的每一步：都用假作业，不碰真的存档
+    func testSaveSheets() async throws { let f = try SettingsFixture(); defer { f.remove() }; try await saves(f) }
 
     private func saves(_ fixture: SettingsFixture) async throws {
-        let m = fixture.model, title = "示例冒险：名字很长的测试游戏", long = "名字特别特别特别特别长的示例 iPad Pro 13 寸"
+        let m = fixture.model, long = "名字特别特别特别特别长的示例 iPad Pro 13 寸"
         for _ in 0..<100 where m.games.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        try await show("R06-X22-saves-phone-empty", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        let now = Date().timeIntervalSince1970
-        var kept: [[String: Any]] = (0..<6).map { (n: Int) -> [String: Any] in
-            ["id": "\(n)", "device": n % 2 == 0 ? "D1" : "D2", "deviceName": n % 2 == 0 ? "示例 iPhone" : long, "at": now - Double(n) * 47_000, "bytes": 20_480]
+        let desk = m.saveDesk("fixture"), now = Date().timeIntervalSince1970
+        let page = { AnyView(FreeSpaceView(model: m, entry: "fixture", tab: .saves)) }
+        let tall = CGSize(width: 1280, height: 960)
+        func set(_ op: String, _ answer: [String: Any]?) { fixture.runner.overrides[op] = answer }
+        func shelf(_ n: Int, now current: Bool = true) -> [String: Any] {
+            ["current": current ? ["bytes": 20_480, "at": now - 600] as Any : NSNull(), "folder": "/tmp", "version": 1, "backups": (0..<n).map { i in
+                ["id": "b\(i)", "path": "/tmp/b\(i).s2asave", "kind": i == 1 ? "restore" : "manual", "at": now - 3_000 - Double(i) * 60_000, "bytes": 20_480 - i * 512, "version": i == 2 ? 2 : 1, "readable": i != 3, "same": i == 0,
+                 "twinAt": i == 4 ? now - 63_000 as Any : NSNull()] as [String: Any] }]
         }
-        kept.append(["id": "tv-1", "deviceName": "Apple TV", "tv": true, "at": now - 900_000, "bytes": 9_000])
-        fixture.runner.overrides["phoneSaves"] = ["games": [["gameId": "fixture", "backups": kept]], "keep": 10, "folder": "/tmp", "devices": [["device": "D1", "name": ""], ["device": "D2", "name": ""]]]
-        let phones = PhoneOverview(phones: [("D1", "示例 iPhone", "usb"), ("D2", long, nil)].map { id, name, online in
-            .init(device: id, name: name, installed: true, shellCurrent: true, bundleId: "a", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some(online), lastSeen: nil, signMode: .appleId, games: [])
-        })
-        m.phoneOverview = phones
-        try await show("R06-X15-saves-phone", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        let backups = kept.compactMap(PhoneSaveInfo.init)
-        let phone = SaveDevice(id: "D1", name: "示例 iPhone", online: true, hasGame: true, last: backups[0]), pad = SaveDevice(id: "D2", name: long, online: true, hasGame: true, last: backups[1])
-        func sheet(_ action: SaveTransferSheet.Action) -> AnyView { AnyView(SaveTransferSheet(model: m, gameID: "fixture", gameName: title, action: action, size: 20_480, backups: backups)) }
-        func press(_ id: String) -> (NSWindow) async throws -> Void { { _ in
-            fixture.navigation.focus(id); XCTAssertEqual(fixture.navigation.focusedID, id); fixture.navigation.activateFocused()
-            try await Task.sleep(for: .milliseconds(250))
+        func phones(_ n: Int) -> [String: Any] {
+            ["games": [["gameId": "fixture", "backups": (0..<n).map { i in ["id": "p\(i)", "device": i % 3 == 2 ? "D2" : "D1", "deviceName": "x", "at": now - Double(i) * 47_000, "bytes": 19_000, "indexed": true] as [String: Any] }]], "keep": 10, "folder": "/tmp",
+             "devices": [["device": "D1", "name": ""], ["device": "D2", "name": ""]]]
+        }
+        set("phoneOverview", ["phones": [["device": "D1", "name": "我的 iPhone", "installed": true, "shellCurrent": true, "online": "usb"], ["device": "D2", "name": long, "installed": true, "shellCurrent": true, "online": NSNull()]]])
+        await m.loadPhoneOverview(probe: true)
+        set("saveList", shelf(0)); set("phoneSaves", phones(0).merging(["devices": [["device": "D1", "name": ""]]]) { $1 })
+        try await show("R06-S05-empty", fixture, size: tall, page)
+        set("saveList", shelf(24)); set("phoneSaves", phones(15))
+        func press(_ ids: String...) -> (NSWindow) async throws -> Void { { window in
+            for id in ids {
+                try await waitForUI { fixture.navigation.controlTargets(in: window).contains { $0.id == id } }
+                fixture.navigation.focus(id); XCTAssertEqual(fixture.navigation.focusedID, id); fixture.navigation.activateFocused()
+                try await Task.sleep(for: .milliseconds(250))
+            }
         } }
-        try await show("R06-X30-mac-backup", fixture) { sheet(.macBackup) }
-        try await show("R06-X31-device-backup", fixture) { sheet(.deviceBackup(pad)) }
-        try await show("R06-X32-device-restore", fixture) { sheet(.deviceRestore(pad)) }
-        let steps: [(String, String, [String: Any], SaveTransferSheet.Action)] = [
-            ("R06-X33-mac-backup-running", "saveBackup", ["stayAt": 0.5], .macBackup), ("R06-X34-mac-backup-done", "saveBackup", ["outputPath": "/tmp/\(title) 20261228-1420.s2asave"], .macBackup),
-            ("R06-X35-mac-backup-failed", "saveBackup", ["failCode": "disk_full"], .macBackup), ("R06-X36-device-backup-running", "phoneSaveBackup", ["stayAt": 0.5], .deviceBackup(phone)),
-            ("R06-X37-device-backup-flow", "phoneSaveBackup", ["stayAt": 0.0], .deviceBackup(phone)), ("R06-X38-device-backup-done", "phoneSaveBackup", ["backup": "0", "added": true], .deviceBackup(phone)),
-            ("R06-X39-device-backup-same", "phoneSaveBackup", ["backup": "0", "added": false], .deviceBackup(phone)), ("R06-X40-device-backup-none", "phoneSaveBackup", ["backup": ""], .deviceBackup(phone)),
-            ("R06-X41-device-backup-lost", "phoneSaveBackup", ["failCode": "device_disconnected"], .deviceBackup(phone)), ("R06-X42-device-restore-running", "phoneSaveRestore", ["stayAt": 0.5], .deviceRestore(phone)),
-            ("R06-X43-device-restore-done", "phoneSaveRestore", ["indexed": true, "safetyBackup": "1"], .deviceRestore(phone)), ("R06-X44-device-restore-running-app", "phoneSaveRestore", ["failCode": "phone_app_running"], .deviceRestore(phone)),
-        ]
-        for (name, op, answer, action) in steps {
-            fixture.runner.overrides[op] = answer
-            try await show(name, fixture, act: press("save.start")) { sheet(action) }
-            fixture.runner.overrides[op] = nil
+        try await show("R06-S01-many", fixture, size: tall, page)
+        try await show("R06-S01-short", fixture, size: CGSize(width: 900, height: 500), page)
+        try await show("R06-S02-device", fixture, size: tall, act: press("saves.place.mac", "saves.place.D1"), page)
+        try await show("R06-S03-select", fixture, size: tall, act: press("saves.select", "saves.row.mac.b0", "saves.row.mac.b2"), page)
+        try await show("R06-S04-source", fixture, size: tall, act: press("saves.source"), page)
+        try await show("R06-S04-target", fixture, size: tall, act: press("saves.target"), page)
+        // 备份：不弹窗，写在那一列
+        for (name, op, answer) in [("running", "phoneSaveBackup", ["stayAt": 0.5]), ("same", "phoneSaveBackup", ["backup": "p0", "added": false]), ("none", "phoneSaveBackup", ["backup": ""]),
+                                   ("wait", "phoneSaveBackup", ["stayAt": 0.0, "event": ["waiting": ["reason": "unlock", "seconds": 92]]]),
+                                   ("failed", "phoneSaveBackup", ["failCode": "save_backup_failed"]), ("lost", "phoneSaveBackup", ["failCode": "device_disconnected"])] as [(String, String, [String: Any])] {
+            m.saveDesks = [:]; set(op, answer)
+            try await show("R06-S06-backup-" + name, fixture, size: tall, act: { _ in
+                if m.saveDesk("fixture").backing["D1"]?.live != true { m.saveDesk("fixture").backUp("D1"); try await Task.sleep(for: .milliseconds(250)) }   // 每种语言各来一次；停在半路的那几种不会结束
+            }, page)
+            set(op, nil)
         }
-        fixture.runner.overrides["saveBackup"] = ["stayAt": 0.5]
-        try await show("R06-X45-stop-ask", fixture, act: { try await press("save.start")($0); try await press("save.stop")($0) }) { sheet(.macBackup) }
-        fixture.runner.overrides["saveBackup"] = nil
-        func inspected(_ made: String?, all: Bool, notice: String = "") -> [String: Any] {
-            ["manifest": ["game": ["name": title, "version": 1], "createdAt": made as Any? ?? NSNull()] as [String: Any], "archiveSha256": "0", "targetFingerprint": "0", "previewLibraryId": "0", "fileCount": 3, "totalBytes": 20_480, "allPlayers": all, "notice": notice]
+        m.saveDesks = ["fixture": desk]
+        // iCloud 的几种状态
+        try m.setCloudFolder(URL(fileURLWithPath: "/tmp/s2a-gallery-cloud"))
+        defer { try? m.setCloudFolder(nil); UserDefaults.standard.removeObject(forKey: "S2ASaveSync.last.s2a-gallery-cloud.fixture") }
+        for (name, record) in [("fine", .init(result: .fine, at: Date())), ("conflict", .init(result: .conflict)), ("failed", .init(result: .failed, why: Localizer().t("save.cloud.notDownloaded")))] as [(String, S2ArmLauncherModel.CloudRecord)] {
+            m.setCloudRecord(record, "fixture")
+            try await show("R06-S07-cloud-" + name, fixture, size: tall, page)
         }
-        let made = "2026-12-24T21:05:00+08:00", file = URL(fileURLWithPath: "/tmp/\(title) 20261224-2105.s2asave")
-        try await show("R06-X46-mac-restore", fixture) { sheet(.macRestore(nil)) }
-        for (name, answer) in [("R06-X18-restore-ready", inspected(made, all: true)), ("R06-X20-restore-other", inspected(nil, all: false)),
-                               ("R06-X19-restore-notice", inspected(made, all: true, notice: "这份存档的目录结构和常见的不太一样。")),
-                               ("R06-X21-restore-wrong", ["failCode": "save_wrong_game"]), ("R06-X17-restore-checking", ["stayAt": 0.67])] as [(String, [String: Any])] {
-            fixture.runner.overrides["saveInspect"] = answer
-            try await show(name, fixture) { sheet(.macRestore(file)) }
+        // 恢复弹窗
+        let sheet = { AnyView(SaveRestoreSheet(desk: desk, game: "示例冒险")) }
+        await desk.load()
+        for (name, source, target, op, answer) in [
+            ("running", .mac("b0"), "D1", "phoneSaveRestore", ["stayAt": 0.5]), ("reading", .deviceNow("D1"), "mac", "phoneSaveBackup", ["stayAt": 0.6]),
+            ("wait", .mac("b0"), "D1", "phoneSaveRestore", ["stayAt": 0.0, "event": ["waiting": ["reason": "unlock", "seconds": 92]]]),
+            ("done", .mac("b0"), "D1", "phoneSaveRestore", ["indexed": true, "safetyBackup": "p1"]), ("failed", .mac("b0"), "D1", "phoneSaveRestore", ["failCode": "phone_app_running"]),
+            ("lost", .mac("b0"), "D1", "phoneSaveRestore", ["failCode": "device_disconnected"]),
+        ] as [(String, SaveSource, String, String, [String: Any])] {
+            set(op, answer)
+            desk.pick(source); desk.aim(target); desk.start(from: name == "reading" ? "我的 iPhone  目前的存档" : "这台 Mac  今天 13:05", to: target == "mac" ? "这台 Mac" : "我的 iPhone")
+            try await Task.sleep(for: .milliseconds(200))
+            try await show("R06-S08-restore-" + name, fixture, sheet)
+            desk.stop(); try await Task.sleep(for: .milliseconds(100)); desk.finish()
+            set(op, nil)
+            if desk.restore != nil { XCTFail("恢复弹窗没有收掉：" + name) }
         }
-        fixture.runner.overrides["saveInspect"] = nil; fixture.runner.overrides["phoneSaves"] = nil
-        m.phoneOverview = nil
+        try await show("R06-S09-delete", fixture) { AnyView(SaveDeleteSheet(rows: [.init(id: .init(mac: true, backup: "b0"), at: Date(), bytes: 20_480, tag: ""), .init(id: .init(mac: true, backup: "b1"), at: Date(), bytes: 20_480, tag: "")], place: "我的 iPhone") { _ in }) }
+        set("saveList", nil); set("phoneSaves", nil); set("phoneOverview", nil); m.phoneOverview = nil
     }
 
     func testUpgradeAndBatchFitInEveryLanguage() async throws {
@@ -1170,7 +1186,7 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         }, page)
         try await show("R05-10-overview", fixture, act: { window in
             let modes = fixture.navigation.controlTargets(in: window).filter { $0.id.hasPrefix("space.mode.") }.sorted { $0.frame.minX < $1.frame.minX }
-            fixture.navigation.focus(try XCTUnwrap(modes.last).id); fixture.navigation.handle(.confirm)
+            fixture.navigation.focus(try XCTUnwrap(modes.first).id); fixture.navigation.handle(.confirm)
             try await Task.sleep(for: .milliseconds(200))
         }, page)
         // 从某一款的菜单进来，也能在总览点别的款；返回回到总览，分页还在
@@ -1188,7 +1204,7 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
             try await waitForUI { ids("space.game.").isEmpty && m.space?.gameId == "fixture-1" }
             XCTAssertTrue(ids("space.mode.").isEmpty)
             pad.handle(.back)
-            try await waitForUI { !ids("space.game.").isEmpty && ids("space.mode.").count == 2 && m.space?.gameId == "fixture" }
+            try await waitForUI { !ids("space.game.").isEmpty && ids("space.mode.").count == 3 && m.space?.gameId == "fixture" }
             try await waitForUI { pad.focusedID == "space.game.fixture-1" }   // 停在刚才那一款
             pad.focus("space.game.fixture-1"); pad.handle(.confirm)
             try await waitForUI { ids("space.game.").isEmpty && m.space?.gameId == "fixture-1" }

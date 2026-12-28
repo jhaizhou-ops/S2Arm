@@ -146,7 +146,7 @@ import S2ArmAppleAdapter
                 XCTAssertEqual(navigation.shortcutTargets(in: window)[.secondary] != nil, overview, "只有存储总览显示刷新操作，确认切换实际生效")
                 let modes = navigation.controlTargets(in: window).filter { $0.id.hasPrefix("space.mode.") }
                     .sorted { $0.frame.minX < $1.frame.minX }
-                XCTAssertEqual(modes.count, 2)
+                XCTAssertEqual(modes.count, 3)
                 let first = try XCTUnwrap(modes.first), last = try XCTUnwrap(modes.last)
                 let bounds = window.convertToScreen(host.bounds)
                 print("storage-mode \(language.code)/\(overview): left=\(first.frame.minX - bounds.minX)")
@@ -163,7 +163,7 @@ import S2ArmAppleAdapter
                     try await settled(window, fixture.navigation, fixture.model.gamepad)
                     try snapshot(host, "storage-mode-\(language.code)-overview-games")
                 }
-                if !overview { navigation.focus(last.id); navigation.handle(.confirm) }
+                if !overview { navigation.focus(first.id); navigation.handle(.confirm) }
                 else if language == .zh {   // 什么都没有时：三组照出，内容写「-」，不留一片空白
                     fixture.runner.storageEmpty = true; fixture.model.loadOverview()
                     try await waitUntil { fixture.model.overview?.games.isEmpty == true }
@@ -2613,7 +2613,7 @@ import S2ArmAppleAdapter
                 ("input-settings", AnyView(InputSettingsSheet(model: fixture.model, gameID: "fixture"))),
                 ("downstream", AnyView(DownstreamConfirmSheet(model: fixture.model, gameID: "fixture", zh: language == .zh))),
                 ("storage", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture"))),
-                ("saves", AnyView(SaveManageSheet(model: fixture.model, gameID: "fixture"))),
+                ("saves", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture", tab: .saves))),
                 ("certificate", AnyView(DevCertSheet(model: fixture.model))),
                 ("import-games", AnyView(ImportSheet(model: fixture.model, kind: .games))),
                 ("import-keys", AnyView(ImportSheet(model: fixture.model, kind: .keys))),
@@ -3011,6 +3011,10 @@ final class SettingsRunner: JobProcessRunner {
         if request["operation"] as? String == "saveStatus" {
             result = ["hasSave": true, "fileCount": 3, "totalBytes": 20480]
         }
+        if request["operation"] as? String == "saveList" {
+            let at = Date().timeIntervalSince1970
+            result = ["current": ["bytes": 20480, "at": at], "folder": "/tmp", "version": 1, "backups": [["id": "a", "path": "/tmp/a.s2asave", "kind": "manual", "at": at - 3600, "bytes": 20480, "version": 1, "readable": true, "same": true]]]
+        }
         if request["operation"] as? String == "spaceSurvey" {
             result = ["games": [["gameId": request["gameId"] as? String ?? "fixture", "name": "Original UI fixture 0",
                 "parts": [["id": "shaders", "title": "着色器与出包缓存", "rebuild": "下次出包会重新翻译着色器（大游戏要多花较长时间）", "bytes": 3_100_000_000],
@@ -3035,7 +3039,8 @@ final class SettingsRunner: JobProcessRunner {
                                   "diagnostics": code.map { [["code": $0, "severity": "error", "suggestion": result["suggestion"] ?? "", "facts": result["facts"] ?? [String: Any]()]] } ?? []]
         let data = try JSONSerialization.data(withJSONObject: event)
         lock.withLock { pending += 1 }
-        DispatchQueue.main.async { onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
+        let before = try (result["event"] as? [String: Any]).map { try JSONSerialization.data(withJSONObject: ["schema": 1, "taskId": request["taskId"] ?? "", "type": "message", "message": ""].merging($0) { $1 }) }
+        DispatchQueue.main.async { if let before { onLine(before) }; onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
         return Handle()
     }
 }

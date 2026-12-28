@@ -33,8 +33,9 @@ struct LauncherView: View {
     @State var restoreAsk: String?
     @State var spaceFor: String?
     @State var moreFor: String?
-    @State var saveFor: String?
-    /// 拖到卡片上的存档：随存档窗口一起打开、先检查（SaveManageSheet.source）
+    /// 储存空间打开时停在哪一页
+    @State var spaceTab = FreeSpaceView.Tab.game
+    /// 拖到卡片上的存档：随存档分页一起打开、先检查
     @State var saveDrop: URL?
     /// 拖动经过的那张卡片（描边提示）
     @State var dropCard: String?
@@ -62,6 +63,8 @@ struct LauncherView: View {
     @State private var returnToInstallFromEnv: String?
     @State private var returnToDisplayFromInput: String?
     @State private var returnToEnvFromSpace = false
+    /// 从存档分页去设置的那款：关掉设置就回来
+    @State private var returnToSaves: String?
     let brand: String
 
     init(model: S2ArmLauncherModel, brand: String) {
@@ -154,25 +157,26 @@ struct LauncherView: View {
         .sheet(item: $model.deviceExport) { request in
             DeviceExportSheet(model: model, request: request).environmentObject(loc)
         }
-        .onChange(of: model.spaceRequest) { id in if let id { spaceFor = id; model.spaceRequest = nil } }   // 设置页「磁盘空间」
+        .onChange(of: model.spaceRequest) { id in if let id { spaceTab = .game; spaceFor = id; model.spaceRequest = nil } }   // 设置页「磁盘空间」
         .onChange(of: model.displayRequest) { id in if let id { displayFor = id; model.displayRequest = nil } }   // 控制口打开启动设置
         .sheet(item: Binding(get: { spaceFor.map(OptionsTarget.init) }, set: {
             spaceFor = $0?.id
+            if $0 == nil { saveDrop = nil }
             if $0 == nil, returnToEnvFromSpace {
                 returnToEnvFromSpace = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { model.showEnvironment = true }
             }
         })) { target in
-            FreeSpaceView(model: model, entry: target.id).environmentObject(loc)
+            FreeSpaceView(model: model, entry: target.id, tab: spaceTab, file: saveDrop, openCloudSettings: {
+                returnToSaves = target.id; spaceFor = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { model.settingsFocus = EnvironmentView.cloudFocus; model.showEnvironment = true }
+            }).environmentObject(loc)
         }
         .sheet(item: Binding(get: { displayFor.map(OptionsTarget.init) }, set: { displayFor = $0?.id })) { target in
             LaunchSettingsSheet(model: model, gameID: target.id, openInput: {
                 returnToDisplayFromInput = target.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { inputFor = target.id }
             }).environmentObject(loc)
-        }
-        .sheet(item: Binding(get: { saveFor.map(OptionsTarget.init) }, set: { saveFor = $0?.id; if $0 == nil { saveDrop = nil } })) { target in
-            SaveManageSheet(model: model, gameID: target.id, source: saveDrop).environmentObject(loc)
         }
         .sheet(item: Binding(get: { inputFor.map(OptionsTarget.init) }, set: {
             inputFor = $0?.id
@@ -245,6 +249,10 @@ struct LauncherView: View {
             EnvironmentView(model: model, onOpenSpace: { returnToEnvFromSpace = true }).environmentObject(loc)
         }
         .onChange(of: model.showEnvironment) { shown in
+            if !shown, let back = returnToSaves {
+                returnToSaves = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openSaves(back) }
+            }
             if !shown, !returnToEnvFromSpace, let back = returnToInstallFromEnv {
                 returnToInstallFromEnv = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { installFor = back }

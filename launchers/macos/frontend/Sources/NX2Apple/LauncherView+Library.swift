@@ -46,8 +46,10 @@ extension LauncherView {
         let ext = first.pathExtension.lowercased()
         if urls.count == 1, ext == "keys" { model.importKeys(first); return }
         if urls.contains(where: { Self.gameFileTypes.contains($0.pathExtension.lowercased()) }) { model.importGames(urls, partialResults: true); return }
-        saveDrop = first; saveFor = game.id
+        openSaves(game.id, file: first)
     }
+    /// 储存空间，停在存档分页
+    func openSaves(_ id: String, file: URL? = nil) { saveDrop = file; spaceTab = .saves; spaceFor = id }
 
     /// 显示的是上次的列表（刷新失败）：标明是上次的、说原因、给重试。后台正常刷新时只在顶栏转轻菊花，避免首屏横幅占位导致封面排下移再上跳。
     @ViewBuilder var staleToast: some View {
@@ -92,11 +94,11 @@ extension LauncherView {
         case "play": model.play(game, uiLanguage: uiLanguage)
         case "export": model.exportFor = game.id
         case "launchSettings": displayFor = game.id
-        case "saves": saveFor = game.id
+        case "saves": openSaves(game.id)
         case "input": inputFor = game.id
         case "results": model.openTasks(kind: .export, gameID: game.id)
         case "appleTV": model.deviceExport = DeviceExportRequest(kind: .appleTV, gameID: game.id)
-        case "freeSpace": spaceFor = game.id
+        case "freeSpace": spaceTab = .game; spaceFor = game.id
         case "diag": model.diagUploadFor = game.id   // 上传给开发者；上传没成在弹窗里退回导出
         case "remove": removeFor = game
         case "reveal": model.reveal(game)

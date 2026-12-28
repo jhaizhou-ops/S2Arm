@@ -4708,6 +4708,10 @@
   "没能把证书写进 {0} 上的 S2Arm：确认它连着、已解锁，再试一次。": "Impossible d'écrire le certificat dans S2Arm sur votre {0}. Vérifiez qu'il est connecté et déverrouillé, puis réessayez.",
   "先在 {0} 上退出 S2Arm，再删这款。": "Quittez d'abord S2Arm sur l'{0}, puis supprimez ce jeu.",
   "{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。": "{0} s’est déconnecté. Rebranchez le câble ou rejoignez le même réseau Wi-Fi, puis réessayez.",
+  "这份备份没有存档索引或用户资料，换到别台游戏认不出，只能恢复到原来那台。": "Cette sauvegarde n’a pas d’index ni de données joueur. Un autre appareil ne pourrait pas la lire : elle ne peut revenir que sur son appareil d’origine.",
+  "没能把存档恢复到 {0}，原来的存档已经放回去了，再试一次。": "Impossible de restaurer la sauvegarde sur {0}. La sauvegarde d’origine a été remise en place. Réessayez.",
+  "没能把存档恢复到 {0}，设备上的存档可能不完整。重新连上并保持解锁，再试一次。": "Impossible de restaurer la sauvegarde sur {0}. Celle de l’appareil est peut-être incomplète. Reconnectez-le, gardez-le déverrouillé et réessayez.",
+  "删除存档备份": "Suppression des sauvegardes",
   "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。": "Rien n’a été restauré : la sauvegarde actuelle de {0} n’a pas pu être copiée avant. Vérifiez qu’il est connecté et déverrouillé, puis réessayez.",
   "没能备份 {0} 上的存档：确认它连着、已解锁，再试一次。": "Impossible de copier la sauvegarde de {0} : vérifiez qu’il est connecté et déverrouillé, puis réessayez.",
   "没能删掉 {0} 上这款的数据：确认它连着、已解锁，再试一次。": "Impossible de supprimer les données de ce jeu sur l'{0}. Vérifiez qu'il est connecté et déverrouillé, puis réessayez.",
@@ -4885,6 +4889,12 @@
   "找 Apple TV": "Recherche de l’Apple TV",
   "读不出这台 Apple TV 上装了哪些 App：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de lire les apps de cette Apple TV. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez.",
   "没能从 Apple TV 上删掉 S2Arm：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de supprimer S2Arm de l’Apple TV. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez.",
-  "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de lire les jeux de cette Apple TV, rien n’a été supprimé. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez."
+  "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。": "Impossible de lire les jeux de cette Apple TV, rien n’a été supprimé. Vérifiez qu’elle est allumée et sur le même réseau que cet ordinateur, puis réessayez.",
+  "这份备份换不了设备": "Cette sauvegarde ne peut pas changer d’appareil",
+  "存档没有恢复完整": "La sauvegarde n’a été restaurée qu’en partie",
+  "存档没有恢复成功": "La sauvegarde n’a pas été restaurée",
+  "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。": "Cette sauvegarde ne peut être restaurée que sur l’appareil d’origine. Choisissez une autre sauvegarde, ou choisissez cet appareil et recommencez.",
+  "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。": "N’ouvrez pas encore ce jeu sur l’appareil. Reconnectez-le, gardez-le déverrouillé et relancez la restauration.",
+  "设备上的存档没有变：重新连上、保持解锁，再恢复一次。": "La sauvegarde sur l’appareil n’a pas changé. Reconnectez-le, gardez-le déverrouillé et relancez la restauration."
  }
 }

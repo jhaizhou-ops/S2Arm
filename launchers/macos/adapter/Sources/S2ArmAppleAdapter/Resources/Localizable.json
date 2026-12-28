@@ -11740,6 +11740,22 @@
   "en": "{0} disconnected. Plug the cable back in or join the same Wi-Fi, then try again."
  },
  {
+  "source": "这份备份没有存档索引或用户资料，换到别台游戏认不出，只能恢复到原来那台。",
+  "en": "This backup has no save index or player data. Another device could not read it, so it can only go back to the device it came from."
+ },
+ {
+  "source": "没能把存档恢复到 {0}，原来的存档已经放回去了，再试一次。",
+  "en": "Could not restore the save to {0}. The original save is back in place. Try again."
+ },
+ {
+  "source": "没能把存档恢复到 {0}，设备上的存档可能不完整。重新连上并保持解锁，再试一次。",
+  "en": "Could not restore the save to {0}. The save on the device may be incomplete. Reconnect it, keep it unlocked and try again."
+ },
+ {
+  "source": "删除存档备份",
+  "en": "Delete save backups"
+ },
+ {
   "source": "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。",
   "en": "Nothing was restored because the current save on {0} couldn't be backed up first. Make sure it's connected and unlocked, then try again."
  },
@@ -11850,5 +11866,17 @@
  {
   "source": "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。",
   "en": "Couldn’t read the games on this Apple TV, so nothing was deleted. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。",
+  "en": "This backup can only go back to the device it came from. Choose another backup, or choose that device and restore again."
+ },
+ {
+  "source": "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。",
+  "en": "Don’t open this game on the device yet. Reconnect it, keep it unlocked and restore again."
+ },
+ {
+  "source": "设备上的存档没有变：重新连上、保持解锁，再恢复一次。",
+  "en": "The save on the device is unchanged. Reconnect it, keep it unlocked and restore again."
  }
 ]

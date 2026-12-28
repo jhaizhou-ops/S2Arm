@@ -1,4 +1,4 @@
-// S2Arm（不是上游文件）：存档管理（SaveManageSheet）调的四个作业（pack/jobs/saves.py）：saveStatus 读当前存档、saveBackup 备份到玩家选的位置、
+// S2Arm（不是上游文件）：「存档」那一页（SaveDesk）调的作业（pack/jobs/saves.py）：saveStatus 读当前存档、saveBackup 备份到玩家选的位置、
 // saveInspect 检查一份备份（我方 .s2asave，或 JKSV / Checkpoint / yuzu / Ryujinx 的存档文件夹 / zip）、saveRestore 用检查过的备份覆盖当前存档。
 // 作业自己拿游戏库的执行锁：游戏在跑或别的任务在用游戏库时作业层拒绝，原话由弹窗显示。结果按作业层字段解成下面几个结构，字段缺了算读不全。
 import Foundation
@@ -36,6 +36,8 @@ struct SaveStatusInfo: Equatable {
 /// saveInspect 的结果：给玩家看的几项，加恢复时要原样带回去的三个校验值（备份与当前存档在检查后没变才恢复）。
 struct SavePreviewInfo: Equatable {
     let source: URL
+    /// 设备备份的 id：来源不是文件时（source 是空的）
+    var phoneBackup: String?
     let gameName: String
     let gameVersion: Int64
     let createdAt: Date?
@@ -78,6 +80,8 @@ struct SavePreviewInfo: Equatable {
 struct SaveRestoreInfo: Equatable {
     let hadOriginal: Bool
     let previousBackup: String
+    /// 恢复前留的那份在清单里的 id；原本没有存档为空
+    let backup: String
     /// 存档已恢复但事务记录没清完时作业层的原话；正常为空。
     let cleanupWarning: String
     /// 只是放进了待放区（这款在这台 Mac 上还没玩过），第一次启动时才进存档（#2066）
@@ -87,6 +91,7 @@ struct SaveRestoreInfo: Equatable {
         hadOriginal = r["hadOriginal"] as? Bool ?? false
         pending = r["pending"] as? Bool ?? false
         previousBackup = r["previousBackup"] as? String ?? ""
+        backup = r["backup"] as? String ?? ""
         cleanupWarning = r["cleanupWarning"] as? String ?? ""
     }
 }
@@ -101,6 +106,14 @@ struct PhoneSaveInfo: Equatable, Identifiable {
     let bytes: Int64
     /// Apple TV 拉回的：还没有放回设备的做法，只列出来
     let tv: Bool
+    /// 备份时游戏是哪一版；旧备份没记
+    let version: Int64?
+    /// 恢复前自动留的那份
+    let before: Bool
+    /// 带着存档索引和用户资料：换一台游戏也认得出
+    let indexed: Bool
+    /// 同一台更新的那份内容一样的是什么时候留的
+    let twinAt: Date?
 
     init?(_ r: [String: Any]) {
         guard let id = r["id"] as? String, let at = (r["at"] as? NSNumber)?.doubleValue else { return nil }
@@ -108,6 +121,10 @@ struct PhoneSaveInfo: Equatable, Identifiable {
         device = r["device"] as? String ?? ""; deviceName = r["deviceName"] as? String ?? ""
         bytes = (r["bytes"] as? NSNumber)?.int64Value ?? 0
         tv = r["tv"] as? Bool ?? false
+        version = (r["version"] as? NSNumber)?.int64Value
+        before = r["before"] as? Bool ?? false
+        indexed = r["indexed"] as? Bool ?? false
+        twinAt = (r["twinAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
     }
 }
 
@@ -127,7 +144,7 @@ struct PhoneSaves: Equatable {
     }
 }
 
-/// 存档弹窗里的一台设备
+/// 「存档」那一页的一台设备
 struct SaveDevice: Equatable, Identifiable {
     let id: String
     let name: String
@@ -191,10 +208,13 @@ extension S2ArmLauncherModel {
         return kept.isEmpty ? nil : (kept, r["added"] as? Bool ?? true)
     }
 
-    /// 把一份备份放回指定的设备（作业层先备份设备上现在的）。indexed = false：设备上和备份里都没有存档索引，游戏可能认不出；hadOriginal：设备上原本有存档
-    func phoneSaveRestore(_ gameID: String, backup: String, device: String, events: EventSink? = nil) async throws -> (indexed: Bool, hadOriginal: Bool) {
-        let r = try await saveJob("phoneSaveRestore", gameID: gameID, extra: ["device": device, "backup": backup], events: events)
-        return (r["indexed"] as? Bool ?? true, !(r["safetyBackup"] as? String ?? "").isEmpty)
+    /// 把一份存档放到指定的设备（作业层先备份设备上现在的）。from：来源四选一 + 重试时上次留的那份，见 install.restore_phone_save。
+    ///   indexed = false：设备上和备份里都没有存档索引，游戏可能认不出；safety：恢复前留的那份的 id，设备上原本没有存档为空
+    func phoneSaveRestore(_ gameID: String, device: String, from source: [String: Any], events: EventSink? = nil) async throws -> (indexed: Bool, safety: String) {
+        var extra = source
+        extra["device"] = device
+        let r = try await saveJob("phoneSaveRestore", gameID: gameID, extra: extra, events: events)
+        return (r["indexed"] as? Bool ?? true, r["safetyBackup"] as? String ?? "")
     }
 
     /// 备份到 destination（玩家在保存面板里选的文件）；回作业层实际写下的路径。
@@ -213,11 +233,18 @@ extension S2ArmLauncherModel {
         guard let preview = SavePreviewInfo(r, source: source) else { throw SaveResultIncomplete() }
         return preview
     }
+    /// 检查一份设备备份，准备放到这台 Mac
+    func saveInspect(_ gameID: String, phoneBackup id: String) async throws -> SavePreviewInfo {
+        let r = try await saveJob("saveInspect", gameID: gameID, extra: ["phoneBackup": id])
+        guard var preview = SavePreviewInfo(r, source: URL(fileURLWithPath: "/")) else { throw SaveResultIncomplete() }
+        preview.phoneBackup = id
+        return preview
+    }
 
     /// 用检查过的备份覆盖当前存档：带回检查时的三个校验值，备份或当前存档变了作业层拒绝（save_changed）。
     func saveRestore(_ gameID: String, preview: SavePreviewInfo, sync: Bool = false, events: EventSink? = nil) async throws -> SaveRestoreInfo {
-        var extra: [String: Any] = ["path": preview.source.path, "archiveSha256": preview.archiveSha256,
-                                    "targetFingerprint": preview.targetFingerprint, "previewLibraryId": preview.previewLibraryId]
+        var extra: [String: Any] = ["archiveSha256": preview.archiveSha256, "targetFingerprint": preview.targetFingerprint, "previewLibraryId": preview.previewLibraryId]
+        if let id = preview.phoneBackup { extra["phoneBackup"] = id } else { extra["path"] = preview.source.path }
         if sync { extra["sync"] = true }
         if let player = S2ArmLauncherModel.playerRequest() { extra["player"] = player }
         return SaveRestoreInfo(try await saveJob("saveRestore", gameID: gameID, extra: extra, events: events))

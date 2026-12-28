@@ -2,6 +2,9 @@
 // Copyright 2026 S2Arm contributors
 // 清单上的时间：语言跟 App，12 / 24 小时制跟系统。
 import Foundation
+import NXCore
+import NXLauncher
+import NXModel
 
 enum LauncherClock {
     /// `language`：App 的语言代号
@@ -32,4 +35,22 @@ enum LauncherClock {
         f.setLocalizedDateFormatFromTemplate(calendar.isDate(date, equalTo: now, toGranularity: .year) ? "MMMdjmm" : "yMMMdjmm")
         return f.string(from: date)
     }
+}
+
+extension Localizer {
+    /// 「今天 14:20」「12-24 21:05」；不是今年的带年份。`inline`：接在别的字后面，首字母不大写
+    func moment(_ at: Date, inline: Bool = false) -> String {
+        let f = DateFormatter()
+        f.locale = LauncherClock.locale(lang.code); f.formattingContext = inline ? .middleOfSentence : .beginningOfSentence
+        if Calendar.current.isDateInToday(at) || Calendar.current.isDateInYesterday(at) {
+            f.dateStyle = .short; f.timeStyle = .short; f.doesRelativeDateFormatting = true
+            return f.string(from: at)
+        }
+        f.setLocalizedDateFormatFromTemplate(Calendar.current.isDate(at, equalTo: Date(), toGranularity: .year) ? "MMdd" : "yMMdd")
+        let day = f.string(from: at).replacingOccurrences(of: "/", with: "-")
+        f.setLocalizedDateFormatFromTemplate("jmm")
+        return day + " " + f.string(from: at)
+    }
+    /// 680 宽的弹窗，左边组名那一栏
+    var groupLabelNarrow: CGFloat { lang.code.hasPrefix("zh") ? LauncherTheme.Metrics.groupLabelNarrow : LauncherTheme.Metrics.groupLabelNarrowWide }
 }

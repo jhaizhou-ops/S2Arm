@@ -86,6 +86,10 @@ package enum LauncherTheme {
         package static let compactWidth: CGFloat = 560
         /// 弹窗上再弹的小表单（备份、恢复存档）：宽、高都固定，换步骤不跳
         package static let smallWidth: CGFloat = 520
+        /// 储存空间：清单、恢复两区都放得下
+        package static let storageHeight: CGFloat = 769
+        /// 只问一句的确认窗
+        package static let confirmWidth: CGFloat = 360
         package static let smallHeight: CGFloat = 360
         /// 启动设置里的金手指子弹窗：全部、启用中两页一样高，换页不跳动
         package static let layerHeight: CGFloat = 600
@@ -276,13 +280,14 @@ package enum LauncherTheme {
 }
 
 package enum LauncherSheetSize {
-    case settings, form, compact, small
+    case settings, form, compact, small, confirm
     package var width: CGFloat {
         switch self {
         case .settings: return LauncherTheme.Metrics.settingsWidth
         case .form: return LauncherTheme.Metrics.formWidth
         case .compact: return LauncherTheme.Metrics.compactWidth
         case .small: return LauncherTheme.Metrics.smallWidth
+        case .confirm: return LauncherTheme.Metrics.confirmWidth
         }
     }
     /// 弹窗窗口高度上限：AppKit beginSheet 在弹窗高度 <= 父窗口高度 - 136 pt 时才会以父窗口中心垂直居中（留出顶栏 + 对称底边距），

@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 import layout
+import save_shelf
 import saves
 from core import Failure, atomic, make_dirs, read
 
@@ -120,6 +121,10 @@ def _hold_back(c, game, root, env):
 
 
 def _write(c, game, root, auto, changed):
+    have = save_shelf.same(auto.parent, (save_shelf.current(c, root) or {}).get("content"))
+    if have:   # 已经有一样的备份：只更新时间
+        os.utime(have["path"])
+        return
     make_dirs(auto)
     marks = read(auto / MARKS, {})
     marks = marks if isinstance(marks, dict) else {}

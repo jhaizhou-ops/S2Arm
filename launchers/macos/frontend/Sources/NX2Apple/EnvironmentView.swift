@@ -27,6 +27,7 @@ private enum SettingsTab: String, CaseIterable {
 
 struct EnvironmentView: View {
     @ObservedObject var model: S2ArmLauncherModel
+    @Environment(\.padControls) private var padControls
     @EnvironmentObject var loc: Localizer
     @Environment(\.dismiss) private var dismiss
     var onOpenSpace: (() -> Void)? = nil
@@ -70,8 +71,9 @@ struct EnvironmentView: View {
             }
             // 装机清单「去设置」（证书一栏，devCertSettings）点过来：滚到签名身份那张卡、亮边框
             // 签名身份那张卡在「iPhone」标签：先切过去再滚，停在别的标签时卡片没渲染、滚不到
-            .onAppear { if model.settingsFocus != nil { selectedTab = .iphone; DispatchQueue.main.async { proxy.scrollTo(Self.installModeID, anchor: .top) } } }
-            .onChange(of: model.settingsFocus) { f in if f != nil { selectedTab = .iphone; DispatchQueue.main.async { withAnimation { proxy.scrollTo(Self.installModeID, anchor: .top) } } } }
+            // 存档页的「iCloud 同步设置」（cloudFocus）：滚到 iCloud 那张卡，导航停在开关上
+            .onAppear { if let f = model.settingsFocus { selectedTab = .iphone; DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { land(f, proxy) } } }   // 弹窗刚开，等这一页排好才滚得动
+            .onChange(of: model.settingsFocus) { f in if let f { selectedTab = .iphone; DispatchQueue.main.async { withAnimation { land(f, proxy) } } } }
             }
             LauncherSheetFooter {
                 if selectedTab == .environment {
@@ -96,6 +98,13 @@ struct EnvironmentView: View {
         }
         .launcherSheet(.settings)
         .onExitCommand { dismiss() }
+    }
+
+    static let cloudFocus = "cloudSaves"
+    private func land(_ focus: String, _ proxy: ScrollViewProxy) {
+        guard focus == Self.cloudFocus else { proxy.scrollTo(Self.installModeID, anchor: .top); return }
+        proxy.scrollTo(Self.cloudFocus, anchor: .bottom)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if let pad = padControls as? LauncherPadNavigation, pad.visible { pad.focus("env.cloud.sync") } }
     }
 
     private func tabBar(failing: [ToolCheck]) -> some View {
@@ -215,6 +224,7 @@ struct EnvironmentView: View {
                 }
             }
         }
+        .id(Self.cloudFocus)
     }
 
     /// 一个开关一行；没存成时说明换成黄字
