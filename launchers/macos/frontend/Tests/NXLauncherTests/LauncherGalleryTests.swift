@@ -346,13 +346,38 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         XCTAssertEqual(try key([:]), "library.play")
         XCTAssertEqual(try key(["ready": false]), "exportsheet.go")
         XCTAssertEqual(try key(["ready": false, "iphoneInstall": ["at": 1, "free": true]]), "console.do.renew")
-        XCTAssertEqual(try key(["ready": false, "iphoneReady": false]), "home.hint.build")
+        XCTAssertEqual(try key(["ready": false, "iphoneReady": false]), "home.prepare")
         XCTAssertEqual(try key([:], busy: true), "console.game.open")
         XCTAssertEqual(try key(["ready": false], queued: true, busy: true), "home.queue.cancel")
+        // 主按钮和提示用同一条字，写的都是出包；名字下面的状态写未出包
+        let build = ["zh": "出包", "zh-Hant": "出包", "en": "Build", "ja": "ビルド", "fr": "Compiler", "es": "Compilar"]
         for language in Lang.all {
-            for key in ["library.play", "exportsheet.go", "console.do.renew", "home.hint.build", "console.game.open", "home.queue.cancel"] {
+            XCTAssertEqual(Localizer(language).t("home.prepare"), build[language.code], language.code)
+            XCTAssertEqual(Localizer(language).t("s2arm.library.notPrepared"), Localizer(language).t("batch.tab.unpacked"), "\(language.code)：首页状态和批量页的说法一样")
+            for key in ["library.play", "exportsheet.go", "console.do.renew", "home.prepare", "console.game.open", "home.queue.cancel"] {
                 XCTAssertNotEqual(Localizer(language).t(key), key, "\(language.code) 缺 \(key)")
             }
+        }
+    }
+    /// 只出过 Android / Apple TV 版的款，名字下面写哪个已出包，不写未出包
+    func testStatusNamesAndroidAndAppleTVBuilds() async throws {
+        func line(_ tv: Bool, _ android: Bool, _ language: String) throws -> String? {
+            let game = try XCTUnwrap(GameSummary(catalog: Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "appleTvReady": tv, "androidReady": android])))
+            return LauncherView.otherBuilds(game, Localizer(try XCTUnwrap(Lang.all.first { $0.code == language })))
+        }
+        XCTAssertNil(try line(false, false, "zh-Hant"))
+        XCTAssertEqual(try line(false, true, "zh-Hant"), "Android 已出包")
+        XCTAssertEqual(try line(true, false, "zh-Hant"), "Apple TV 已出包")
+        XCTAssertEqual(try line(false, true, "en"), "Built for Android")
+        for language in Lang.all {
+            let both = try XCTUnwrap(line(true, true, language.code))
+            XCTAssertTrue(both.contains("Apple TV") && both.contains("Android") && !both.contains("{0}"), both)
+        }
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        for (name, tv, android) in [("android", false, true), ("tv", true, false), ("both", true, true)] {
+            try await library(fixture, [Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "appleTvReady": tv, "androidReady": android])])
+            try await show("R38-" + name, fixture, size: CGSize(width: 1440, height: 848), page)
         }
     }
     /// 首页提示跟着焦点换字：停在卡片上写开始游戏 / 出包，走到下面的按钮写确认

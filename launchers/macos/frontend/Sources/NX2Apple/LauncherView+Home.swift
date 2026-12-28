@@ -140,7 +140,7 @@ extension LauncherView {
                 // 安卓那一格（0.7.3）：「出安卓包」/ 安卓「更新这款」/「无需更新」同一个位置；放不下时最先收成安卓图标，这一排始终一行、不叠
                 HeroAndroidButton(model: model, game: game).layoutPriority(-1)
                 // 出包页（Mac / Apple TV / 安卓等其它平台）不再并排放在这里：游戏页只有「更新」「导出」两件事（维护者 11-21 定），
-                //   出包从「…」菜单和右键菜单进；还没准备的款主按钮「准备游戏」照旧去出包页
+                //   出包从「…」菜单和右键菜单进；还没准备的款主按钮「出包」照旧去出包页
                 // 只留两个人人认得的圆钮（…、♡）；「查看出包结果」「启动设置」收进「…」菜单（11-16 维护者：三条横杠看不出是启动设置，一行三种形状不统一）
                 Button { moreFor = game.id } label: { Image(systemName: "ellipsis") }
                     .controllerButtonStyle(ConsoleIconButtonStyle(size: LauncherTheme.Metrics.heroControlHeight)).controllerID("hero.more")
@@ -410,7 +410,7 @@ extension LauncherView {
         if busy { return "console.game.open" }
         if game.playable { return "library.play" }
         if game.iphoneReady { return renews(game) ? "console.do.renew" : "exportsheet.go" }
-        return "home.hint.build"
+        return "home.prepare"
     }
     private func homeHint(_ shortcut: PadShortcut, _ title: String) -> some View {
         HomeControllerHint(presentation: navigation.presentation, shortcut: shortcut, title: title)
@@ -462,7 +462,7 @@ extension LauncherView {
         if game.iphoneReady { return txt(Self.renews(game) ? "library.hero.renew" : "exportsheet.open") }
         return loc.t("home.prepare")
     }
-    /// 主按钮的手柄 id：能玩 → 开始游戏；做过 iPhone 版 → 导出（免费账号装过的是续签）；都没有 → 准备（出包页）。
+    /// 主按钮的手柄 id：能玩 → 开始游戏；做过 iPhone 版 → 导出（免费账号装过的是续签）；都没有 → 出包（出包页）。
     ///   续签单独一个 id：主按钮是「续签」时旁边照样给「导出…」（续签只预勾原来那台，要装到另一台的玩家得有导出入口）
     static func homePrimaryID(_ game: GameSummary) -> String {
         game.playable ? "hero.play" : !game.iphoneReady ? "hero.export" : renews(game) ? "hero.renew" : "hero.exportSheet"

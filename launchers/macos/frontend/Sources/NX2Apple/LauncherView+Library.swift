@@ -149,9 +149,16 @@ extension LauncherView {
         if game.playable { parts.append(loc.t("library.ready")) }
         if parts.isEmpty {
             if game.iphoneReady { return (txt("library.status.iphone"), LauncherPalette.ready) }
+            if let built = Self.otherBuilds(game, loc) { return (built, LauncherPalette.ready) }
             return (loc.t("s2arm.library.notPrepared"), LauncherPalette.unbuilt)
         }
         return (parts.joined(separator: " · "), LauncherPalette.ready)
+    }
+
+    /// Mac、iPhone 版都没有、只出过 Apple TV / 安卓版：「Android 已出包」，写法同批量页；都没出过为 nil
+    static func otherBuilds(_ game: GameSummary, _ loc: Localizer) -> String? {
+        let built: [ExportPlatform] = (game.appleTvReady ? [.tvos] : []) + (game.androidReady ? [.android] : [])
+        return built.isEmpty ? nil : loc.t("batch.packed").replacingOccurrences(of: "{0}", with: BatchExportView.names(built, loc))
     }
 
     /// 状态前面的线条图标；nil = 正在进行，画转圈
@@ -161,7 +168,7 @@ extension LauncherView {
         switch game.location.state {
         case "offline": return "externaldrive"
         case "missing": return "xmark"
-        default: return game.playable || game.iphoneReady ? "checkmark" : "circle.dashed"
+        default: return game.playable || game.iphoneReady || Self.otherBuilds(game, loc) != nil ? "checkmark" : "circle.dashed"
         }
     }
 

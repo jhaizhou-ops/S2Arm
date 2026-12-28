@@ -888,7 +888,7 @@ import S2ArmAppleAdapter
         let confirm = [pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY][mapping.source(for: 0)]
         confirm.setValue(1); navigation.source.tick(now: 0.01)
         XCTAssertEqual(actions, [.confirm], "合成输入须按当前四键映射产出确认，不能假定本机使用默认排列")
-        XCTAssertEqual(fixture.model.exportFor, game.id, "卡片确认执行主操作（准备游戏），同 R2")
+        XCTAssertEqual(fixture.model.exportFor, game.id, "卡片确认执行主操作（出包），同 R2")
         try await settled(window, fixture.navigation, fixture.model.gamepad)
         navigation.source.tick(now: 0.8)
         XCTAssertFalse(fixture.runner.requests.contains { $0["operation"] as? String == "export" },

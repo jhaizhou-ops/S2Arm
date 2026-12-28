@@ -24,7 +24,7 @@ struct BatchExportView: View {
     var body: some View {
         let cells = model.batchCells(), rows = shown(cells)
         GeometryReader { area in
-            let wide = area.size.width >= Self.twoColumns, columns = Columns(area.size.width, roomy: loc.lang.code.hasPrefix("zh"))
+            let wide = area.size.width >= Self.twoColumns, columns = Columns(area.size.width)
             VStack(spacing: 0) {
                 if wide {
                     VStack(alignment: .leading, spacing: LauncherTheme.Space.page) {
@@ -207,10 +207,10 @@ struct BatchExportView: View {
 
     /// 勾选框那几栏的宽。平台名只写在表头，下面每一格和它左缘对齐
     struct Columns {
-        var rebuild: CGFloat = 116, platforms: [ExportPlatform: CGFloat] = [.ios: 104, .tvos: 112, .android: 152, .mac: 84]
-        /// `roomy`：中文的状态短，间距照设计稿；其他语言在一般大小的窗口就收窄，留给游戏名和状态
-        init(_ width: CGFloat, roomy: Bool) {
-            if width < BatchExportView.twoColumns + (roomy ? 0 : 240) { rebuild = 96; platforms = [.ios: 88, .tvos: 100, .android: 128, .mac: 60] }
+        var rebuild: CGFloat = 116, platforms: [ExportPlatform: CGFloat] = [.ios: 104, .tvos: 112, .android: 108, .mac: 84]
+        /// 一般大小的窗口收窄，留给游戏名和状态
+        init(_ width: CGFloat) {
+            if width < BatchExportView.twoColumns + 240 { rebuild = 112; platforms = [.ios: 88, .tvos: 96, .android: 92, .mac: 60] }
         }
     }
 
@@ -220,14 +220,14 @@ struct BatchExportView: View {
             Text(rows.count == total ? t(total == 1 ? "count.one" : "count", "\(total)") : t("count.of", "\(rows.count)", "\(total)"))
                 .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).accessibilityIdentifier("batch.count")
             Spacer(minLength: LauncherTheme.Space.medium)
-            Text(loc.t("androidsheet.rebuild")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).lineLimit(2)
+            Text(loc.t("androidsheet.rebuild")).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.trailing, LauncherTheme.Space.small).frame(width: columns.rebuild, alignment: .leading)
             ForEach(model.batchColumns) { p in
                 let open = rows.filter { row in
                     guard !model.batchLocked(row.id), let c = cells[row.id]?[p], !c.busy else { return false }
                     return c.look != .installed || row.picked.contains(p)
                 }
-                headBox(Self.name(p), t("all", Self.name(p)), id: p.rawValue, width: columns.platforms[p] ?? 0, beta: p == .android,
+                headBox(Self.name(p), t("all", Self.name(p)), id: p.rawValue, width: columns.platforms[p] ?? 0,
                         on: open.filter { $0.picked.contains(p) }.count, of: open.count) { on in edit(open) { $0.set(p, on, $1) } }
             }
         }
@@ -240,12 +240,9 @@ struct BatchExportView: View {
         for i in model.batchDraft.indices where ids.contains(model.batchDraft[i].id) { change(&model.batchDraft[i], cells[model.batchDraft[i].id] ?? [:]) }
     }
 
-    private func headBox(_ title: String, _ spoken: String, id: String, width: CGFloat, beta: Bool = false, on: Int, of total: Int, set: @escaping (Bool) -> Void) -> some View {
+    private func headBox(_ title: String, _ spoken: String, id: String, width: CGFloat, on: Int, of total: Int, set: @escaping (Bool) -> Void) -> some View {
         BatchBox(look: on == 0 ? .empty : on == total ? .on : .mixed, id: "batch.all." + id, spoken: spoken, tip: spoken, disabled: total == 0, action: { set(on != total) }) {
-            HStack(spacing: LauncherTheme.Space.small) {
-                Text(title).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1)
-                if beta { LauncherBadge.beta(LauncherTheme.Colors.secondary).fixedSize() }
-            }
+            Text(title).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1)
         }
         .frame(width: width, alignment: .leading)
     }
