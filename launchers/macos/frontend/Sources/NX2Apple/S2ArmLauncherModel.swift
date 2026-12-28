@@ -257,6 +257,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var tasksOpen = false
     @Published var taskPage = LauncherTask.Page.pack
     @Published var taskSelection: String?
+    /// 排着的各件加进来的时刻（任务号 → 时刻），只由清单自己记
+    var taskQueuedAt: [String: Date] = [:]
     @Published var taskConfirm: String?
     /// 这次打开以来做完的，旧的在前
     @Published var taskHistory: [LauncherTask] = []

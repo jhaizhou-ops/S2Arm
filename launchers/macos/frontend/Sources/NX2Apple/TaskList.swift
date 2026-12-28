@@ -96,6 +96,25 @@ struct LauncherTask: Identifiable, Equatable {
         var rank: Int { self == .queued ? 1 : live ? 0 : 2 }
     }
     enum Page: String { case pack, device }
+    /// 清单上的分区，由上到下
+    enum Section: String, CaseIterable { case running, queued, failed, done, cancelled }
+    var section: Section {
+        switch state {
+        case .queued: return .queued
+        case .completed: return .done
+        case .failed: return .failed
+        case .cancelled: return .cancelled
+        case .running, .stopping, .waiting: return .running
+        }
+    }
+    /// 分区排好的样子：区内新的在上，同一刻加进来的照原来的先后
+    static func sections(_ tasks: [LauncherTask]) -> [(section: Section, tasks: [LauncherTask])] {
+        Section.allCases.compactMap { section in
+            let mine = tasks.enumerated().filter { $0.element.section == section }
+                .sorted { ($0.element.time, $1.offset) > ($1.element.time, $0.offset) }.map(\.element)
+            return mine.isEmpty ? nil : (section, mine)
+        }
+    }
     /// 在哪里：停、取消时找它
     enum Place: Equatable { case slot(S2ArmLauncherModel.Slot), export, batch, phone(UUID), afterPack, tv, flow, delete, history }
 
@@ -113,6 +132,10 @@ struct LauncherTask: Identifiable, Equatable {
     /// 出包：要出的平台（还没开始的也列得出来）
     var platforms: [ExportPlatform] = []
     var ended = Date.distantPast
+    /// 排着的：什么时候加进来的
+    var added = Date.distantPast
+    /// 清单上写的时间：排着的是加入，在做的是开始，结束的是结束
+    var time: Date { state == .queued ? added : state.live ? session?.started ?? added : ended }
 
     var page: Page { device == nil ? .pack : .device }
     /// 按下去真的停得下来，还是还没开始、只是不做了；正在装进手机的那一步两样都不行
@@ -165,12 +188,13 @@ extension S2ArmLauncherModel {
     /// 一个会话 → 清单上的一列（更新所选一款一列）
     private func rows(_ s: JobSession, _ place: LauncherTask.Place) -> [LauncherTask] {
         guard !Self.unlistedKinds.contains(s.kind) else { return [] }
-        let state: LauncherTask.State
+        var state: LauncherTask.State
         switch s.phase {
         case .running: state = s.wait.map { .waiting($0) } ?? .running
         case .stopping: state = .stopping
         case .finished(let end): state = end == .completed ? .completed : end == .cancelled ? .cancelled : .failed
         }
+        if state == .completed, s.export?.failed.isEmpty == false { state = .failed }   // 有一个平台没出成，整件就算没成
         func row(_ gameID: String?, _ name: String, _ state: LauncherTask.State, _ push: PushItem? = nil) -> LauncherTask {
             LauncherTask(id: LauncherTask.key(s.kind, gameID, s.device, name), kind: s.kind, gameID: gameID, name: name, device: s.device, state: state, place: place,
                          session: s, push: push, platforms: s.export?.platforms ?? [], ended: s.ended ?? .distantPast)
@@ -235,6 +259,14 @@ extension S2ArmLauncherModel {
         return out.filter { seen.insert($0.id).inserted }
     }
 
+    /// 排着的各件是什么时候加进来的：队列有七八条，不各记各的，第一次在清单上看到就是加入的时刻
+    private func stampQueued(_ tasks: [LauncherTask]) -> [LauncherTask] {
+        let waiting = Set(tasks.filter { $0.state == .queued }.map(\.id)), now = Date()
+        taskQueuedAt = taskQueuedAt.filter { waiting.contains($0.key) }
+        for id in waiting where taskQueuedAt[id] == nil { taskQueuedAt[id] = now }
+        return tasks.map { t in var t = t; if t.state == .queued { t.added = taskQueuedAt[t.id] ?? now }; return t }
+    }
+
     /// 全部任务：进行中、排队中、已结束；已结束的新的在上
     var tasks: [LauncherTask] {
         var running = runningTasks
@@ -243,8 +275,8 @@ extension S2ArmLauncherModel {
         running.removeAll { !$0.state.live && waiting.contains($0.id) }   // 这一单里没传成、又重新排上的：只留排着的那一条
         let shown = waiting.union(running.map(\.id))
         let pushed = running.filter { $0.state == .queued || !$0.state.live }   // 更新所选里还没轮到的、已经推完的
-        return running.filter { $0.state.rank == 0 } + (pushed + queued).filter { $0.state == .queued }
-            + (pushed.filter { $0.state != .queued } + taskHistory.reversed().filter { !shown.contains($0.id) })
+        return stampQueued(running.filter { $0.state.rank == 0 } + (pushed + queued).filter { $0.state == .queued }
+            + (pushed.filter { $0.state != .queued } + taskHistory.reversed().filter { !shown.contains($0.id) }))
     }
     var liveTaskCount: Int { tasks.filter(\.state.live).count }
 
@@ -304,12 +336,17 @@ extension S2ArmLauncherModel {
         taskPage = page; taskSelection = (mine.first { $0.state.rank == 0 } ?? mine.first)?.id
     }
 
-    func clearTask(_ id: String) {
+    /// 这一列没了以后轮到哪一列：照画面上的先后，下一列，没有就上一列
+    func taskAfter(_ id: String) -> String? {
         let all = tasks
-        if taskSelection == id, let i = all.firstIndex(where: { $0.id == id }) {
-            let page = all[i].page, rest = all.indices.filter { $0 != i && all[$0].page == page }
-            taskSelection = (rest.first { $0 > i } ?? rest.last).map { all[$0].id }
-        }
+        guard let page = all.first(where: { $0.id == id })?.page else { return nil }
+        let shown = LauncherTask.sections(all.filter { $0.page == page }).flatMap(\.tasks).map(\.id)
+        guard let i = shown.firstIndex(of: id) else { return nil }
+        return shown.dropFirst(i + 1).first ?? (i > 0 ? shown[i - 1] : nil)
+    }
+
+    func clearTask(_ id: String) {
+        if taskSelection == id { taskSelection = taskAfter(id) }
         taskHistory.removeAll { $0.id == id }
     }
     func clearFinishedTasks() {

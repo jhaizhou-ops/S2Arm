@@ -45,13 +45,12 @@ import S2ArmAppleAdapter
     }
     /// 清单那一行小字
     func status(_ t: LauncherTask) -> String {
-        let pack = Self.verb(t) == "pack"
         switch t.state {
-        case .running: return t.fraction.map { (pack ? "" : noun(t) + " ") + "\(Int($0 * 100))%" } ?? about("task.doing", t)
+        case .running: return t.fraction.map { noun(t) + " \(Int($0 * 100))%" } ?? about("task.doing", t)
         case .stopping: return loc.t("task.stopping")
         case .waiting(let w): return loc.t("task.wait." + w.reason.rawValue)
-        case .queued: return loc.t(t.note.isEmpty ? "task.queued" : t.note)
-        case .completed: return pack ? loc.t("task.done") : about("task.done.verb", t)
+        case .queued: return loc.t(!t.note.isEmpty ? t.note : Self.verb(t) == "pack" ? "task.queued.pack" : "task.queued")
+        case .completed: return about("task.done.verb", t)
         case .failed: return t.session?.wrong(in: t) == .reconnect ? loc.t("task.wait.lost") : about("task.failed", t)
         case .cancelled: return loc.t(t.note.isEmpty ? "task.cancelled" : t.note)
         }
@@ -61,8 +60,14 @@ import S2ArmAppleAdapter
         case .waiting: return LauncherPalette.warning
         case .failed: return LauncherPalette.danger
         case .completed: return LauncherPalette.ready
+        case .running: return LauncherPalette.cream
         default: return LauncherTheme.Colors.secondary
         }
+    }
+    /// 时间的完整说法：鼠标停上去、VoiceOver 念的
+    func time(_ t: LauncherTask) -> String {
+        loc.t(t.state == .queued ? "task.time.added" : t.state.live ? "task.time.started" : "task.time.ended")
+            .replacingOccurrences(of: "{0}", with: LauncherClock.full(t.time, locale: LauncherClock.locale(loc.lang.code)))
     }
     /// 详情标题旁边：做什么、做到哪台
     func sub(_ t: LauncherTask) -> String {
@@ -92,17 +97,18 @@ extension ExportPlatform {
     var symbol: String { tv ? "appletv" : android ? "android" : S2ArmLauncherModel.deviceSymbol(kind) }
 }
 
-/// 平台、装置的小图标：一律白灰，不拿来表示做没做完
+/// 平台、装置的小图标：平常一律白灰；只有任务清单的平台胶囊照状态上色
 struct PlatformMark: View {
     let symbol: String
     var size = LauncherTheme.IconSize.small
+    var color = LauncherTheme.Colors.secondary
     var body: some View {
         Group {
             if symbol == "appletv" { AppleTVGlyph(width: size + 6) }
             else if symbol == "android" { AndroidGlyph().scaleEffect((size + 2) / 22).frame(width: size + 2, height: size) }
             else { Image(systemName: symbol).font(.system(size: size, weight: .medium)) }
         }
-        .foregroundStyle(LauncherTheme.Colors.secondary)
+        .foregroundStyle(color)
     }
 }
 
@@ -115,6 +121,8 @@ struct TaskPage: View {
     let uiLanguage: String
     /// 窄窗口：先看清单，点一行才进详情
     @State private var opened = false
+    /// 过了午夜，「14:05」要换成「昨天」
+    @State private var day = Date()
 
     static let listWidth: CGFloat = 376
     static let twoColumns: CGFloat = 1040
@@ -197,78 +205,25 @@ struct TaskPage: View {
                              alerts: Set(pages.filter { p in all.contains { $0.page == p && $0.state == .failed } }.map(\.rawValue))) { model.showTaskPage(LauncherTask.Page(rawValue: $0) ?? .pack) }
             }
             LauncherScroll {
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                    if page == .pack { ForEach(shown) { row($0, selected: $0.id == selected) } }
-                    else {
-                        ForEach(devices(shown), id: \.self) { device in
-                            deviceTitle(device, lost: shown.contains { $0.device?.id == device.id && $0.state.lostDevice })
-                            ForEach(shown.filter { $0.device?.id == device.id }) { row($0, selected: $0.id == selected) }
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+                    ForEach(LauncherTask.sections(shown), id: \.section) { section, tasks in
+                        VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                            HStack(spacing: LauncherTheme.Space.small) {
+                                Text(loc.t("task.section." + section.rawValue)).font(LauncherTheme.TypeStyle.captionStrong)
+                                Text("\(tasks.count)").font(LauncherTheme.TypeStyle.caption).monospacedDigit()
+                            }
+                            .foregroundStyle(LauncherTheme.Colors.secondary).padding(.horizontal, LauncherTheme.Space.small)
+                            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                            ForEach(tasks) { t in
+                                TaskRow(model: model, navigation: model.gamepad, covers: covers, task: t, selected: t.id == selected, day: day) { model.taskSelection = t.id; opened = true }
+                            }
                         }
                     }
                 }
                 .padding(.bottom, LauncherTheme.Space.section)
             }
         }
-    }
-
-    /// 有任务的各台：iPhone 和 iPad、Android、Apple TV；同一台的名字可能前后读到的不一样，按号认
-    private func devices(_ tasks: [LauncherTask]) -> [TaskDevice] {
-        var seen = Set<String>()
-        return tasks.compactMap(\.device).filter { seen.insert($0.id).inserted }.enumerated().sorted { ($0.element.order, $0.offset) < ($1.element.order, $1.offset) }.map(\.element)
-    }
-
-    private func deviceTitle(_ d: TaskDevice, lost: Bool) -> some View {
-        HStack(spacing: LauncherTheme.Space.small) {
-            PlatformMark(symbol: lost ? "iphone.slash" : d.symbol).accessibilityLabel(d.kind.isEmpty ? "iPhone / iPad" : d.kind)
-            Text(text.deviceName(d)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(text.deviceName(d))
-        }
-        .padding(.horizontal, LauncherTheme.Space.small).padding(.top, LauncherTheme.Space.small).frame(height: 28, alignment: .bottom)
-    }
-
-    private func row(_ t: LauncherTask, selected: Bool) -> some View {
-        HStack(spacing: LauncherTheme.Space.small) {
-            Button { model.taskSelection = t.id; opened = true } label: {
-                HStack(spacing: LauncherTheme.Space.medium) {
-                    artwork(t)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(text.name(t)).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).truncationMode(.tail)
-                        HStack(spacing: 6) {
-                            if t.state == .running, t.fraction == nil { LauncherSpinner(size: 10) }
-                            ForEach(t.platforms.filter { _ in t.page == .pack }, id: \.self) { PlatformMark(symbol: $0.mark, size: LauncherTheme.IconSize.tiny).accessibilityLabel($0.title(loc)) }
-                            Text(text.status(t)).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(text.color(t)).lineLimit(1)
-                        }
-                        if let f = t.fraction, t.state.rank == 0 { LauncherProgressBar(value: f).frame(height: 2).padding(.top, 2) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
-            }
-            .controllerButtonStyle(.plain).help(text.name(t)).controllerID("task." + t.id).controllerRingRadius(LauncherTheme.Metrics.controlRadius)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            Group {
-                if t.action == .stop { rowButton("stop.fill", framed: true, loc.t("task.stop"), t) { model.taskConfirm = t.id } }
-                else if t.action == .cancel { rowButton("xmark", framed: false, loc.t("task.cancel"), t) { model.taskConfirm = t.id } }
-                else if !t.state.live, t.place == .history { rowButton("xmark", framed: false, loc.t("task.forget"), t) { model.clearTask(t.id) } }
-            }
-            .frame(width: 28, height: 28)
-        }
-        .padding(LauncherTheme.Space.small)
-        .background { if selected { RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous).fill(LauncherTheme.Colors.active) } }
-    }
-
-    private func rowButton(_ symbol: String, framed: Bool, _ title: String, _ t: LauncherTask, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol) }.controllerButtonStyle(TaskRowButtonStyle(framed: framed))
-            .launcherTooltip(title).accessibilityLabel(title + " · " + text.name(t)).controllerID("task.end." + t.id)
-    }
-
-    private func artwork(_ t: LauncherTask) -> some View {
-        let game = t.gameID.flatMap { id in model.games.first { $0.id.uppercased() == id.uppercased() } }
-        return Group {
-            if game == nil {
-                ZStack { LauncherPalette.emptyArt; Image(nsImage: BrandArt.mark).resizable().scaledToFit().frame(height: 20) }
-            } else { GameArtwork(covers: covers, cover: game?.cover) }
-        }
-        .frame(width: 70, height: 40).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)).accessibilityHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in day = Date() }
     }
 
     // ---- 详情 ----
@@ -345,9 +300,142 @@ private extension LauncherTask.State {
     var lostDevice: Bool { if case .waiting(let w) = self { return w.reason == .reconnect }; return false }
 }
 
+/// 清单上的一件：整列是一颗按钮，右边那颗停止、取消或清掉叠在上面。
+/// 平常右边写时间，鼠标或导航停在这一列才换成 ×；两样占同一个位置，文字不动
+private struct TaskRow: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @ObservedObject var navigation: LauncherPadNavigation
+    @ObservedObject var covers: CoverCache
+    @EnvironmentObject var loc: Localizer
+    let task: LauncherTask
+    let selected: Bool
+    /// 换日时跟着换，让时间重写
+    let day: Date
+    let open: () -> Void
+    @State private var over = false
+    @FocusState private var key: Part?
+    private enum Part { case row, end }
+
+    private var text: TaskText { TaskText(loc: loc) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous) }
+    private var rowID: String { "task." + task.id }
+    private var endID: String { "task.end." + task.id }
+    private var landed: Bool { over || key != nil || navigation.visible && [rowID, endID].contains(navigation.focusedID) }
+
+    /// 右边那颗按下去做什么；nil = 没有按钮（正在装进手机、正在停止）
+    private var end: (symbol: String, title: String, run: () -> Void)? {
+        switch task.action {
+        case .stop: return ("stop.fill", loc.t("task.stop"), { model.taskConfirm = task.id })
+        case .cancel: return ("xmark", loc.t("task.cancel"), { model.taskConfirm = task.id })
+        case .none:
+            guard !task.state.live, task.place == .history else { return nil }
+            return ("xmark", loc.t("task.forget"), forget)
+        }
+    }
+    /// 清掉以后焦点移到下一列，没有就上一列，都没有就到分页
+    private func forget() {
+        let next = model.taskAfter(task.id), here = navigation.visible && [rowID, endID].contains(navigation.focusedID)
+        model.clearTask(task.id)
+        if here { navigation.focus(next.map { "task." + $0 } ?? "tasks.tab." + model.taskPage.rawValue) }
+    }
+
+    var body: some View {
+        let end = end, time = LauncherClock.short(task.time, now: max(day, Date()), locale: LauncherClock.locale(loc.lang.code))
+        Button(action: open) {
+            HStack(spacing: LauncherTheme.Space.medium) {
+                artwork
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    Text(text.name(task)).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).launcherWrap()
+                    status
+                    if let f = task.fraction, task.section == .running { LauncherProgressBar(value: f).frame(height: 2) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(time).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                    .opacity(end != nil && (landed || task.action == .stop) ? 0 : 1)
+                    .frame(width: 64, alignment: .trailing)
+            }
+            .padding(LauncherTheme.Space.small)
+            .background(selected ? LauncherTheme.Colors.active : landed ? LauncherTheme.Colors.control : .clear, in: shape)
+            .contentShape(shape)
+        }
+        .controllerButtonStyle(.launcherSteady).controllerID(rowID).controllerRingRadius(LauncherTheme.Metrics.controlRadius).focused($key, equals: .row)
+        .launcherTooltip(text.time(task))
+        .accessibilityElement(children: .ignore).accessibilityLabel(spoken).accessibilityValue(text.time(task)).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityActions { if let end { Button(end.title, action: end.run) } }
+        .overlay(alignment: .trailing) {
+            if let end {
+                Button(action: end.run) { Image(systemName: end.symbol) }.controllerButtonStyle(TaskRowButtonStyle(framed: task.action == .stop))
+                    .controllerID(endID).focused($key, equals: .end).launcherTooltip(end.title).accessibilityLabel(end.title + " · " + text.name(task))
+                    .opacity(landed || task.action == .stop ? 1 : 0).padding(.trailing, LauncherTheme.Space.small)
+            }
+        }
+        .onHover { over = $0 }
+    }
+
+    /// 出包：各平台一颗胶囊；装置：图标和名称。后面接整件的状态，放不下时省略的是装置名称
+    private var status: some View {
+        HStack(spacing: 6) {
+            if let d = task.device {
+                PlatformMark(symbol: task.state.lostDevice ? "iphone.slash" : d.symbol)
+                Text(text.deviceName(d)).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail)
+                Text("·").foregroundStyle(LauncherTheme.Colors.secondary)
+            } else { ForEach(task.platforms, id: \.self) { PlatformPill(platform: $0, state: task.state(of: $0)) } }
+            if task.state == .running, task.fraction == nil { LauncherSpinner(size: 10) }
+            Text(text.status(task)).monospacedDigit().foregroundStyle(text.color(task)).lineLimit(1).layoutPriority(1)
+        }
+        .font(LauncherTheme.TypeStyle.caption)
+    }
+
+    /// 逐个平台念名称和状态
+    private var spoken: String {
+        ([text.name(task)] + (task.device.map { [text.deviceName($0)] } ?? task.platforms.map { $0.title(loc) + " " + loc.t("task.section." + task.state(of: $0).rawValue) }) + [text.status(task)])
+            .joined(separator: loc.t("task.and"))
+    }
+
+    private var artwork: some View {
+        let game = task.gameID.flatMap { id in model.games.first { $0.id.uppercased() == id.uppercased() } }
+        return Group {
+            if game == nil {
+                ZStack { LauncherPalette.emptyArt; Image(nsImage: BrandArt.mark).resizable().scaledToFit().frame(height: 20) }
+            } else { GameArtwork(covers: covers, cover: game?.cover) }
+        }
+        .frame(width: 70, height: 40).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)).accessibilityHidden(true)
+    }
+}
+
+extension LauncherTask {
+    /// 出包：其中一个平台自己走到哪了；整件停了、还没做的算取消
+    func state(of p: ExportPlatform) -> Section {
+        switch session?.export?.outcomes[p]?.state {
+        case .completed?: return .done
+        case .cancelled?: return .cancelled
+        case .some: return .failed
+        case nil: return !state.live ? .cancelled : session?.export?.current == p ? .running : .queued
+        }
+    }
+}
+
+/// 一个平台一颗小胶囊，照它自己的状态上色；完成加勾、没成加惊叹号，不只靠颜色
+private struct PlatformPill: View {
+    let platform: ExportPlatform
+    let state: LauncherTask.Section
+    var body: some View {
+        let color: Color? = [.running: LauncherPalette.cream, .done: LauncherPalette.ready, .failed: LauncherPalette.danger][state]
+        HStack(spacing: 3) {
+            PlatformMark(symbol: platform.mark, size: LauncherTheme.IconSize.tiny, color: color ?? LauncherTheme.Colors.secondary)
+            if let badge = [LauncherTask.Section.done: "checkmark", .failed: "exclamationmark"][state] {
+                Image(systemName: badge).font(.system(size: LauncherTheme.IconSize.tiny, weight: .bold)).imageScale(.small).foregroundStyle(color ?? LauncherTheme.Colors.secondary)
+            }
+        }
+        .padding(.horizontal, LauncherTheme.Space.small).frame(height: 18)
+        .background(color.map { $0.opacity(0.22) } ?? LauncherTheme.Colors.control, in: Capsule(style: .circular))
+    }
+}
+
 /// 清单行右边的小按钮：停止是有圆框的方块，取消和清掉是没有框的 ×，指到才有底
-private struct TaskRowButtonStyle: ButtonStyle {
+private struct TaskRowButtonStyle: ButtonStyle, PadRingShaped {
     let framed: Bool
+    var padRingRadius: CGFloat { .infinity }
     @State private var over = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: framed ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))

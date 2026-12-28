@@ -278,6 +278,66 @@ import S2ArmAppleAdapter
         m.session = nil
     }
 
+    /// 清单照状态分区，区内新的在上；一个平台没出成整件就在失败区；清掉一列轮到下一列
+    func testTasksAreGroupedByStateNewestFirst() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, now = Date()
+        func done(_ id: String, _ end: JobOutcome.State, _ ago: TimeInterval, _ platforms: [ExportPlatform: JobOutcome.State] = [:]) {
+            var s = JobSession(kind: .export, gameID: id, name: id, phase: .finished(end)); s.ended = now.addingTimeInterval(-ago)
+            if !platforms.isEmpty {
+                s.export = ExportRun(platforms: platforms.keys.sorted { $0.rawValue < $1.rawValue })
+                for (p, state) in platforms { s.export?.outcomes[p] = ExportRun.Outcome(state: state) }
+            }
+            m.recordTask(s)
+        }
+        done("a", .completed, 300); done("b", .cancelled, 200); done("c", .completed, 100)
+        done("half", .completed, 50, [.ios: .completed, .android: .failed])
+        var push = JobSession(kind: .pushSelected, gameID: nil, name: ""); push.device = TaskDevice(id: "P1", name: "iPhone", kind: "iPhone")
+        push.pushes = [PushItem(id: "x", name: "x", state: .running), PushItem(id: "y", name: "y"), PushItem(id: "z", name: "z")]
+        m.phoneSession = push
+        let pack = LauncherTask.sections(m.tasks.filter { $0.page == .pack }), device = LauncherTask.sections(m.tasks.filter { $0.page == .device })
+        XCTAssertEqual(pack.map(\.section), [.failed, .done, .cancelled]); XCTAssertEqual(pack.map { $0.tasks.map(\.name) }, [["half"], ["c", "a"], ["b"]])
+        XCTAssertEqual(pack[0].tasks[0].state(of: .ios), .done); XCTAssertEqual(pack[0].tasks[0].state(of: .android), .failed)
+        XCTAssertEqual(device.map(\.section), [.running, .queued]); XCTAssertEqual(device[1].tasks.map(\.name), ["y", "z"], "同一刻加进来的照先后")
+        let added = device[1].tasks[0].added
+        XCTAssertLessThan(abs(added.timeIntervalSince(now)), 10); XCTAssertEqual(m.tasks.first { $0.name == "y" }?.added, added, "加入时间不会每次重算")
+        let c = pack[1].tasks[0].id
+        m.taskSelection = c; m.clearTask(c); XCTAssertEqual(m.selectedTask(m.tasks)?.name, "a")
+        XCTAssertEqual(m.taskAfter(pack[2].tasks[0].id), pack[1].tasks[1].id, "最后一列清掉，轮到上一列")
+    }
+
+    func testTaskTimesReadLikeAChatList() {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Taipei")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 14, minute: 30))!
+        func short(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ lang: String = "zh-Hant", _ hours: Locale.HourCycle = .zeroToTwentyThree) -> String {
+            LauncherClock.short(cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: 5))!, now: now, locale: LauncherClock.locale(lang, hours: hours), calendar: cal)
+        }
+        XCTAssertEqual(short(2026, 12, 28, 14), "14:05"); XCTAssertEqual(short(2026, 12, 27, 23), "昨天"); XCTAssertEqual(short(2026, 12, 26, 9), "週六")
+        XCTAssertEqual(short(2026, 12, 20, 9), "12/20"); XCTAssertEqual(short(2025, 12, 20, 9), "2025/12/20")
+        XCTAssertEqual(short(2026, 12, 27, 9, "fr"), "Hier"); XCTAssertTrue(short(2026, 12, 28, 14, "en", .oneToTwelve).hasPrefix("2:05"))
+    }
+
+    /// 方向键：整列一颗，往右进右边那颗，再往上下直接换列；清掉后焦点落在下一列
+    func testControllerWalksTheTaskRows() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model
+func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerated() { var s = JobSession(kind: .clearCache, gameID: name, name: name, phase: .finished(.completed)); s.ended = Date().addingTimeInterval(Double(i) - 60); m.recordTask(s) } }
+        fill()
+        m.openTasks()
+        let ids = LauncherTask.sections(m.tasks).flatMap(\.tasks).map(\.id)
+        try await show("R37-walk", fixture, size: CGSize(width: 1440, height: 848), act: { window in
+            let pad = m.gamepad; fill()   // 每种语言各走一遍，前一遍清掉的补回来
+            try await waitForUI { Set(ids.flatMap { ["task." + $0, "task.end." + $0] }).isSubset(of: pad.controlTargets(in: window).map(\.id)) }
+            try await settledUI(window, pad)
+            pad.focus("task." + ids[0]); pad.handle(.right); XCTAssertEqual(pad.focusedID, "task.end." + ids[0])
+            pad.handle(.down); XCTAssertTrue(["task." + ids[1], "task.end." + ids[1]].contains(pad.focusedID ?? ""), pad.focusedID ?? "-")
+            pad.focus("task.end." + ids[1]); pad.handle(.left); XCTAssertEqual(pad.focusedID, "task." + ids[1])
+            pad.handle(.right); pad.handle(.confirm)
+            try await waitForUI { m.tasks.count == 2 }
+            XCTAssertEqual(pad.focusedID, "task." + ids[2])
+        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+    }
+
     func testTopPillLayoutRules() {
         XCTAssertFalse(TopPill.collapses(window: 800, widths: [], icons: 6))
         XCTAssertFalse(TopPill.collapses(window: 800, widths: [200], icons: 6))

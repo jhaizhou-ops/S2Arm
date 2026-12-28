@@ -232,9 +232,7 @@ extension Localizer {
     /// 「今天 14:20」「12月24日 21:05」；不是今年的带年份
     func moment(_ at: Date) -> String {
         let f = DateFormatter()
-        var locale = Locale.Components(identifier: lang.code)
-        locale.hourCycle = Locale.current.hourCycle   // 12 / 24 小时制跟系统
-        f.locale = Locale(components: locale); f.formattingContext = .beginningOfSentence
+        f.locale = LauncherClock.locale(lang.code); f.formattingContext = .beginningOfSentence
         if Calendar.current.isDateInToday(at) || Calendar.current.isDateInYesterday(at) {
             f.dateStyle = .short; f.timeStyle = .short; f.doesRelativeDateFormatting = true
         } else {
