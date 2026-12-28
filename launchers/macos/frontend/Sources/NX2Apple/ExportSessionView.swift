@@ -22,7 +22,6 @@ struct ExportSessionView: View {
     /// 打开释放空间。
     let freeSpace: (String) -> Void
     let uiLanguage: String
-    @State private var logOpen = false
 
     private var finished: JobOutcome.State? {
         if case .finished(let state) = session.phase { return state }
@@ -559,8 +558,8 @@ struct ExportSessionView: View {
         }
     }
 
-    /// 内容里已有奶油色的「重试」：底栏「游戏库」退成次要。空间不够时内容里只有描边的「释放空间」，底栏照样是主按钮
-    private var hasRetry: Bool { run.platforms.contains { p in run.outcomes[p].map { ($0.state == .failed || $0.state == .interrupted) && $0.code != "disk_full" } ?? false } }
+    /// 内容里已有奶油色的主按钮（重试 / 释放空间）：底栏「游戏库」退成次要
+    private var hasRetry: Bool { run.platforms.contains { p in run.outcomes[p].map { ($0.state == .failed || $0.state == .interrupted) } ?? false } }
 
     /// 只出安卓、包也好了，只差推到手机：页标题直接写这件事，不写笼统的「失败」
     private var onlyPushFailed: Bool { run.platforms == [.android] && run.outcomes[.android]?.code == AndroidResult.pushFailedCode }
@@ -575,27 +574,27 @@ struct ExportSessionView: View {
     private func failureRow(_ platform: ExportPlatform, name: String, outcome: ExportRun.Outcome) -> some View {
         let pushFailed = platform == .android && outcome.code == AndroidResult.pushFailedCode   // 两个文件是好的、只有推到手机没成：不给整包重来，给「重新推到手机」
         let folder = AndroidResult.folder(folder: outcome.folder, s2arm: outcome.s2arm)
+        let copy = FailureCopy(code: outcome.code, message: outcome.message.isEmpty ? JobOutcome.interruptedMessage : outcome.message, suggestion: outcome.suggestion, loc: loc)
         let full = outcome.code == "disk_full"   // 空间不够：先腾空间才有用，主按钮换成「释放空间」
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {   // 哪个平台 → 为什么 → 怎么办，三句挨着；和按钮隔开
                 if run.platforms.count > 1 { Text(name).font(LauncherTheme.TypeStyle.section) }   // 只出一个平台时，平台名已经写在标题下面
                 if !onlyPushFailed {   // 只有这一件事时标题已经写了，不再重复
-                    Text(pushFailed ? x("fail.android.title") : loc.backend(outcome.message.isEmpty ? JobOutcome.interruptedMessage : outcome.message))
-                        .font(run.platforms.count > 1 ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).launcherWrap()
+                    Text(pushFailed ? x("fail.android.title") : copy.reason)
+                        .font(run.platforms.count > 1 ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).foregroundStyle(LauncherPalette.danger).launcherWrap()
                 }
                 if pushFailed {
                     androidPushFailure(outcome, folder: folder)
-                } else if !outcome.suggestion.isEmpty {
-                    Text(LauncherCopy.note(loc.backend(outcome.suggestion))).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+                } else if !copy.next.isEmpty {
+                    Text(copy.next).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
             }
             LauncherFlowRow(spacing: LauncherTheme.Space.small, rowSpacing: LauncherTheme.Space.small) {   // 主按钮在最左，和文字同一条左缘；放不下就折行。这一排每颗都带图标
                 if pushFailed {
                     if !onlyPushFailed { repushButton(outcome).controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)) }   // 只有这一件事时在底栏最右
                 } else if full {
-                    Button { freeSpace(session.gameID ?? "") } label: { Label(x("fix.space"), systemImage: "internaldrive") }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.cream, capsule: true)).controllerShortcut(.rightTrigger, focused: true)
+                    Button { freeSpace(session.gameID ?? "") } label: { Label(x("fix.space"), systemImage: "internaldrive") }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true)
                     Button { if let game { model.export(game, platforms: [platform]) } } label: { Label(x("fail.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
-                    Button { if let game { model.export(game, platforms: [platform], spaceOverride: true) } } label: { Label(x("fix.continue"), systemImage: "arrow.right") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
                 } else {
                     Button { if let game { model.export(game, platforms: [platform]) } } label: { Label(x("fail.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true)
                 }
@@ -606,6 +605,7 @@ struct ExportSessionView: View {
                 }
                 CopyErrorButton(model: model, platform: name, gameID: session.gameID, operation: Self.reportOperation(platform),
                                 fallback: S2ArmLauncherModel.reportUnavailable(loc.backend(outcome.message), code: outcome.code))
+                CopyReportButton(model: model, gameID: session.gameID, operations: [Self.reportOperation(platform)], fallback: loc.backend(outcome.message), capsule: true)
             }
             if pushFailed { androidHowto.padding(.top, LauncherTheme.Space.small) }   // 先给「重新推」，自己拷的三步放后面
             ContactLine()
@@ -628,29 +628,7 @@ struct ExportSessionView: View {
 
     // ---- log ----
 
-    @ViewBuilder private var log: some View {
-        if !session.log.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Button { withAnimation(.easeInOut(duration: 0.18)) { logOpen.toggle() } } label: {
-                    HStack(spacing: 6) {
-                        Text(loc.t("s2arm.export.log")).font(LauncherTheme.TypeStyle.section).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        LauncherDisclosureArrow(open: logOpen)
-                    }
-                    .launcherExpandRow()
-                }
-                .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).launcherList()
-                if logOpen {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(session.log.suffix(80).enumerated()), id: \.offset) { _, line in
-                            Text(loc.backendLine(line)).font(.mono(12)).foregroundStyle(.secondary)
-                                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-            }
-        }
-    }
+    private var log: some View { JobLog(session: session) }
 
     // ---- action bar ----
 
@@ -808,7 +786,7 @@ struct CopyErrorButton: View {
                 copied = false
             }
         } label: {
-            Label(BackendText.launcherText(copied ? "export.fail.copied" : "export.fail.copy", language: loc.lang.sharedCode), systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(copied ? BackendText.launcherText("export.fail.copied", language: loc.lang.sharedCode) : loc.t("s2arm.import.copyErrors"), systemImage: copied ? "checkmark" : "doc.on.doc")
         }
         .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).controllerID("result.copyError." + operation)
     }

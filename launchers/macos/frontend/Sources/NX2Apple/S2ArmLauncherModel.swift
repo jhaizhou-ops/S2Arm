@@ -88,6 +88,9 @@ struct JobSession: Equatable {
     var message = ""
     /// 最近的作业事件（阶段 / 消息），最新在后。
     var log: [String] = []
+    /// 每一行是几点记的（和 `log` 对齐）；`logTotal` = 一共记过几行（`log` 只留最近的）
+    var logTimes: [Date] = []
+    var logTotal = 0
     /// 第几步、本阶段计数、剩余时间（JobProgress，从作业事件来）。
     var progress = JobProgress()
     /// 做完可以在访达里显示的东西。
@@ -2312,8 +2315,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         if !event.message.isEmpty {
             session.message = event.message
             let line = event.ev == "stage" ? "▸ " + event.message : event.message
-            if session.log.last != line { session.log.append(line) }
-            if session.log.count > Self.logLimit { session.log.removeFirst(session.log.count - Self.logLimit) }
+            session.note(line, limit: Self.logLimit)
         }
         setJob(slot, session)
         // 一局的结局只从事件来（run 是同步起的）；别的作业由 Task 结束收尾（中间可能有好几个作业，如先装 .NET 再出包）
@@ -2337,7 +2339,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         session.failureCode = code; session.suggestion = suggestion
         if !message.isEmpty {
             session.message = message
-            if session.log.last != message { session.log.append(message) }
+            session.note(message, limit: Self.logLimit)
         }
         session.reveal = reveal
         session.progress.finish(succeeded: state == .completed)

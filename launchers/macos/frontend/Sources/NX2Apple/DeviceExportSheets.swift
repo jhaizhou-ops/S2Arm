@@ -64,7 +64,7 @@ extension S2ArmLauncherModel.AndroidGameState {
     func look(_ loc: Localizer) -> (text: String, symbol: String, color: Color) {
         switch self {
         case .same: return (loc.t("console.android.same"), "checkmark", LauncherPalette.ready)
-        case .old: return (loc.t("console.android.old"), "", LauncherTheme.Colors.secondary)
+        case .old: return (loc.t("console.android.old"), "exclamationmark.triangle", LauncherPalette.warning)
         case .changed: return (loc.t("console.android.changed"), "exclamationmark.triangle", LauncherPalette.warning)
         case .present: return (BackendText.launcherText("console.game.present", language: loc.lang.sharedCode), "checkmark", LauncherPalette.ready)
         case .notSent: return (loc.t("console.android.notSent"), "", LauncherTheme.Colors.secondary)

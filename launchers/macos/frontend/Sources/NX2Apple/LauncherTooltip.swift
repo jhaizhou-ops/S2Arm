@@ -348,7 +348,7 @@ final class LauncherTooltipBubble: NSView {
         let label = NSTextField(labelWithString: "")
         self.label = label
         label.textColor = .white; label.attributedStringValue = styled(.left)
-        label.maximumNumberOfLines = 6
+        label.maximumNumberOfLines = 0   // 长译文也整段显示，不截
         label.lineBreakMode = .byWordWrapping
         if let content {
             // 说明有多宽气泡就多宽，长了才在上限折行；一问一答的左右对照固定宽
@@ -361,7 +361,7 @@ final class LauncherTooltipBubble: NSView {
             return
         }
         // 直接问文字格子要多大：它自己带边距，按字形量会差一两点，短短两个字也折成两行
-        func measure(_ width: CGFloat) -> CGSize { label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: 140)) ?? .zero }
+        func measure(_ width: CGFloat) -> CGSize { label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: 10_000)) ?? .zero }
         var room = maxWidth - 24
         var measured = measure(room)
         let single = measured.height < 24

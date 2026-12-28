@@ -129,7 +129,7 @@ struct LocalPlayersPanel: View {
 
     private func field(_ confirm: String, prompt: String, _ action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-            TextField(loc.t("s2arm.players.name"), text: $text, prompt: Text(prompt).foregroundColor(LauncherTheme.Colors.secondary))
+            TextField(loc.t("s2arm.players.name"), text: $text, prompt: Text(prompt).foregroundColor(LauncherTheme.Colors.placeholder))
                 .textFieldStyle(LauncherTextFieldStyle()).onSubmit(action).accessibilityLabel(loc.t("s2arm.players.name"))
             if let error { Text(error).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap() }
             actions(confirm, ready: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, action)

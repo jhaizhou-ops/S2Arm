@@ -79,6 +79,8 @@ package enum LauncherTheme {
         package static let large: CGFloat = 32
     }
     package enum Metrics {
+        /// 详细记录框：最矮 / 不占满整页时的高度
+        package static let logMinHeight: CGFloat = 96, logHeight: CGFloat = 240
         package static let settingsWidth: CGFloat = 820
         package static let formWidth: CGFloat = 680
         package static let compactWidth: CGFloat = 560
@@ -248,6 +250,8 @@ package enum LauncherTheme {
         package static let text = Color.white.opacity(0.94)
         package static let secondary = Color.white.opacity(0.72)
         package static let tertiary = Color.white.opacity(0.5)
+        /// 输入框里的提示字：和已经填的字一眼分得开
+        package static let placeholder = Color.white.opacity(0.38)
         package static let disabled = Color.white.opacity(0.32)
         /// 奶油底、亮色底上的字
         package static let onAccent = Color.black.opacity(0.85)
@@ -324,7 +328,6 @@ private struct LauncherSheetPresentation: ViewModifier {
         let page = content
             .frame(width: dimensions.width, height: fittedHeight)
             .frame(maxHeight: fittedHeight ?? min(screen.height - 100, maxWindowHeight))   // 定了高的弹窗底色和内容一样高，不在上下露出空带
-            .background(LauncherWindowMaterial(raised: true))
             .background(SheetParentTracker(parentHeight: $parentHeight, rootHeight: $rootHeight))
             .font(LauncherTheme.TypeStyle.detail)
             .launcherText()
@@ -334,9 +337,9 @@ private struct LauncherSheetPresentation: ViewModifier {
             .labelStyle(LauncherLabelStyle())
             .launcherDropdownHost()
         if #available(macOS 13.3, *) {
-            page.presentationBackground { LauncherWindowMaterial(raised: true) }
-        } else {
-            page
+            page.presentationBackground { LauncherSheetGlass() }
+        } else {   // 换不掉系统的弹窗底：沿用不透明的柔光底
+            page.background(LauncherWindowMaterial(raised: true))
         }
     }
 }
@@ -352,10 +355,11 @@ private struct SheetParentTracker: NSViewRepresentable {
     @Binding var rootHeight: CGFloat?
 
     func makeCoordinator() -> Coordinator { Coordinator(parentHeight: $parentHeight, rootHeight: $rootHeight) }
+    static func dismantleNSView(_ view: Host, coordinator: Coordinator) { coordinator.detach() }
     func makeNSView(context: Context) -> Host {
         let host = Host()
         host.onWindowChange = { [weak coordinator = context.coordinator] window in
-            coordinator?.attach(to: window)
+            if window == nil { coordinator?.detach() } else { coordinator?.attach(to: window) }
         }
         return host
     }
@@ -379,6 +383,7 @@ private struct SheetParentTracker: NSViewRepresentable {
         var parentHeight: Binding<CGFloat?>, rootHeight: Binding<CGFloat?>
         private weak var trackedParent: NSWindow?
         private weak var trackedSheet: NSWindow?
+        private weak var shade: NSView?
         private var observers: [NSObjectProtocol] = []
 
         init(parentHeight: Binding<CGFloat?>, rootHeight: Binding<CGFloat?>) {
@@ -400,6 +405,7 @@ private struct SheetParentTracker: NSViewRepresentable {
 
         private func bind(sheet: NSWindow, parent: NSWindow) {
             trackedSheet = sheet
+            dim(parent)
             if trackedParent !== parent {
                 observers.forEach(NotificationCenter.default.removeObserver)
                 trackedParent = parent
@@ -412,6 +418,15 @@ private struct SheetParentTracker: NSViewRepresentable {
             }
             sync()
         }
+
+        /// 弹窗上再弹一层：把下面那个弹窗压暗，看得出哪一层能操作
+        private func dim(_ parent: NSWindow) {
+            guard shade == nil, parent.sheetParent != nil, let content = parent.contentView else { return }
+            let view = SheetShade(frame: content.bounds)
+            content.addSubview(view, positioned: .above, relativeTo: nil)
+            shade = view
+        }
+        func detach() { shade?.removeFromSuperview() }
 
         private func sync() {
             guard let parent = trackedParent else { return }
@@ -441,6 +456,17 @@ private struct SheetParentTracker: NSViewRepresentable {
         deinit {
             observers.forEach(NotificationCenter.default.removeObserver)
         }
+    }
+
+    private final class SheetShade: NSView {
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true; autoresizingMask = [.width, .height]
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(LauncherGlassTint.covered).cgColor
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
     }
 }
 
@@ -946,7 +972,7 @@ package struct LauncherSearchField: View {
                 .frame(width: LauncherTheme.Metrics.icon).accessibilityHidden(true)
             TextField("", text: $text)
                 .overlay(alignment: .leading) {   // 自己画提示字：输入框的 prompt 会被外层的文字颜色盖成和正文一样亮
-                    if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.tertiary).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
+                    if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
                 }
                 .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Radius.small)
             if !text.isEmpty {

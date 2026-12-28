@@ -59,7 +59,7 @@ struct AppleTVJobPage: View {
                 Text([session.name, installs ? run?.deviceName ?? "" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             }
             JobRunningView(session: session, status: loc.t(installs ? "tvjob.install" : "tvjob.export"))
-            JobDetails(session: session)
+            JobLog(session: session)
         }
     }
 

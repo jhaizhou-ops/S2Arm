@@ -476,7 +476,7 @@ struct PhoneJobPanel: View {
         }
     }
 
-    private var details: some View { JobDetails(session: session) }
+    private var details: some View { JobLog(session: session) }
 
     /// 「1 分 5 秒」「45 秒」/「1 min 5 s」
     static func duration(_ seconds: Double, language: String) -> String {
@@ -602,32 +602,3 @@ struct JobRunningView: View {
     }
 }
 
-/// 详细过程：作业日志收起来，默认不展开
-struct JobDetails: View {
-    @EnvironmentObject var loc: Localizer
-    let session: JobSession
-    @State private var open = false
-
-    var body: some View {
-        if !session.log.isEmpty {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                Button { withAnimation(.easeInOut(duration: 0.18)) { open.toggle() } } label: {   // 字和上面的正文同一条左缘，箭头在最右，整列可点（同出包页的日志）
-                    HStack(spacing: 6) {
-                        Text(BackendText.launcherText("phone.details", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.detail)
-                        Spacer(minLength: 0)
-                        LauncherDisclosureArrow(open: open)
-                    }.foregroundStyle(.secondary).launcherExpandRow()
-                }.controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("phone.details").launcherList()
-                if open {
-                    VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                        ForEach(Array(session.log.enumerated()), id: \.offset) { _, line in
-                            Text(loc.backendLine(line)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-            }
-            .accessibilityIdentifier("phone.details")
-        }
-    }
-}

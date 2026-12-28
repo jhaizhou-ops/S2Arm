@@ -522,7 +522,7 @@ extension LauncherView {
         return CardGroup(sx("console.section.sync"), accessory: AnyView(LauncherInfoTip(text: loc.t("console.android.tip"), id: "console.android.info"))) {
             consoleSyncHead(ids.isEmpty ? loc.t("console.sync.hint") : consolePicked(ids.count),
                 consoleButton(id: "console.android.push") { model.exportAndroidOnly(ids, serial: model.consoleAndroidSerial) } label: {
-                    Label(ids.isEmpty ? loc.t("console.do.android") : sx("console.android.push", ids.count), systemImage: "iphone.and.arrow.forward")
+                    Label(consoleCounted("console.do.updateSelected", ids.count), systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(ids.isEmpty || !usable).accessibilityIdentifier("console.android.push"))
             if usable, installed == nil {

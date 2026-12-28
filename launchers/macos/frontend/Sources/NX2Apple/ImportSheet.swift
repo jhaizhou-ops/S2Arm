@@ -120,10 +120,10 @@ struct ImportSheet: View {
             if !problems.isEmpty { CopyErrorsButton(checks: problems, id: "import.copyErrors") }
             if forKeys {
                 Button { changeKeys() } label: { Label(loc.t("s2arm.keys.change"), systemImage: "key") }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.cream)).controllerID("import.keys.change")
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("import.keys.change")
             } else if !needsKeys {
                 Button { model.retryImport() } label: { Label(resultText("retry"), systemImage: "arrow.clockwise") }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.cream)).controllerID("import.retry")
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("import.retry")
             }
         }
     }
@@ -141,7 +141,7 @@ struct ImportSheet: View {
             Button(common("keys.browse")) {
                 accept(pick(title: common("keys.browse"), folders: false))
             }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.cream)).controllerID("import.keys.browse").disabled(model.busy)
+            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("import.keys.browse").disabled(model.busy)
         }
         .padding(.leading, LauncherTheme.Space.large).padding(.trailing, LauncherTheme.Space.small).padding(.vertical, LauncherTheme.Space.small)
         .background(targeted ? LauncherTheme.Colors.hover : LauncherTheme.Colors.card, in: shape)
@@ -427,11 +427,12 @@ struct CopyReportButton: View {
     let operations: [String]?
     let fallback: String
     var size: LauncherTheme.ButtonSize = .regular
+    var capsule = false
     @State private var showing = false
 
     var body: some View {
         Button { showing = true } label: { Label(loc.t("s2arm.diagUpload.button"), systemImage: "exclamationmark.bubble") }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle(size: size)).accessibilityIdentifier("diag.upload")
+            .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: capsule, size: size)).accessibilityIdentifier("diag.upload")
             .sheet(isPresented: $showing) {
                 UploadDiagnosticsSheet(model: model, gameID: gameID, operations: operations, fallback: fallback) { showing = false }
                     .environmentObject(loc)
@@ -475,7 +476,7 @@ struct UploadDiagnosticsSheet: View {
                         .accessibilityLabel(loc.t("s2arm.diagUpload.note.title"))
                         .controllerID("diag.upload.note")
                         .overlay(alignment: .topLeading) {   // 自己画提示字：多行输入框的 prompt 会被外层的文字颜色盖成和正文一样亮
-                            if note.isEmpty { Text(loc.t("s2arm.diagUpload.note.example")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.tertiary).padding(LauncherTheme.Space.medium).allowsHitTesting(false).accessibilityHidden(true) }
+                            if note.isEmpty { Text(loc.t("s2arm.diagUpload.note.example")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.placeholder).padding(LauncherTheme.Space.medium).allowsHitTesting(false).accessibilityHidden(true) }
                         }
                 }
                 Grid(alignment: .topLeading, horizontalSpacing: LauncherTheme.Space.large, verticalSpacing: LauncherTheme.Space.small) {

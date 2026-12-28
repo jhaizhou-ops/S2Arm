@@ -65,12 +65,37 @@ package struct LauncherWindowMaterial: View {
     }
 }
 
+/// 弹窗的底：和浮层、悬停提示同一种毛玻璃。弹窗是单独一个窗口，化开的是它后面的窗口；系统开了「降低透明度」时换回不透明的柔光底
+package struct LauncherSheetGlass: View {
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    package init() {}
+    package var body: some View {
+        if opaque { LauncherWindowMaterial(raised: true) } else {
+            BehindWindowGlass().overlay(LauncherPalette.floating.opacity(LauncherGlassTint.sheet)).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+/// 毛玻璃上面压的那层深色：亮色封面上小字也看得清
+package enum LauncherGlassTint {
+    package static let floating = 0.3, sheet = 0.45, covered = 0.35
+}
+
+private struct BehindWindowGlass: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let glass = NSVisualEffectView()
+        glass.material = .hudWindow; glass.blendingMode = .behindWindow; glass.state = .active; glass.appearance = NSAppearance(named: .darkAqua)
+        return glass
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 package extension View {
     /// 浮在页面或弹窗上的一层（通知、下拉、忙碌提示、四键布局）：毛玻璃化开后面的画面，再压一层深色，亮色封面上也看得清字。
     /// 后面没有自己窗口内容的（单独一个透明窗口）要另外垫不透明的底
     func launcherFloatingSurface(radius: CGFloat = LauncherTheme.Metrics.cardRadius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background { shape.fill(.ultraThinMaterial).overlay(shape.fill(LauncherPalette.floating.opacity(0.3))) }
+        return background { shape.fill(.ultraThinMaterial).overlay(shape.fill(LauncherPalette.floating.opacity(LauncherGlassTint.floating))) }
     }
 }
 
@@ -501,12 +526,15 @@ package struct LauncherTabs: View {
     let idPrefix: String
     let symbols: [String: String]
     let dots: [String: Color]
+    let counts: [String: Int]
+    let alerts: Set<String>
     let choose: (String) -> Void
     @State private var hovered: String?
-    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点
+    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], choose: @escaping (String) -> Void) {
-        self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots; self.choose = choose
+                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], choose: @escaping (String) -> Void) {
+        self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
+        self.counts = counts; self.alerts = alerts; self.choose = choose
     }
     package var body: some View {
         HStack(spacing: LauncherTheme.Space.section) {
@@ -521,13 +549,24 @@ package struct LauncherTabs: View {
                         }
                         .lineLimit(1).minimumScaleFactor(0.85)
                         if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
+                        if let count = counts[o.value] {
+                            LauncherCount(count).overlay(alignment: .topTrailing) {
+                                if alerts.contains(o.value) { LauncherAlertDot().offset(x: 2, y: -2) }
+                            }
+                        }
                     }
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                     .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
                     .frame(height: 20)
+                    .background {   // 指到时后面亮起一块圆角底，收在底线上面；手柄的框圈同一个范围
+                        RoundedRectangle(cornerRadius: LauncherTheme.Focus.plainRadius, style: .continuous)
+                            .fill(hovered == o.value ? LauncherTheme.Colors.hover : .clear)
+                            .padding(.horizontal, -LauncherTheme.Focus.plainPaddingX).padding(.vertical, -LauncherTheme.Focus.plainPaddingY)
+                    }
                     .contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.launcherSteady)
+                .controllerRingRadius(LauncherTheme.Focus.plainRadius).environment(\.padRingBox, PadRingBox(height: 20 + LauncherTheme.Focus.plainPaddingY * 2, leading: LauncherTheme.Focus.plainPaddingX, trailing: LauncherTheme.Focus.plainPaddingX))
                 .padding(.top, 6).frame(height: LauncherControl.height, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
@@ -537,6 +576,79 @@ package struct LauncherTabs: View {
             }
         }
         .onAppear { PadTabs.selected[idPrefix] = selection }.onChange(of: selection) { PadTabs.selected[idPrefix] = $0 }
+    }
+}
+
+/// 数量胶囊：分页名、「详细记录」后面跟着的那个数字，等宽，换数字时旁边不挪
+package struct LauncherCount: View {
+    let count: Int
+    package init(_ count: Int) { self.count = count }
+    package var body: some View {
+        Text("\(count)").font(LauncherTheme.TypeStyle.badge).monospacedDigit().foregroundStyle(LauncherTheme.Colors.text)
+            .padding(.horizontal, 6).frame(minWidth: 20).frame(height: 18)
+            .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
+    }
+}
+
+/// 有失败、还没看过：图标或数量右上角的红点
+package struct LauncherAlertDot: View {
+    package init() {}
+    package var body: some View { Circle().fill(LauncherPalette.danger).frame(width: 7, height: 7).accessibilityHidden(true) }
+}
+
+/// 记录框：毛玻璃化开后面的画面，再加一层淡白，记录在框里滚动、停在最新一行
+package struct LauncherLogBox<Content: View>: View {
+    let content: Content
+    package init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+    package var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
+        ScrollView {
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.small) { content }
+                .padding(LauncherTheme.Space.large).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .defaultScrollAnchorBottom()
+        .background { shape.fill(.ultraThinMaterial).overlay(shape.fill(LauncherTheme.Colors.control)) }
+        .overlay(shape.strokeBorder(LauncherTheme.Colors.border)).clipShape(shape)
+    }
+}
+
+private extension View {
+    @ViewBuilder func defaultScrollAnchorBottom() -> some View {
+        if #available(macOS 15.0, *) { defaultScrollAnchor(.bottom, for: .sizeChanges) } else { self }
+    }
+}
+
+/// 选文件、选位置：整块可点的一栏。左边图标，中间上小下大两行（是什么、目前选了哪个），右边写按下去做什么
+package struct LauncherPickField: View {
+    let symbol: String, title: String, value: String, full: String, action: String, id: String
+    let choose: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    /// `full`：鼠标停上去看的完整路径
+    package init(symbol: String, title: String, value: String, full: String = "", action: String, id: String, choose: @escaping () -> Void) {
+        self.symbol = symbol; self.title = title; self.value = value; self.full = full; self.action = action; self.id = id; self.choose = choose
+    }
+    package var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
+        Button(action: choose) {
+            HStack(spacing: LauncherTheme.Space.medium) {
+                Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.row)).foregroundStyle(.secondary).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(LauncherTheme.TypeStyle.sheetNote).foregroundStyle(.secondary).lineLimit(1)
+                    Text(value).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: LauncherTheme.Space.small)
+                HStack(spacing: 6) {
+                    Text(action).font(LauncherTheme.TypeStyle.detail)
+                    Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold))
+                }.foregroundStyle(.secondary).fixedSize()
+            }
+            .padding(.horizontal, LauncherTheme.Space.large).frame(height: 56).frame(maxWidth: .infinity)
+            .launcherControlHover().background(LauncherTheme.Colors.control, in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.border))
+            .opacity(enabled ? 1 : 0.55)
+        }
+        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.controlRadius).controllerID(id)
+        .help(full.isEmpty ? value : full)
+        .accessibilityLabel([title, value, action].joined(separator: ", ")).accessibilityIdentifier(id)
     }
 }
 

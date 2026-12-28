@@ -125,7 +125,7 @@ struct JobSessionView: View {
                     ReportHint()
                 }
                 Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)
-                JobDetails(session: session)
+                JobLog(session: session)
             }
             .frame(maxWidth: LauncherTheme.Metrics.pageWidth, alignment: .leading)
             .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.top, 32).padding(.bottom, 24)

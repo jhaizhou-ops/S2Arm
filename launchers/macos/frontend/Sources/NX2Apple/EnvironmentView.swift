@@ -38,8 +38,9 @@ struct EnvironmentView: View {
     private static let groups = ["system", "apple", "engine", "bundled", "storage"]
 
     var body: some View {
-        let failing = model.checks.filter { !$0.ok }
-        let passed = model.checks.filter(\.ok)
+        // iOS 平台组件只有出 iOS 包才要，不算「缺」：装没装都在工具链那一组里有自己的一行
+        let failing = model.checks.filter { !$0.ok && $0.id != "ios_platform" }
+        let passed = model.checks.filter { $0.ok && $0.id != "ios_platform" }
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
             HStack(alignment: .center, spacing: LauncherTheme.Space.large) {
@@ -173,7 +174,7 @@ struct EnvironmentView: View {
         CardGroup(s("settings.keys")) {
             CardRow(loc.t("s2arm.env.keys.title"), detail: model.keysReady.map { loc.t($0 ? "s2arm.env.keys.done" : "s2arm.env.keys.missing") } ?? "",
                     dot: model.keysReady == false ? LauncherPalette.warning : nil, symbol: model.keysReady == false ? "exclamationmark.triangle" : nil) {
-                Button(loc.t("s2arm.env.keys.import")) { chooseKeys() }
+                Button { chooseKeys() } label: { Label(loc.t(model.keysReady == true ? "s2arm.keys.change" : "s2arm.env.keys.import"), systemImage: "key") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy)
                     .controllerID("settings.keys.import")
             }
@@ -244,6 +245,10 @@ struct EnvironmentView: View {
                     row(check)
                     if check.id != items.last?.id { CardDivider() }
                 }
+                if group == "apple", let check = model.checks.first(where: { $0.id == "ios_platform" }) {
+                    if !items.isEmpty || !xcodeMissing(failing) { CardDivider() }
+                    iosPlatformRow(check)
+                }
             }
         }
         if !passed.isEmpty {
@@ -312,7 +317,8 @@ struct EnvironmentView: View {
         case .unknown: return loc.t("s2arm.env.checking")
         case .ready: return loc.t("s2arm.env.ready")
         case .readyMac:
-            let left = model.checks.filter { !$0.ok && $0.required(for: "ipa") }.count
+            let left = model.checks.filter { !$0.ok && $0.id != "ios_platform" && $0.required(for: "ipa") }.count
+            if left == 0 { return loc.t("s2arm.env.ready") }
             return String(format: loc.t(left == 1 ? "s2arm.env.readyMacOne" : "s2arm.env.readyMac"), left)
         case .missing: return loc.t("s2arm.env.missing")
         }
@@ -501,6 +507,16 @@ struct EnvironmentView: View {
                 if check.id == "xcode", model.chosenXcode == nil { xcodeChooseButton }
                 fixButton(check)
             }
+        }
+    }
+
+    /// 出 iOS 包才要的平台组件：没装不标警告，装好了按钮换成「已下载」
+    private func iosPlatformRow(_ check: ToolCheck) -> some View {
+        CardRow(checkName(check), detail: check.ok ? loc.t("s2arm.env.fix.ios_platform") : fix(check)) {
+            if check.ok {
+                Label(loc.t("s2arm.env.action.downloaded"), systemImage: "checkmark").labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: 6))
+                    .font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(LauncherPalette.ready).accessibilityIdentifier("env.ios_platform.ready")
+            } else { fixButton(check) }
         }
     }
 

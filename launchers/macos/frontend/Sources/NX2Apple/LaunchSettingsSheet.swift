@@ -408,7 +408,7 @@ struct LaunchSettingsSheet: View {
                 LauncherRowActions {
                     TextField(title, text: Binding(get: { option?.value as? String ?? "" }, set: { value in
                         options[item.id] = LaunchOption(["available": true, "value": value])
-                    }), prompt: Text(verbatim: "192.168.1.20").foregroundColor(LauncherTheme.Colors.tertiary))
+                    }), prompt: Text(verbatim: "192.168.1.20").foregroundColor(LauncherTheme.Colors.placeholder))
                     .textFieldStyle(LauncherTextFieldStyle()).frame(width: LauncherTheme.Metrics.choiceMinWidth).accessibilityLabel(title)
                     .controllerID("launch." + item.id)
                     .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }

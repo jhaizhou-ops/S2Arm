@@ -36,7 +36,7 @@ struct HomeSearchControl: View {
             // including while the capsule animates or the screen keyboard owns the key window.
             HStack(spacing: LauncherTheme.Space.xSmall) {
                 TextField("", text: $text, prompt: Text(loc.t(width <= LauncherControl.width ? "home.search.compact" : "home.search"))
-                    .foregroundColor(LauncherTheme.Colors.secondary))
+                    .foregroundColor(LauncherTheme.Colors.placeholder))
                     .textFieldStyle(.plain).font(LauncherTheme.TypeStyle.body)
                     .focused($focused)
                     .onExitCommand { focused = false; isExpanded = false }
