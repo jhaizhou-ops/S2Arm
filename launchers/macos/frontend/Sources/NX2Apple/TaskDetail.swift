@@ -9,6 +9,7 @@ import S2ArmAppleAdapter
 
 struct TaskDetail: View {
     @ObservedObject var model: S2ArmLauncherModel
+    @ObservedObject var covers: CoverCache
     @EnvironmentObject var loc: Localizer
     let task: LauncherTask
     let install: (String) -> Void
@@ -24,20 +25,33 @@ struct TaskDetail: View {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
                     title
                     content
-                    if let session = task.session { JobLog(session: session, fills: true) }
+                    if let session = task.session { JobLog(navigation: model.gamepad, session: session, fills: true) }
                 }
-                .frame(minHeight: area.size.height, alignment: .top)
+                .frame(minHeight: area.size.height, alignment: .top).padding(.horizontal, LauncherTheme.Space.small)
             }
+            .padding(.horizontal, -LauncherTheme.Space.small)   // 「详细记录」的底色往左多出一截：留在滚动区里，不然导航当它被滚出去、把焦点换到「停止」
         }
         .accessibilityIdentifier("tasks.detail")
     }
 
-    /// 名字放得下就和「做什么」同一行，放不下各占一行
+    /// 封面、名字、做什么；游戏再加版本和 DLC。只给看，换封面和改名在出包页
     private var title: some View {
-        let name = Text(text.name(task)).font(LauncherTheme.TypeStyle.panelTitle), sub = Text(text.sub(task)).font(LauncherTheme.TypeStyle.detail).foregroundColor(LauncherTheme.Colors.secondary)
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.medium) { name.lineLimit(1); sub.lineLimit(1) }
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) { name.launcherWrap(); sub.launcherWrap() }
+        let game = task.game(in: model.games)
+        return HStack(alignment: .center, spacing: LauncherTheme.Space.xLarge) {
+            TaskArtwork(covers: covers, game: game).frame(width: 164, height: 164 / 1.8).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control).strokeBorder(LauncherTheme.Colors.border)).launcherArtShadow().accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                Text(text.name(task)).font(LauncherTheme.TypeStyle.page).lineLimit(2).help(text.name(task))
+                Text(text.sub(task)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+                if let game {
+                    HStack(spacing: LauncherTheme.Space.small) {
+                        Text(String(format: loc.t("s2arm.export.version"), game.display.isEmpty ? (game.version("base") ?? "-") : game.display))
+                            .font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
+                        GameChip.dlc(game, loc)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
@@ -72,9 +86,9 @@ struct TaskDetail: View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             Group {
                 if case .waiting(let w) = task.state { Text(loc.t("task.wait." + w.reason.rawValue)).foregroundStyle(LauncherPalette.warning) }
-                else if task.state == .stopping { Text(loc.t("task.stopping")) }
-                else if let fraction { Text("\(Int(fraction * 100))%").monospacedDigit().contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: Int(fraction * 100)) }
-                else { HStack(spacing: LauncherTheme.Space.medium) { LauncherSpinner(); Text(text.about("task.doing", task)) } }
+                else if task.state == .stopping { Text(loc.t("task.stopping")).launcherProcessing() }
+                else if let fraction { Text("\(Int(fraction * 100))%").monospacedDigit().contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: Int(fraction * 100)).launcherProcessing(task.moving) }
+                else { HStack(spacing: LauncherTheme.Space.medium) { LauncherSpinner(); Text(text.about("task.doing", task)).launcherProcessing() } }
             }
             .font(LauncherTheme.TypeStyle.title)
             if let fraction { LauncherProgressBar(value: fraction) }
@@ -89,7 +103,7 @@ struct TaskDetail: View {
                 }
             }
             if let run = s?.export { VStack(alignment: .leading, spacing: LauncherTheme.Space.small) { ForEach(run.platforms, id: \.self) { platform($0, run) } } }
-            if let s, s.export == nil || task.device != nil, let stage = s.stages.last { Text(JobRunningView.short(loc.backend(stage))).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1) }
+            if let s, s.export == nil || task.device != nil, let stage = s.stages.last { Text(JobRunningView.short(loc.backend(stage))).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).launcherProcessing(task.moving) }
             if s?.progress.keychainPrompt == true { LauncherWarning(loc.t("s2arm.job.action"), loc.t("s2arm.job.keychain")) }
             keepUnlocked
         }
@@ -123,7 +137,7 @@ struct TaskDetail: View {
         return HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
             PlatformMark(symbol: p.mark).frame(width: LauncherTheme.IconSize.row).accessibilityHidden(true)
             Text(p.title(loc)).font(LauncherTheme.TypeStyle.detailStrong)
-            Text(line.0).font(LauncherTheme.TypeStyle.detail).foregroundStyle(line.1).launcherWrap()
+            Text(line.0).font(LauncherTheme.TypeStyle.detail).launcherWrap().launcherProcessing(o == nil && p == run.current && task.moving, idle: line.1)
         }
         .accessibilityElement(children: .combine).accessibilityIdentifier("tasks.platform." + p.rawValue)
     }

@@ -102,6 +102,7 @@ package struct CardRow<Trailing: View>: View {
     let tone: Color
     let detail2: String
     let warning: String
+    let ready: String
     let dot: Color?
     let help: String
     let open: Bool?
@@ -116,8 +117,9 @@ package struct CardRow<Trailing: View>: View {
     /// `symbol`：有 `dot` 时用这个线条图标代替圆点；`path`：说明是一条路径，各层文件夹分开给，放不下时省略中间
     /// `tone`：说明的颜色（没存成时用黄字）
     /// `warning`：说明下面一行黄字提醒，带三角图标
+    /// `ready`：说明下面一行绿字状态，带打勾
     /// `accessory`：行名旁的 ⓘ；`toggles`：右边是开关，开关对齐行名那一行，按钮和下拉则对齐整行的中线
-    package init(_ title: String, detail: String = "", tone: Color = .secondary, detail2: String = "", warning: String = "", dot: Color? = nil, help: String = "", open: Bool? = nil,
+    package init(_ title: String, detail: String = "", tone: Color = .secondary, detail2: String = "", warning: String = "", ready: String = "", dot: Color? = nil, help: String = "", open: Bool? = nil,
                  symbol: String? = nil, path: [String]? = nil, accessory: AnyView? = nil, toggles: Bool = false, pressable: Bool = false, @ViewBuilder trailing: () -> Trailing) {
         self.symbol = symbol
         self.path = path
@@ -129,6 +131,7 @@ package struct CardRow<Trailing: View>: View {
         self.tone = tone
         self.detail2 = detail2
         self.warning = warning
+        self.ready = ready
         self.dot = dot
         self.help = help
         self.open = open
@@ -174,17 +177,20 @@ package struct CardRow<Trailing: View>: View {
                         if detail2.hasPrefix("/") || detail2.hasPrefix("~") { PathLink(detail2) }
                         else { Text(detail2).font(.mono(12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(detail2) }
                     }
-                    if !warning.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {   // 折成两行时图标对着第一行
-                            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
-                            Text(warning).launcherWrap()
-                        }
-                            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning)
-                    }
+                    if !ready.isEmpty { note(ready, "checkmark", LauncherPalette.ready) }
+                    if !warning.isEmpty { note(warning, "exclamationmark.triangle", LauncherPalette.warning) }
                 }
                 .padding(.leading, dot == nil || symbol != nil ? 0 : Self.dotSize + 6)   // 说明和标题的字对齐，不对齐前面的状态点
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func note(_ text: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {   // 折成两行时图标对着第一行
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(text).launcherWrap()
+        }
+        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(color)
     }
 }
 

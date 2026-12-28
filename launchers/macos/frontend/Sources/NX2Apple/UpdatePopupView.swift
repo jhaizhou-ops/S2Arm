@@ -193,7 +193,7 @@ struct UpdatePopupView: View {
                 Text(title).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(model.updateState != .ready)
                 Spacer(minLength: LauncherTheme.Space.small)
                 if !detail.isEmpty {
-                    Text(detail).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
+                    Text(detail).font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing(model.updateState != .ready, idle: LauncherTheme.Colors.secondary)
                 }
             }
             LauncherProgressBar(value: percent.map { Double($0) / 100 }, tint: tint)

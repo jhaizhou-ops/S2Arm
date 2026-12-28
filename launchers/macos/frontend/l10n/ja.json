@@ -202,7 +202,12 @@
   "console.chinese": "中国語",
   "console.choose.name": "使う S2Arm を選択",
   "console.choose.short": "このデバイスには S2Arm が複数あります。一度選ぶと、次回からもそこへ送ります",
-  "console.choose.byTool": "AltStore / SideStore などのツールでインストール",
+  "console.choose.here": "このコンピュータ",
+  "console.choose.elsewhere": "別のコンピュータ",
+  "console.choose.launcher": "S2Arm ランチャーでインストール",
+  "console.choose.using": "使用中：{0}",
+  "console.choose.tools": "AltStore / SideStore などのツール",
+  "console.choose.liveContainer": "LiveContainer",
   "console.choose.hasCert": "証明書をインポート済み",
   "console.close": "戻る",
   "console.connected": "%@ 接続済み、プレイヤー %d",
@@ -2732,6 +2737,8 @@
   "sign.app.appleId": "Apple ID でインストール",
   "sign.app.cert": "自分の証明書でインストール",
   "sign.app.tools": "AltStore または SideStore でインストール",
+  "sign.app.elsewhere": "別のコンピュータからインストール",
+  "sign.app.liveContainer": "LiveContainer 内にインストール",
   "sign.app.newer": "新しい版あり",
   "sign.app.games": "ゲーム {0} 本",
   "sign.app.game": "ゲーム 1 本",
@@ -2789,5 +2796,5 @@
   "sign.mode.xcode": "Xcode チーム",
   "sign.pending": "S2Arm を更新すると新しい署名に変わります",
   "sign.info": "このデバイスに S2Arm を入れるアカウントや証明書。S2Arm の削除やデバイスの削除もここでできます",
-  "sign.installed.many": "S2Arm が {0} つあります"
+  "sign.installed.many": "S2Arm は全部で {0} つ"
 }

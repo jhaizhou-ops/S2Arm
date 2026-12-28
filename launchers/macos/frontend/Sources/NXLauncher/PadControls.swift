@@ -26,6 +26,7 @@ package struct PadControl {
     package var ringRadius: CGFloat? = nil
     /// How far outside the edge the ring sits (0 = on the edge). A cream-filled control uses an outset, concentric ring: cream on cream is invisible.
     package var ringOutset: CGFloat = 0
+    package var ringTint: Color? = nil
     /// 整行能点的勾选项：框只圈左边那个勾选框（见 `PadRingBox`）；nil = 圈整个控件
     package var ringBox: PadRingBox? = nil
     /// Only answers its shortcuts (e.g. B closes a nested menu); never a focus target, never hides AX controls under it.
@@ -59,8 +60,9 @@ package struct PadRingBox: Equatable {
 @MainActor package enum PadTabs { package static var selected: [String: String] = [:] }
 /// A button style that tells the focus ring its shape, so the ring sits exactly on the control's border.
 /// Circles and capsules return `.infinity` (clamped to half the height).
-package protocol PadRingShaped { var padRingRadius: CGFloat { get }; var padRingOutset: CGFloat { get } }
-extension PadRingShaped { package var padRingOutset: CGFloat { 0 } }
+/// `padRingTint`：带颜色的按钮（停止、删除）框也用它自己的颜色；nil = 奶油色
+package protocol PadRingShaped { var padRingRadius: CGFloat { get }; var padRingOutset: CGFloat { get }; var padRingTint: Color? { get } }
+extension PadRingShaped { package var padRingOutset: CGFloat { 0 }; package var padRingTint: Color? { nil } }
 private struct PadRingRadiusKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct PadRingOutsetKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct PadRingBoxKey: EnvironmentKey { static let defaultValue: PadRingBox? = nil }
@@ -156,8 +158,8 @@ extension View {
         if #available(macOS 14.0, *) { focusEffectDisabled() } else { self }
     }
     /// 键盘焦点（系统「键盘导航」开着时按 Tab）：和手柄焦点框同色、同形状。`controllerButtonStyle` / `controllerControl` 已经带上
-    package func launcherKeyboardFocus(radius: CGFloat?, outset: CGFloat = 0, box: PadRingBox? = nil) -> some View {
-        modifier(LauncherKeyboardFocus(radius: radius, outset: outset, box: box))
+    package func launcherKeyboardFocus(radius: CGFloat?, outset: CGFloat = 0, box: PadRingBox? = nil, tint: Color? = nil) -> some View {
+        modifier(LauncherKeyboardFocus(radius: radius, outset: outset, box: box, tint: tint))
     }
 }
 private struct LauncherKeyboardFocus: ViewModifier {
@@ -165,6 +167,7 @@ private struct LauncherKeyboardFocus: ViewModifier {
     let radius: CGFloat?
     let outset: CGFloat
     let box: PadRingBox?
+    let tint: Color?
     @FocusState private var focused: Bool
     func body(content: Content) -> some View {
         content.focused($focused).overlay { if focused { ring.allowsHitTesting(false).accessibilityHidden(true) } }
@@ -174,7 +177,7 @@ private struct LauncherKeyboardFocus: ViewModifier {
         GeometryReader { g in
             let area = CGRect(origin: .zero, size: g.size), edge = box?.rect(in: area, flipped: true) ?? area
             let r = radius.map { min($0, edge.height / 2, edge.width / 2) + outset } ?? LauncherTheme.Focus.plainRadius
-            LauncherFocusRing(radius: r)
+            LauncherFocusRing(radius: r, tint: tint)
                 .padding(.horizontal, radius == nil ? -LauncherTheme.Focus.plainPaddingX : -outset)
                 .padding(.vertical, radius == nil ? -LauncherTheme.Focus.plainPaddingY : -outset)
                 .frame(width: edge.width, height: edge.height).offset(x: edge.minX, y: edge.minY)
@@ -186,7 +189,7 @@ private struct LauncherKeyboardFocus: ViewModifier {
 package struct LauncherSteadyButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     package init() {}
-    package func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(enabled ? 1 : 0.5) }
+    package func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(enabled ? 1 : 0.5).environment(\.launcherPressed, configuration.isPressed) }
 }
 extension ButtonStyle where Self == LauncherSteadyButtonStyle {
     package static var launcherSteady: LauncherSteadyButtonStyle { LauncherSteadyButtonStyle() }
@@ -196,7 +199,7 @@ private struct PadVisualButtonStyle<Style: ButtonStyle>: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button(action: configuration.trigger) { PadButtonLabel(label: configuration.label) }
             .buttonStyle(style).modifier(PadControlModifier(activate: configuration.trigger, styleRadius: (style as? any PadRingShaped)?.padRingRadius,
-                                                   styleOutset: (style as? any PadRingShaped)?.padRingOutset ?? 0))
+                                                   styleOutset: (style as? any PadRingShaped)?.padRingOutset ?? 0, styleTint: (style as? any PadRingShaped)?.padRingTint))
     }
 }
 private struct PadPrimitiveButtonStyle<Style: PrimitiveButtonStyle>: PrimitiveButtonStyle {
@@ -275,6 +278,7 @@ private struct PadControlModifier: ViewModifier {
     var pointer: (() -> Void)? = nil
     var styleRadius: CGFloat? = nil
     var styleOutset: CGFloat = 0
+    var styleTint: Color? = nil
     var forcedShortcuts: [PadShortcut]? = nil
     var shortcutOnly = false
     var editsText = false
@@ -295,7 +299,7 @@ private struct PadControlModifier: ViewModifier {
     private var outset: CGFloat { ringRadius == nil ? styleOutset : (ringOutsetOverride ?? 0) }
     @ViewBuilder private func focusStyled(_ content: Content) -> some View {
         if keyboardRing, !editsText, !shortcutOnly {
-            content.launcherKeyboardFocus(radius: radius, outset: outset, box: ringBox)
+            content.launcherKeyboardFocus(radius: radius, outset: outset, box: ringBox, tint: styleTint)
         } else {
             content.launcherSystemFocusRingHidden()
         }
@@ -310,7 +314,7 @@ private struct PadControlModifier: ViewModifier {
                 PadControlFrame(registry: registry, id: explicitID ?? identifier ?? "control." + token.uuidString,
                     scope: scope, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred && !shortcutOnly, shortcuts: forcedShortcuts ?? shortcuts,
                     shortcutsRequireFocus: shortcutsRequireFocus, ringRadius: radius,
-                    ringOutset: outset, ringBox: ringBox, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: token)
+                    ringOutset: outset, ringTint: styleTint, ringBox: ringBox, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: token)
             }
         }
     }
@@ -361,6 +365,7 @@ private struct PadControlFrame: NSViewRepresentable {
     let shortcutsRequireFocus: Bool
     let ringRadius: CGFloat?
     let ringOutset: CGFloat
+    let ringTint: Color?
     let ringBox: PadRingBox?
     let shortcutOnly: Bool
     var pointer: (() -> Void)? = nil
@@ -378,7 +383,7 @@ private struct PadControlFrame: NSViewRepresentable {
     func updateNSView(_ view: Host, context: Context) {
         if let previous = view.registry, previous !== registry { previous.removeControl(view.token) }
         view.registry = registry
-        registry?.register(PadControl(token: view.token, id: id, scope: scope, view: view, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred, shortcuts: shortcuts, shortcutsRequireFocus: shortcutsRequireFocus, ringRadius: ringRadius, ringOutset: ringOutset, ringBox: ringBox, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: owner))
+        registry?.register(PadControl(token: view.token, id: id, scope: scope, view: view, enabled: enabled, activate: activate, adjust: adjust, preferred: preferred, shortcuts: shortcuts, shortcutsRequireFocus: shortcutsRequireFocus, ringRadius: ringRadius, ringOutset: ringOutset, ringTint: ringTint, ringBox: ringBox, shortcutOnly: shortcutOnly, pointer: pointer, editsText: editsText, owner: owner))
     }
     static func dismantleNSView(_ view: Host, coordinator: ()) {
         view.registry?.removeControl(view.token)

@@ -375,7 +375,7 @@ extension LauncherView {
             HStack(spacing: 8) {
                 Label(text, systemImage: S2ArmLauncherModel.deviceSymbol(game.iphoneInstallKind))
                     .font(LauncherTheme.TypeStyle.caption).labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: 6))
-                    .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 2 ? LauncherPalette.warning : .secondary)
+                    .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 3 ? LauncherPalette.warning : .secondary)
                     .accessibilityIdentifier("hero.deviceSigningStatus")
                 if days <= 1, Self.homePrimaryID(game) != "hero.renew" {
                     Button(txt("library.hero.renew"), icon: "arrow.clockwise") { openRenew(game) }

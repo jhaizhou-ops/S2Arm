@@ -198,14 +198,31 @@ package struct LauncherSecondaryButtonStyle: ButtonStyle {
             .frame(height: spec.height)
             .frame(minWidth: spec.minWidth)
             .frame(maxWidth: fill ? .infinity : nil)
-            .launcherGlass(configuration.isPressed ? LauncherTheme.Colors.active : hovered ? LauncherTheme.Colors.hover : LauncherTheme.Colors.control, in: controlShape)
-            .overlay(controlShape.strokeBorder(accent?.opacity(0.75) ?? LauncherTheme.Colors.border))
-            .launcherHoverEdge(controlShape, on: hovered && enabled)
+            .launcherGlass(configuration.isPressed ? accent.map(LauncherTheme.Colors.tintActive) ?? LauncherTheme.Colors.active
+                : hovered ? accent.map(LauncherTheme.Colors.tintHover) ?? LauncherTheme.Colors.hover : LauncherTheme.Colors.control, in: controlShape)
+            .overlay(controlShape.strokeBorder(accent.map(LauncherTheme.Colors.tintBorder) ?? LauncherTheme.Colors.border))
+            .launcherHoverEdge(controlShape, on: hovered && enabled, tint: accent)
             .foregroundStyle(enabled ? (accent ?? LauncherTheme.Colors.text) : .gray)
             .opacity(enabled ? 1 : 0.55)
             .contentShape(controlShape)
             .onHover { hovered = $0 }
             .launcherMeasured(label: configuration.label.font(spec.font), room: LauncherControl.buttonLabelWidth)
+    }
+}
+
+/// 没有框的带颜色文字钮（弹窗左下角提醒后面那颗）：滑过、按下多一层同色的淡底，焦点框也用这个颜色
+package struct LauncherTintTextButtonStyle: ButtonStyle, PadRingShaped {
+    private let tint: Color
+    @State private var hovered = false
+    package init(tint: Color) { self.tint = tint }
+    package var padRingRadius: CGFloat { LauncherTheme.Radius.small }
+    package var padRingOutset: CGFloat { 4 }
+    package var padRingTint: Color? { tint }
+    package func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.small + 4, style: .continuous)
+        configuration.label.foregroundStyle(tint)
+            .background { shape.fill(configuration.isPressed ? LauncherTheme.Colors.tintActive(tint) : hovered ? LauncherTheme.Colors.tintHover(tint) : .clear).padding(-4) }
+            .contentShape(Rectangle()).onHover { hovered = $0 }
     }
 }
 
@@ -486,6 +503,7 @@ package struct LauncherSlider: View {
 
 extension LauncherSecondaryButtonStyle: PadRingShaped {
     package var padRingRadius: CGFloat { capsule ? .infinity : LauncherTheme.Metrics.controlRadius }
+    package var padRingTint: Color? { accent }
 }
 
 extension Button where Label == SwiftUI.Label<Text, Image> {

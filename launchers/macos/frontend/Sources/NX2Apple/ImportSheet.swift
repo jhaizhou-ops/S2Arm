@@ -134,7 +134,7 @@ struct ImportSheet: View {
         let current = model.importChecks.firstIndex { $0.state == .checking } ?? min(done, total)
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             HStack(spacing: LauncherTheme.Space.small) {
-                Text(loc.t("s2arm.import.checkingGames")).font(LauncherTheme.TypeStyle.section)
+                Text(loc.t("s2arm.import.checkingGames")).font(LauncherTheme.TypeStyle.section).launcherProcessing()
                 Spacer(minLength: 0)
                 if total > 1 {
                     (Text("\(min(current + 1, total))").foregroundColor(LauncherTheme.Colors.text) + Text(" / \(total)").foregroundColor(LauncherTheme.Colors.secondary))
@@ -217,7 +217,7 @@ struct ImportSheet: View {
                     .accessibilityIdentifier("import.notice")
                 if !notice.failed, attention.count < model.importChecks.count {
                     Button { showNextProblem() } label: { Text(loc.t("s2arm.import.show")).font(LauncherTheme.TypeStyle.detail).underline() }
-                        .controllerButtonStyle(.plain).foregroundStyle(LauncherPalette.warning).controllerRingRadius(LauncherTheme.Radius.small, outset: 4)
+                        .controllerButtonStyle(LauncherTintTextButtonStyle(tint: LauncherPalette.warning))
                         .launcherHandCursor().controllerID("import.show")
                 }
             }
@@ -411,7 +411,7 @@ struct InlineProgress: View {
                 let parts = [p.fraction.map { "\(Int($0 * 100))%" }, p.unit == "%" ? "" : p.countText, p.unit == "B" ? p.rateText : "",
                              p.fraction == nil ? loc.backend(session.stage) : p.clock(at: timeline.date, left: loc.t("prog.eta"))]
                 Text(parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                    .font(LauncherTheme.TypeStyle.detail).monospacedDigit().lineLimit(1).launcherProcessing()
             }
         }
     }

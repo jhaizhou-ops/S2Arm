@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 import Foundation
+import NXModel
 import S2ArmAppleAdapter
 
 /// 0.6.0 iPhone 总控台（通用壳开关后面，《0.6.0 极简流程》界面一节「iPhone 总控台」）：游戏库首位固定「S2Arm」卡，选中它就是这台手机的总控台。
@@ -175,10 +176,42 @@ extension S2ArmLauncherModel {
         return [!p.shellCurrent ? .updateShell : .renewShell, .handOverIdentity, .updateSelected] + change
     }
 
-    /// 候选的标签（文案键，按顺序拼）：这台电脑的启动器装的 / 别的工具装的；导入的签名证书团队与 App 团队对得上时追加「已导入签名证书」。
-    ///   只陈述事实、不推荐哪一个（候选按作业给的包名顺序列）
-    static func candidateLabelKeys(_ c: PhoneOverview.Candidate) -> [String] {
-        [c.byThisLauncher ? "console.choose.byLauncher" : "console.choose.byOther"] + (c.certImported ? ["console.choose.certImported"] : [])
+    /// 候选下面那行小字：启动器装的写「S2Arm 启动器安装」，别的写名字或包名（分得出同一种工具装的两个）；后面是团队
+    static func candidateNote(_ c: PhoneOverview.Candidate, _ loc: Localizer) -> String {
+        let launcher = c.source == .here || c.source == .elsewhere
+        return [launcher ? loc.t("console.choose.launcher") : c.displayName ?? c.bundleId, teamText(c.team, loc)].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// 现在用的那个 S2Arm 是哪来的；判不出是谁装的为 nil
+    static func source(of phone: PhoneOverview.Phone) -> PhoneOverview.Source? {
+        phone.candidates.first { $0.bundleId == phone.bundleId }?.source ?? phone.installedBy.map { .init(bundleId: phone.bundleId, mine: $0 == .launcher) }
+    }
+
+    /// 总控台「签署管理」那行小字：现在用的 S2Arm 是怎么装的。签署方式、团队名和证书到期日只有这台电脑装的才对得上
+    static func consoleSigningNote(_ phone: PhoneOverview.Phone, _ loc: Localizer) -> String? {
+        guard phone.installed, let source = source(of: phone) else { return phone.signing.map { signingSummary($0, loc) } }
+        let own = phone.signing.flatMap { source == .here && $0.mode == phone.signMode ? signingSummary($0, loc, named: false) : nil } ?? ""
+        let team = source == .here ? own : teamText(phone.candidates.first { $0.bundleId == phone.bundleId }?.team ?? "", loc)
+        return [loc.t(installedKey(source, mode: phone.signMode)), team].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    /// 小字下面那行绿字：装着不止一个 S2Arm 时，写现在用的是哪个（和选项卡同一个名字）、共几个；只装一个为空
+    static func consoleUsing(_ phone: PhoneOverview.Phone, _ loc: Localizer) -> String {
+        guard phone.installed, phone.candidates.count > 1, let source = source(of: phone) else { return "" }
+        return loc.t("console.choose.using").replacingOccurrences(of: "{0}", with: loc.t("console.choose." + source.rawValue)) + " · "
+            + loc.t("sign.installed.many").replacingOccurrences(of: "{0}", with: "\(phone.candidates.count)")
+    }
+    private static func teamText(_ team: String, _ loc: Localizer) -> String {
+        team.isEmpty ? "" : BackendText.launcherText("console.choose.team", language: loc.lang.sharedCode).replacingOccurrences(of: "{0}", with: team)
+    }
+
+    /// 手机上那个 S2Arm 是怎么装的（文案键）：总控台「签署管理」的小字和签署管理的清单共用
+    static func installedKey(_ source: PhoneOverview.Source, mode: PhoneOverview.SignMode?) -> String {
+        switch source {
+        case .here: return mode == .devCert ? "sign.app.cert" : "sign.app.appleId"
+        case .elsewhere: return "sign.app.elsewhere"
+        case .liveContainer: return "sign.app.liveContainer"
+        case .tools: return "sign.app.tools"
+        }
     }
 
     /// 「选用哪个 S2Arm」：作业 phoneChooseApp 核对它确在这台手机上后记进设备记录；成没成都重新现查总览（选的已不在 → 列表跟着变）。
@@ -282,6 +315,9 @@ extension S2ArmLauncherModel {
         if n > 0 { return .suggested(count: n) }
         return .ok(days: days)
     }
+
+    /// 签名快到期（3 天以内）或已到期：写到它的地方都用提醒色
+    static func signingDue(_ end: Date?, now: Date = Date()) -> Bool { end.map { daysLeft(until: $0, now: now) <= 3 } ?? false }
 
     /// 还剩几天（不足一天按一天，过了就是 0）：到期时刻本来就是估的，界面写「约」
     static func daysLeft(until end: Date, now: Date) -> Int {

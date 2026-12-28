@@ -203,7 +203,12 @@
   "console.chinese": "中文",
   "console.choose.name": "选择要使用的 S2Arm",
   "console.choose.short": "这台设备装有多个 S2Arm，选一次就会记住，之后都传送到这个",
-  "console.choose.byTool": "用 AltStore / SideStore 等工具装的",
+  "console.choose.here": "这台电脑",
+  "console.choose.elsewhere": "另一台电脑",
+  "console.choose.launcher": "S2Arm 启动器安装",
+  "console.choose.using": "使用中：{0}",
+  "console.choose.tools": "AltStore / SideStore 等工具",
+  "console.choose.liveContainer": "LiveContainer",
   "console.choose.hasCert": "已导入证书",
   "console.close": "返回",
   "console.connected": "%@ 已连接，玩家 %d",
@@ -2733,6 +2738,8 @@
   "sign.app.appleId": "用 Apple ID 安装",
   "sign.app.cert": "用我的证书安装",
   "sign.app.tools": "用 AltStore 或 SideStore 安装",
+  "sign.app.elsewhere": "从另一台电脑安装",
+  "sign.app.liveContainer": "装在 LiveContainer 里",
   "sign.app.newer": "有新版",
   "sign.app.games": "{0} 款游戏",
   "sign.app.game": "1 款游戏",
@@ -2790,5 +2797,5 @@
   "sign.mode.xcode": "Xcode 团队",
   "sign.pending": "更新 S2Arm 后换成新的签署方式",
   "sign.info": "这台设备用哪个账号或证书安装 S2Arm，也可以在这里删除 S2Arm 或移除设备",
-  "sign.installed.many": "这台装了 {0} 个 S2Arm"
+  "sign.installed.many": "共 {0} 个 S2Arm"
 }

@@ -41,9 +41,9 @@ struct SaveRestoreSheet: View {
                     pair(loc.t("task.wait.left"), TaskFigure.exact(max(0, wait.until.timeIntervalSince(now)), loc))
                 } else {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(loc.t("save.run.restore")).font(LauncherTheme.TypeStyle.detail)
+                        Text(loc.t("save.run.restore")).font(LauncherTheme.TypeStyle.detail).launcherProcessing()
                         Spacer(minLength: LauncherTheme.Space.small)
-                        Text("\(Int(r.fraction * 100))%").font(LauncherTheme.TypeStyle.card).monospacedDigit()
+                        Text("\(Int(r.fraction * 100))%").font(LauncherTheme.TypeStyle.card).monospacedDigit().launcherProcessing()
                     }
                     LauncherProgressBar(value: r.fraction)
                     if r.touchesDevice { KeepUnlocked(text: r.step == .reading ? "save.run.readUnlocked" : "task.unlocked") }

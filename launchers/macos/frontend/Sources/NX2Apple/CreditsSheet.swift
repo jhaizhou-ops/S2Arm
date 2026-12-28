@@ -121,7 +121,7 @@ struct CreditsLinkSheet: View {
     }
 }
 
-/// 顶栏的文字按钮：平时纯文字，滑过或导航停在上面才有底色
+/// 顶栏和详细记录标题的文字按钮：平时纯文字，滑过或导航停在上面才有底色
 struct TopBarTextButtonStyle: ButtonStyle {
     static let height: CGFloat = 26
     var focused = false

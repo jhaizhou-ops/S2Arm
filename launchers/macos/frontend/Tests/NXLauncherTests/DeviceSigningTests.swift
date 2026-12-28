@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 import XCTest
+import NXModel
 @testable import NX2AppleUI
 import S2ArmAppleAdapter
 
@@ -167,5 +168,20 @@ import S2ArmAppleAdapter
         try await waitForUI { m.tvBackingUp == nil }
         XCTAssertEqual(sent(f, "tvSaveBackup").last?["device"] as? String, "T1")
         XCTAssertEqual(m.tvBackupFailure, "console.tv.backup.unreachable")
+    }
+
+    /// 总控台「签署管理」：小字写怎么装的；装了不止一个时下面多一行写用的是哪个，只装一个不写
+    func testConsoleNamesTheS2ArmInUse() {
+        func note(_ bundle: String, by: String, many: Bool) -> [String] {
+            let all: [[String: Any]] = [["bundleId": "io.s2arm.games.teamfixa", "team": "TEAMFIXA", "byThisLauncher": true], ["bundleId": "io.s2arm.games.teamfixc", "team": "TEAMFIXC"],
+                                        ["bundleId": "com.altstore.s2arm.TEAMFIXB", "team": "TEAMFIXB"]]
+            let phone: [String: Any] = ["device": "D1", "installed": true, "bundleId": bundle, "installedBy": by, "signMode": "appleId", "candidates": many ? all : [],
+                                        "signing": ["mode": "appleId", "team": "TEAMFIXA", "teamName": "示例团队"]]
+            return PhoneOverview(result: ["phones": [phone]])?.phones.first.map { [S2ArmLauncherModel.consoleSigningNote($0, Localizer(.zh)) ?? "", S2ArmLauncherModel.consoleUsing($0, Localizer(.zh))] } ?? []
+        }
+        XCTAssertEqual(note("io.s2arm.games.teamfixa", by: "launcher", many: false), ["用 Apple ID 安装 · 示例团队", ""])
+        XCTAssertEqual(note("io.s2arm.games.teamfixa", by: "launcher", many: true), ["用 Apple ID 安装 · 示例团队", "使用中：这台电脑 · 共 3 个 S2Arm"])
+        XCTAssertEqual(note("io.s2arm.games.teamfixc", by: "external", many: true), ["从另一台电脑安装 · 团队 TEAMFIXC", "使用中：另一台电脑 · 共 3 个 S2Arm"])
+        XCTAssertEqual(note("com.altstore.s2arm.TEAMFIXB", by: "external", many: true), ["用 AltStore 或 SideStore 安装 · 团队 TEAMFIXB", "使用中：AltStore / SideStore 等工具 · 共 3 个 S2Arm"])
     }
 }

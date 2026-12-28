@@ -33,7 +33,9 @@ extension LauncherView {
             let ago = Date.RelativeFormatStyle(presentation: .named, locale: Locale(identifier: loc.lang.code))
             return seen.map { loc.t("console.status.offline").replacingOccurrences(of: "{0}", with: kind).replacingOccurrences(of: "{1}", with: $0.formatted(ago)) } ?? sx("console.status.notConnectedNever", kind)
         case .chooseApp: return sx("console.status.chooseApp")
-        case .externalApp: return sx("console.status.externalApp")
+        case .externalApp:   // 「用别的工具装的」只说侧载工具；另一台电脑、LiveContainer 照实写
+            let source = model.consolePhone.flatMap { S2ArmLauncherModel.source(of: $0) } ?? .tools
+            return source == .tools ? sx("console.status.externalApp") : loc.t(S2ArmLauncherModel.installedKey(source, mode: nil))
         case .sameAccountApp: return sx("console.status.sameAccountApp")
         case .notInstalled: return sx("console.status.notInstalled")
         case .appOutdated: return sx("console.status.appOutdated")
@@ -159,15 +161,25 @@ extension LauncherView {
         return ["device_not_ready", "device_not_connected", "device_required", "device_locked", "device_not_visible", "device_offline_local", "device_pairing_required"].contains(last.failureCode ?? "")
     }
 
+    /// 状态的颜色：要玩家动手的（没连、没装、有更新、快到期…）用提醒色；都好或正在更新用灰字
+    private func consoleTone(_ status: S2ArmLauncherModel.ConsoleStatus, _ phone: PhoneOverview.Phone) -> Color {
+        switch status {
+        case .introduce, .updating: return LauncherTheme.Colors.secondary
+        case .ok: return S2ArmLauncherModel.signingDue(phone.expiresAtEstimate) ? LauncherPalette.warning : LauncherTheme.Colors.secondary
+        default: return LauncherPalette.warning
+        }
+    }
+
     /// 页顶（iPhone / iPad）：副标题写状态，都是最新时加一句
     private func consoleHeader(_ phone: PhoneOverview.Phone, status: S2ArmLauncherModel.ConsoleStatus) -> some View {
         let allLatest = phone.installed && phone.shellCurrent && !phone.games.isEmpty && phone.games.allSatisfy { $0.state == .latest }
         let offline = consoleOffline
+        let tone = consoleTone(status, phone)
         return consoleHeader(symbol: offline ? "iphone.slash" : phone.kind == "iPad" ? "ipad" : "iphone", name: phone.name.isEmpty ? phone.device : phone.name, active: !offline) {   // 系统没有 ipad.slash
             if case .notConnected = status {
-                (Text(consoleStatusText(status) + " · ").foregroundColor(LauncherTheme.Colors.secondary) + Text(loc.t("console.status.useCable")).foregroundColor(LauncherPalette.warning)).launcherWrap()
+                Text(consoleStatusText(status) + " · " + loc.t("console.status.useCable")).foregroundStyle(tone).launcherWrap()
             } else {
-                Text(consoleStatusText(status)).foregroundStyle(LauncherTheme.Colors.secondary)
+                Text(consoleStatusText(status)).launcherProcessing(model.consoleUpdating, idle: tone)
             }
             if allLatest { consoleState(sx("console.allLatest"), symbol: "checkmark", color: LauncherPalette.ready) }
         }
@@ -266,7 +278,7 @@ extension LauncherView {
                     model.consoleNextDevice.map { loc.t("console.progress.next").replacingOccurrences(of: "{0}", with: $0) }].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
             HStack(spacing: LauncherTheme.Space.small) {
-                Text(line).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).help(line)
+                Text(line).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherProcessing().help(line)
                 Spacer(minLength: LauncherTheme.Space.medium)
                 Button(sx("exportsheet.viewProgress"), icon: "arrow.right") { model.openTasks(task?.id) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.progress.open")
@@ -307,7 +319,8 @@ extension LauncherView {
         let key = app == .installShell ? "install" : app == .updateShell ? "update" : app == .renewShell ? "renew" : "export"
         let external = phone.installedBy == .external
         // 签名方式只在装好后写；别的工具装的写是谁装的，细节收进 ⓘ
-        let detail = external ? loc.t(phone.sameAccount ? "console.sameAccount.short" : "console.external.short")
+        let source = S2ArmLauncherModel.source(of: phone) ?? .tools
+        let detail = external ? loc.t(phone.sameAccount ? "console.sameAccount.short" : source == .tools ? "console.external.short" : S2ArmLauncherModel.installedKey(source, mode: nil))
             : phone.installed && !phone.needsChoice ? phone.signMode.map { sx("console.sign." + $0.rawValue) } ?? "" : ""
         let update = [[S2ArmLauncherModel.versionLabel(phone.version), LauncherView.displayVersion].filter { !$0.isEmpty }.joined(separator: " → "),
                       phone.expiresAtEstimate.map { consoleDaysLeft($0) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -315,6 +328,7 @@ extension LauncherView {
             if phone.needsChoice { consoleChooser(phone) }
             if let app {
                 CardRow(loc.t("console.row." + key), detail: app == .updateShell && !external ? update : detail,
+                        tone: app == .updateShell && !external && S2ArmLauncherModel.signingDue(phone.expiresAtEstimate) ? LauncherPalette.warning : .secondary,
                         accessory: external ? AnyView(LauncherInfoTip(text: loc.t(phone.sameAccount ? "console.sameAccount.tip" : "console.external.tip"), id: "console.app.info")) : nil) {
                     // 导出 S2Arm.ipa 不连手机，没连也能点
                     consoleButton(primary: consoleAppFirst(phone, status: status), id: "console.app") {
@@ -349,7 +363,7 @@ extension LauncherView {
                         Text(app.bundleId).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 12)
-                    let fine = app.shellCurrent && !consoleAppExpired(app)
+                    let fine = app.shellCurrent && !S2ArmLauncherModel.signingDue(app.expiresAtEstimate)
                     consoleState(consoleAppText(app), symbol: fine ? "checkmark" : "exclamationmark.triangle", color: fine ? LauncherPalette.ready : LauncherPalette.warning).font(LauncherTheme.TypeStyle.captionStrong)
                     // 续签（0.6.4）= 这款再「推到 iPhone」一次：重签重装、资源只推变了的；打开这款的装机页看进度与结局（成功页 A / 失败页）
                     if let game {
@@ -378,38 +392,49 @@ extension LauncherView {
     @ViewBuilder private func consoleChooser(_ phone: PhoneOverview.Phone) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             CardRow(loc.t("console.choose.name"), detail: loc.t("console.choose.short")) { EmptyView() }
-            ForEach(phone.candidates, id: \.bundleId) { c in
-                let label = ((c.byThisLauncher ? [sx("console.choose.byLauncher")] : [loc.t("console.choose.byTool")]) + (c.certImported ? [loc.t("console.choose.hasCert")] : [])).joined(separator: " · ")
-                Button { model.runConsoleAction(.chooseApp, device: phone.device, bundleId: c.bundleId, language: loc.lang.sharedCode) } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(label).font(LauncherTheme.TypeStyle.section).launcherWrap()
-                            Text((c.displayName ?? c.bundleId) + (c.team.isEmpty ? "" : " · " + sx("console.choose.team", c.team))).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Group {   // 左边不放方块图标：看起来像没勾的勾选框
-                            if model.consoleChoosing == c.bundleId { LauncherSpinner() }
-                            else { Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(LauncherTheme.Colors.tertiary) }
-                        }.frame(width: 20)
+            VStack(spacing: LauncherTheme.Space.medium) {   // 和「安装方式」同一种并排卡片：看得出是上面那句的选项，不是另外几行
+                ForEach(Array(stride(from: 0, to: phone.candidates.count, by: 2)), id: \.self) { k in
+                    HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
+                        ForEach(phone.candidates[k..<min(k + 2, phone.candidates.count)], id: \.bundleId) { consoleChoice($0, phone) }
+                        if k + 1 == phone.candidates.count { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }   // 单出来的一张也是半宽
                     }
-                    .multilineTextAlignment(.leading).launcherRow().contentShape(Rectangle())
-                    .background(alignment: .top) { CardDivider(always: true) }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("console.chooseApp." + c.bundleId)
-                .disabled(consoleOffline || model.consoleChoosing != nil || model.phoneBusy)
-                .accessibilityIdentifier("console.chooseApp." + c.bundleId)
             }
+            .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.top, LauncherTheme.Space.small)   // 卡片的边和标题的字对齐
             if let why = model.consoleChooseError {
                 Text(loc.backend(why)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap().launcherRow(interactive: false)
             }
         }.accessibilityIdentifier("console.chooseApp")
     }
 
+    private func consoleChoice(_ c: PhoneOverview.Candidate, _ phone: PhoneOverview.Phone) -> some View {
+        let choosing = model.consoleChoosing == c.bundleId
+        return Button { model.runConsoleAction(.chooseApp, device: phone.device, bundleId: c.bundleId, language: loc.lang.sharedCode) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+                Image(systemName: choosing ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                    .foregroundStyle(choosing ? LauncherPalette.cream : .secondary)
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    Text(loc.t("console.choose." + c.source.rawValue)).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap()
+                    Text(S2ArmLauncherModel.candidateNote(c, loc)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+                    if c.certImported { consoleState(loc.t("console.choose.hasCert"), symbol: "checkmark", color: LauncherPalette.ready) }
+                }
+                Spacer(minLength: 0)
+                if choosing { LauncherSpinner() }
+            }
+            .multilineTextAlignment(.leading).padding(LauncherTheme.Space.large).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .launcherTile(selected: choosing)
+        }
+        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Radius.card).controllerID("console.chooseApp." + c.bundleId)
+        .disabled(consoleOffline || model.consoleChoosing != nil || model.phoneBusy)
+        .help(c.bundleId)
+        .accessibilityIdentifier("console.chooseApp." + c.bundleId)
+    }
+
     /// 这台用什么签、装了几个 S2Arm；换账号、换团队、删除、移除都在「签署管理」里
     private func consoleSigning(_ phone: PhoneOverview.Phone) -> some View {
-        let how = phone.signing.map { signingSummary($0, loc) } ?? phone.signMode.map { sx("console.sign." + $0.rawValue) } ?? ""
-        let many = phone.candidates.count > 1 ? loc.t("sign.installed.many").replacingOccurrences(of: "{0}", with: "\(phone.candidates.count)") : ""
-        return CardRow(loc.t("sign.title"), detail: [how, many].filter { !$0.isEmpty }.joined(separator: " · "), warning: phone.signing?.pending == true ? loc.t("sign.pending") : "",
+        let how = S2ArmLauncherModel.consoleSigningNote(phone, loc) ?? phone.signMode.map { sx("console.sign." + $0.rawValue) } ?? ""
+        return CardRow(loc.t("sign.title"), detail: how, warning: phone.signing?.pending == true ? loc.t("sign.pending") : "", ready: S2ArmLauncherModel.consoleUsing(phone, loc),
                        accessory: AnyView(LauncherInfoTip(text: loc.t("sign.info"), id: "console.sign.info", content: LauncherTipContent(title: loc.t("sign.title"), lead: loc.t("sign.info"))))) {
             consoleManage(model.taskDevice(phone.device) ?? TaskDevice(id: phone.device, name: phone.name, kind: phone.kind ?? ""))
         }

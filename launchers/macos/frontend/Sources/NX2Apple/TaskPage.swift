@@ -229,7 +229,7 @@ struct TaskPage: View {
     // ---- 详情 ----
 
     private func detail(_ t: LauncherTask) -> some View {
-        TaskDetail(model: model, task: t, install: install, freeSpace: freeSpace, uiLanguage: uiLanguage).id(t.id)
+        TaskDetail(model: model, covers: covers, task: t, install: install, freeSpace: freeSpace, uiLanguage: uiLanguage).id(t.id)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -381,7 +381,7 @@ private struct TaskRow: View {
                 Text("·").foregroundStyle(LauncherTheme.Colors.secondary)
             } else { ForEach(task.platforms, id: \.self) { PlatformPill(platform: $0, state: task.state(of: $0)) } }
             if task.state == .running, task.fraction == nil { LauncherSpinner(size: 10) }
-            Text(text.status(task)).monospacedDigit().foregroundStyle(text.color(task)).lineLimit(1).layoutPriority(1)
+            Text(text.status(task)).monospacedDigit().lineLimit(1).launcherProcessing(task.moving, idle: text.color(task)).layoutPriority(1)
         }
         .font(LauncherTheme.TypeStyle.caption)
     }
@@ -393,17 +393,30 @@ private struct TaskRow: View {
     }
 
     private var artwork: some View {
-        let game = task.gameID.flatMap { id in model.games.first { $0.id.uppercased() == id.uppercased() } }
-        return Group {
-            if game == nil {
-                ZStack { LauncherPalette.emptyArt; Image(nsImage: BrandArt.mark).resizable().scaledToFit().frame(height: 20) }
-            } else { GameArtwork(covers: covers, cover: game?.cover) }
+        TaskArtwork(covers: covers, game: task.game(in: model.games)).frame(width: 70, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)).accessibilityHidden(true)
+    }
+}
+
+/// 任务的图：游戏封面；更新 S2Arm 这类没有游戏的，画 S2Arm 标志。大小由外面给
+struct TaskArtwork: View {
+    @ObservedObject var covers: CoverCache
+    let game: GameSummary?
+
+    var body: some View {
+        if let game { GameArtwork(covers: covers, cover: game.cover) }
+        else {
+            GeometryReader { g in
+                ZStack { LauncherPalette.emptyArt; Image(nsImage: BrandArt.mark).resizable().scaledToFit().frame(height: g.size.height / 2) }
+                    .frame(width: g.size.width, height: g.size.height)
+            }
         }
-        .frame(width: 70, height: 40).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)).accessibilityHidden(true)
     }
 }
 
 extension LauncherTask {
+    /// 游戏库里的这一款；更新 S2Arm 这类任务没有
+    func game(in games: [GameSummary]) -> GameSummary? { gameID.flatMap { id in games.first { $0.id.uppercased() == id.uppercased() } } }
     /// 出包：其中一个平台自己走到哪了；整件停了、还没做的算取消
     func state(of p: ExportPlatform) -> Section {
         switch session?.export?.outcomes[p]?.state {

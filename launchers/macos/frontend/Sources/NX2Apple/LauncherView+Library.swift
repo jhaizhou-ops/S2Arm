@@ -183,7 +183,7 @@ extension LauncherView {
             Text(prominent ? text.uppercased() : text)
                 .font(prominent ? LauncherTheme.TypeStyle.captionStrong : LauncherTheme.TypeStyle.detail)
                 .tracking(prominent ? 1.3 : 0)
-                .modifier(StatusInk(color: color, moving: statusSymbol(game) == nil && !model.playHolds(game.id)))
+                .launcherProcessing(statusSymbol(game) == nil && !model.playHolds(game.id), idle: color)
             if !game.display.isEmpty {
                 Text("· " + game.display).font(prominent ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -415,7 +415,7 @@ struct HeroUpdateButton: View {
             if let run, run.running {
                 let p = run.progress.overall ?? run.progress.fraction
                 Button {} label: {
-                    Label(txt("update.hint.running") + (p.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? ""), systemImage: "arrow.triangle.2.circlepath")
+                    Label(txt("update.hint.running") + (p.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? ""), systemImage: "arrow.triangle.2.circlepath").launcherProcessing()
                 }
                 .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true)
                 .overlay(alignment: .bottom) { SGradeUpgradeBar(progress: p).padding(.horizontal, 24).padding(.bottom, 6) }
@@ -630,13 +630,5 @@ struct HeroAndroidButton: View {
             .controllerButtonStyle(ConsolePillButtonStyle())
             .disabled(block != nil).blockHint(block.map(txt)).modifier(LauncherFocusTooltip(text: block == nil ? tip : "", id: "hero.android")).accessibilityLabel(title + " · " + tip)
             .controllerID("hero.android").accessibilityIdentifier(id)
-    }
-}
-
-/// 卡片状态的字：正在处理时是平常的文字颜色加流动的亮光，其余按状态上色
-private struct StatusInk: ViewModifier {
-    let color: Color, moving: Bool
-    @ViewBuilder func body(content: Content) -> some View {
-        if moving { content.launcherProcessing() } else { content.foregroundStyle(color) }
     }
 }

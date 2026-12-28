@@ -15,6 +15,7 @@ struct LauncherPadTarget {
     var clippingFrame: CGRect? = nil
     var ringRadius: CGFloat? = nil
     var ringOutset: CGFloat = 0
+    var ringTint: Color? = nil
     var ringBox: PadRingBox? = nil
     /// 框圈着的那一块：整个控件，或勾选项左边的勾选框
     /// 两个控件共用同一圈焦点框（展开的搜索：放大镜和输入框）：方向键不在它们之间走，不然按了看不出动
@@ -130,7 +131,7 @@ enum LauncherPadSpatial {
         let visible = full.intersection(clip)
         let frame = includeOffscreen ? full : visible
         guard frame.width > 2, frame.height > 2 else { return nil }
-        return LauncherPadTarget(id: control.id, frame: frame, role: "AXButton", element: control.view, unclippedFrame: full, clippingFrame: clip, ringRadius: control.ringRadius, ringOutset: control.ringOutset, ringBox: control.ringBox)
+        return LauncherPadTarget(id: control.id, frame: frame, role: "AXButton", element: control.view, unclippedFrame: full, clippingFrame: clip, ringRadius: control.ringRadius, ringOutset: control.ringOutset, ringTint: control.ringTint, ringBox: control.ringBox)
     }
     func controlTargets(in window: NSWindow) -> [LauncherPadTarget] {
         registeredControls(in: window).compactMap { controlTarget($0) }.sorted(by: Self.order)
@@ -601,6 +602,7 @@ enum LauncherPadSpatial {
         overlay.clip = whole ? nil : target.clippingFrame.map { overlay.convert(window.convertFromScreen($0), from: nil) }
         overlay.radius = target.ringRadius
         overlay.outset = target.ringOutset
+        overlay.tint = target.ringTint
         overlay.target = overlay.convert(window.convertFromScreen(target.ringFrame), from: nil)
     }
 }
@@ -616,7 +618,8 @@ private final class LauncherPadRing: NSView {
     private final class RingHost: NSHostingView<AnyView> { override var safeAreaInsets: NSEdgeInsets { NSEdgeInsetsZero } }
     private let clipper = NSView()
     private var host: NSHostingView<AnyView>?
-    private var drawnRadius: CGFloat?
+    var tint: Color?   // 控件自己的颜色；nil = 奶油色
+    private var drawnRadius: CGFloat?, drawnTint: Color?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
     override func layout() {
@@ -629,14 +632,14 @@ private final class LauncherPadRing: NSView {
         let edge = radius == nil ? target.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY)
             : target.insetBy(dx: -outset, dy: -outset)
         let corner = radius.map { max(0, min($0, target.height / 2, target.width / 2) + outset) } ?? LauncherTheme.Focus.plainRadius
-        if host == nil || drawnRadius != corner {
-            let root = AnyView(LauncherFocusRing(radius: corner).padding(LauncherFocusRing.reach))
+        if host == nil || drawnRadius != corner || drawnTint != tint {
+            let root = AnyView(LauncherFocusRing(radius: corner, tint: tint).padding(LauncherFocusRing.reach))
             if let host { host.rootView = root } else {
                 let made = RingHost(rootView: root)
                 made.sizingOptions = []
                 clipper.addSubview(made); host = made
             }
-            drawnRadius = corner
+            drawnRadius = corner; drawnTint = tint
         }
         host?.frame = edge.insetBy(dx: -LauncherFocusRing.reach, dy: -LauncherFocusRing.reach).offsetBy(dx: -clipper.frame.minX, dy: -clipper.frame.minY)
     }

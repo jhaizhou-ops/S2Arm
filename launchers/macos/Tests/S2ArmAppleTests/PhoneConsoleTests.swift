@@ -284,18 +284,22 @@ import S2ArmAppleAdapter
         XCTAssertEqual(ps[3].candidates, [], "没有包名的候选丢掉")
     }
 
-    func testCandidateLabels() {
+    /// 四种来源：作业只说「这台电脑装的」，别的按包名认
+    func testCandidateSources() {
         typealias C = PhoneOverview.Candidate
-        let keys = S2ArmLauncherModel.candidateLabelKeys
-        XCTAssertEqual(keys(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: nil)), ["console.choose.byOther"])
-        XCTAssertEqual(keys(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMALT")), ["console.choose.byOther", "console.choose.certImported"],
-                       "导入的证书团队与 App 团队对得上：追加「已导入签名证书」")
-        XCTAssertEqual(keys(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMOTHER")), ["console.choose.byOther"], "团队对不上不算")
-        XCTAssertEqual(keys(C(bundleId: alt, team: "", byThisLauncher: false, identityTeam: nil)), ["console.choose.byOther"], "团队空、没导入不算")
-        XCTAssertEqual(keys(C(bundleId: launcherBid, team: "TEAMOWN", byThisLauncher: true, identityTeam: nil)), ["console.choose.byLauncher"])
-        XCTAssertEqual(BackendText.launcherText("console.choose.byLauncher", language: "zh-Hans"), "这台电脑的启动器装的")
-        XCTAssertEqual(BackendText.launcherText("console.choose.byOther", language: "zh-Hans"), "别的工具装的（AltStore / SideStore 等）")
-        XCTAssertEqual(BackendText.launcherText("console.choose.certImported", language: "zh-Hans"), "已导入签名证书")
+        func source(_ id: String, _ team: String, mine: Bool = false) -> PhoneOverview.Source { C(bundleId: id, team: team, byThisLauncher: mine, identityTeam: nil).source }
+        XCTAssertEqual(source(launcherBid, "TEAMOWN", mine: true), .here)
+        XCTAssertEqual(source("io.s2arm.games.abcde12345", "ABCDE12345"), .elsewhere)
+        XCTAssertEqual(source("io.s2arm.games.abcde12345", ""), .elsewhere, "团队读不到：只看包名")
+        XCTAssertEqual(source("io.s2arm.games.ABCDE12345", "ABCDE12345"), .tools, "侧载工具接的是大写团队号")
+        XCTAssertEqual(source("io.s2arm.games", ""), .tools)
+        XCTAssertEqual(source(alt, "TEAMALT"), .tools)
+        XCTAssertEqual(source("lc:0123456789abcdef01234567", ""), .liveContainer)
+        XCTAssertFalse(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMOTHER").certImported, "证书团队对不上不算")
+        XCTAssertTrue(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMALT").certImported)
+        XCTAssertEqual([PhoneOverview.Source.here, .elsewhere, .tools, .liveContainer].map { S2ArmLauncherModel.installedKey($0, mode: .devCert) },
+                       ["sign.app.cert", "sign.app.elsewhere", "sign.app.tools", "sign.app.liveContainer"])
+        XCTAssertEqual(S2ArmLauncherModel.installedKey(.here, mode: .appleId), "sign.app.appleId")
     }
 
     func testNeedsChoiceOnlyChooseAndChosenGetsChange() throws {

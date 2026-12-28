@@ -421,8 +421,8 @@ struct PhoneJobPanel: View {
                     HStack(spacing: 8) {
                         if model.consoleChoosing == c.bundleId { LauncherSpinner() } else { Image(systemName: "app") }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(S2ArmLauncherModel.candidateLabelKeys(c).map { t($0) }.joined(separator: " · ")).font(LauncherTheme.TypeStyle.detailStrong)
-                            Text(c.bundleId + (c.team.isEmpty ? "" : " · " + t("console.choose.team").replacingOccurrences(of: "{0}", with: c.team)))
+                            Text(loc.t("console.choose." + c.source.rawValue)).font(LauncherTheme.TypeStyle.detailStrong)
+                            Text([S2ArmLauncherModel.candidateNote(c, loc), c.certImported ? loc.t("console.choose.hasCert") : ""].filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -483,7 +483,7 @@ struct PhoneJobPanel: View {
         }
     }
 
-    private var details: some View { JobLog(session: session) }
+    private var details: some View { JobLog(navigation: model.gamepad, session: session) }
 
     /// 「1 分 5 秒」「45 秒」/「1 min 5 s」
     static func duration(_ seconds: Double, language: String) -> String {
@@ -574,8 +574,8 @@ struct JobProgressBlock: View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             HStack(alignment: .lastTextBaseline, spacing: LauncherTheme.Space.section) {
                 Text(title).font(done ? LauncherTheme.TypeStyle.title : LauncherTheme.TypeStyle.hero).monospacedDigit().lineLimit(1).fixedSize()
-                    .contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: title)
-                Text(step).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.trailing).lineLimit(2)
+                    .contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: title).launcherProcessing(!done)
+                Text(step).font(LauncherTheme.TypeStyle.detail).multilineTextAlignment(.trailing).lineLimit(2).launcherProcessing(!done, idle: LauncherTheme.Colors.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .frame(height: 48, alignment: .bottom)   // 百分比换成结论时，进度条不上下跳

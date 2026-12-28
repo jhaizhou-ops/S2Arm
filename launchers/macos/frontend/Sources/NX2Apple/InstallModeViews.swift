@@ -56,7 +56,7 @@ struct InstallModeCard: View {
         CardGroup(loc.t("sign.devices")) {
             ForEach(phones, id: \.device) { p in
                 let left = p.expiresAtEstimate.map { LauncherView.daysLeft($0, loc) } ?? ""
-                row(TaskDevice(id: p.device, name: p.name.isEmpty ? p.device : p.name, kind: p.kind ?? ""), p.signing.map { signingSummary($0, loc, days: left) } ?? "", pending: p.signing?.pending == true)
+                row(TaskDevice(id: p.device, name: p.name.isEmpty ? p.device : p.name, kind: p.kind ?? ""), p.signing.map { signingSummary($0, loc, days: left) } ?? "", pending: p.signing?.pending == true, due: S2ArmLauncherModel.signingDue(p.expiresAtEstimate))
                 CardDivider()
             }
             ForEach(Array(model.appleTVs.enumerated()), id: \.offset) { k, tv in
@@ -67,10 +67,10 @@ struct InstallModeCard: View {
         .accessibilityIdentifier("env.signDevices")
     }
 
-    private func row(_ d: TaskDevice, _ detail: String, pending: Bool) -> some View {
+    private func row(_ d: TaskDevice, _ detail: String, pending: Bool, due: Bool = false) -> some View {
         HStack(spacing: LauncherTheme.Space.medium) {
             PlatformMark(symbol: d.tv ? "appletv" : d.kind == "iPad" ? "ipad" : "iphone", size: LauncherTheme.IconSize.button).frame(width: LauncherTheme.IconSize.status)
-            SigningLine(title: d.name, note: pending ? loc.t("sign.pending") : detail, color: pending ? LauncherPalette.warning : nil) {
+            SigningLine(title: d.name, note: pending ? loc.t("sign.pending") : detail, color: pending || due ? LauncherPalette.warning : nil) {
                 Button(loc.t("sign.manage"), icon: "signature") { model.openSigning(d, host: "settings") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign." + d.id)
             }

@@ -29,7 +29,7 @@ struct ConsoleIconButtonStyle: ButtonStyle {
             .overlay {
                 if !backgroundless { Circle().strokeBorder(tint.opacity(hot ? (activeTint ? 0.44 : 0.20) : (activeTint ? 0.30 : 0.12))) }
             }
-            .launcherHoverEdge(Circle(), on: hot && !backgroundless)
+            .launcherHoverEdge(Circle(), on: hot && !backgroundless, tint: accent)
             .contentShape(Circle())
             .animation(.easeOut(duration: 0.14), value: hovered)
             .onHover { hovered = $0 }
@@ -97,7 +97,7 @@ struct ConsoleLabelStyle: LabelStyle {
 }
 
 // 圆钮 / 胶囊：焦点框跟着画成圆 / 胶囊
-extension ConsoleIconButtonStyle: PadRingShaped { var padRingRadius: CGFloat { .infinity } }
+extension ConsoleIconButtonStyle: PadRingShaped { var padRingRadius: CGFloat { .infinity }; var padRingTint: Color? { accent } }
 extension ConsolePillButtonStyle: PadRingShaped { var padRingRadius: CGFloat { .infinity } }
 extension ConsolePlayButtonStyle: PadRingShaped {   // 白底胶囊：贴边的奶油框看不见，改外扩
     var padRingRadius: CGFloat { .infinity }

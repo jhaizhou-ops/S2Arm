@@ -244,7 +244,7 @@ struct SavesTab: View {
         let plain = LauncherTheme.Colors.secondary, warn = LauncherPalette.warning
         switch desk.backing[id] {
         case .running(let wait?): return SaveSubtitle(text: wait.reason == .unlock ? "save.back.wait.unlock" : "save.back.wait.reconnect", color: warn, until: wait.until)
-        case .running(nil): return id == SaveDesk.mac ? SaveSubtitle(text: loc.t("save.run.backup"), color: plain) : SaveSubtitle(text: loc.t("task.unlocked"), color: plain, symbol: "lock")
+        case .running(nil): return id == SaveDesk.mac ? SaveSubtitle(text: loc.t("save.run.backup"), color: plain, moving: true) : SaveSubtitle(text: loc.t("task.unlocked"), color: plain, symbol: "lock", moving: true)
         case .done(let added): return added ? SaveSubtitle(text: loc.t("save.original.kept"), color: LauncherPalette.ready) : SaveSubtitle(text: loc.t("save.back.same"), color: plain)
         case .some(.none): return SaveSubtitle(text: loc.t("save.empty"), color: plain)
         case .lost: return SaveSubtitle(text: loc.t("save.back.lost"), color: warn)
@@ -417,8 +417,8 @@ struct SavesTab: View {
 
 /// 副标的一行；`until`：文字里的 {0} 是倒数
 struct SaveSubtitle: Equatable {
-    var text: String, color: Color, symbol: String?, until: Date?
-    init(text: String, color: Color, symbol: String? = nil, until: Date? = nil) { self.text = text; self.color = color; self.symbol = symbol; self.until = until }
+    var text: String, color: Color, symbol: String?, until: Date?, moving: Bool
+    init(text: String, color: Color, symbol: String? = nil, until: Date? = nil, moving: Bool = false) { self.text = text; self.color = color; self.symbol = symbol; self.until = until; self.moving = moving }
 }
 
 /// 清单里一行的底：指到、停在这一行时垫一层，两边比文字宽 8
@@ -508,7 +508,7 @@ private struct SavePlaceRow<Actions: View>: View {
     private func words(_ text: String) -> some View {
         HStack(spacing: LauncherTheme.Space.xSmall) {
             if let symbol = subtitle.symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .medium)) }
-            Text(text).lineLimit(1).truncationMode(.tail)
+            Text(text).lineLimit(1).truncationMode(.tail).launcherProcessing(subtitle.moving, idle: subtitle.color)
         }
         .font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(subtitle.color)
     }

@@ -95,6 +95,8 @@ struct LauncherTask: Identifiable, Equatable {
         /// 进行中、排队中、已结束
         var rank: Int { self == .queued ? 1 : live ? 0 : 2 }
     }
+    /// 真的在走：排队、等人解锁或接线都不算
+    var moving: Bool { state == .running || state == .stopping }
     enum Page: String { case pack, device }
     /// 清单上的分区，由上到下
     enum Section: String, CaseIterable { case running, queued, failed, done, cancelled }

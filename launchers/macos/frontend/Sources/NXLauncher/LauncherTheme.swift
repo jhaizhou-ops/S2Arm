@@ -270,6 +270,10 @@ package enum LauncherTheme {
         package static let hover = Color.white.opacity(0.11)
         /// 按下、选中
         package static let active = Color.white.opacity(0.16)
+        /// 带颜色的按钮（停止、删除、收藏）：滑过和按下的底、平常的边都用它自己的颜色
+        package static func tintHover(_ tint: Color) -> Color { tint.opacity(0.14) }
+        package static func tintActive(_ tint: Color) -> Color { tint.opacity(0.26) }
+        package static func tintBorder(_ tint: Color) -> Color { tint.opacity(0.38) }
         /// 指到、手柄焦点、输入框正在输入：亮白框。奶油色只给主按钮、开关、勾选和进度
         package static let focus = Color.white.opacity(0.92)
         /// 正在做：进度条、转圈、运行中的状态点。琥珀色只留给要用户处理的事

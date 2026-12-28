@@ -315,7 +315,7 @@ struct SGradeUpgradeOverlay: View {
                 if let queuedText {
                     Text(queuedText).font(LauncherTheme.TypeStyle.detailStrong).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
                 } else {
-                    if let progress { Text("\(Int((progress * 100).rounded(.down)))%").font(LauncherTheme.TypeStyle.card).monospacedDigit() }
+                    if let progress { Text("\(Int((progress * 100).rounded(.down)))%").font(LauncherTheme.TypeStyle.card).monospacedDigit().launcherProcessing() }
                     LauncherProgressBar(value: progress, tint: SGradeCardView.gold)
                 }
             }

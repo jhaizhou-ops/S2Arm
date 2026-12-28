@@ -205,7 +205,12 @@
   "console.chinese": "中文",
   "console.choose.name": "選擇要使用的 S2Arm",
   "console.choose.short": "這台裝置裝有多個 S2Arm，選一次就會記住，之後都傳送到這個",
-  "console.choose.byTool": "用 AltStore / SideStore 等工具裝的",
+  "console.choose.here": "這台電腦",
+  "console.choose.elsewhere": "另一台電腦",
+  "console.choose.launcher": "S2Arm 啟動器安裝",
+  "console.choose.using": "使用中：{0}",
+  "console.choose.tools": "AltStore / SideStore 等工具",
+  "console.choose.liveContainer": "LiveContainer",
   "console.choose.hasCert": "已匯入憑證",
   "console.close": "返回",
   "console.connected": "%@ 已連線，玩家 %d",
@@ -2735,6 +2740,8 @@
   "sign.app.appleId": "用 Apple ID 安裝",
   "sign.app.cert": "用我的憑證安裝",
   "sign.app.tools": "用 AltStore 或 SideStore 安裝",
+  "sign.app.elsewhere": "從另一台電腦安裝",
+  "sign.app.liveContainer": "裝在 LiveContainer 裡",
   "sign.app.newer": "有新版",
   "sign.app.games": "{0} 款遊戲",
   "sign.app.game": "1 款遊戲",
@@ -2792,5 +2799,5 @@
   "sign.mode.xcode": "Xcode 團隊",
   "sign.pending": "更新 S2Arm 後換成新的簽署方式",
   "sign.info": "這台裝置用哪個帳號或憑證安裝 S2Arm，也可以在這裡刪除 S2Arm 或移除裝置",
-  "sign.installed.many": "這台裝了 {0} 個 S2Arm"
+  "sign.installed.many": "共 {0} 個 S2Arm"
 }

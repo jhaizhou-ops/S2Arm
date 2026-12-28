@@ -154,7 +154,7 @@ struct DeviceSigningSheet: View {
         let note = [current.map { loc.t($0 ? "console.game.new" : "sign.app.newer") } ?? S2ArmLauncherModel.versionLabel(app.version),
                     app.games.map { loc.t($0 == 1 ? "sign.app.game" : "sign.app.games").replacingOccurrences(of: "{0}", with: "\($0)") } ?? "",
                     app.using ? loc.t("sign.app.using") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        let title = !app.mine ? loc.t("sign.app.tools") : loc.t(phone?.signMode == .devCert ? "sign.app.cert" : "sign.app.appleId")
+        let title = loc.t(S2ArmLauncherModel.installedKey(.init(bundleId: app.bundleId, team: app.team, mine: app.mine), mode: phone?.signMode))
         return Group {
             if only { SigningLine(title: title, note: note) { deleteButton(app) } }
             else { SigningOption(selected: state.app == app.bundleId, title: title, note: note, id: "sign.app." + app.bundleId, action: { state.app = app.bundleId }) { deleteButton(app) } }
@@ -177,7 +177,7 @@ struct DeviceSigningSheet: View {
         let words = failed.map { LauncherCopy.note(loc.backend($0.message)) } ?? done.map { loc.t($0 ? "sign.identity.done" : "sign.identity.already") } ?? loc.t("sign.identity.note")
         return SigningLine(title: text("sign.identity"), note: words, color: failed != nil ? LauncherPalette.danger : done != nil ? LauncherPalette.ready : nil) {
             Button { model.phoneIdentity(device: target.id) } label: {
-                if sending { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("sign.identity.sending")) } } else { Label(loc.t("sign.identity.send"), systemImage: "iphone.and.arrow.forward") }
+                if sending { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("sign.identity.sending")).launcherProcessing() } } else { Label(loc.t("sign.identity.send"), systemImage: "iphone.and.arrow.forward") }
             }
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sign.identity").disabled(offline || model.phoneBusy).fixedSize()
         }
@@ -413,7 +413,7 @@ struct DeviceRemovalSheet: View {
         if state.showsProgress {
             let deleting = (state.progress.index ?? 1) >= 3, part = backedUp
             HStack(spacing: LauncherTheme.Space.small) {
-                Text(loc.t(state.stopping ? "task.stopping" : deleting ? "sign.run.deleting" : "sign.run.backup") + (deleting || part == nil ? "" : " \(Int((part ?? 0) * 100))%")).monospacedDigit()
+                Text(loc.t(state.stopping ? "task.stopping" : deleting ? "sign.run.deleting" : "sign.run.backup") + (deleting || part == nil ? "" : " \(Int((part ?? 0) * 100))%")).monospacedDigit().launcherProcessing()
                 LauncherProgressBar(value: deleting ? nil : part).frame(width: LauncherTheme.Metrics.compactChoiceWidth)
             }
             .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize()
@@ -461,10 +461,10 @@ struct DeviceRemovalSheet: View {
                         if k == at { LauncherSpinner() } else { Image(systemName: k < at ? "checkmark" : "circle").foregroundStyle(k < at ? LauncherPalette.ready : LauncherTheme.Colors.tertiary) }
                     }
                     .font(.system(size: LauncherTheme.IconSize.button)).frame(width: LauncherTheme.IconSize.row)
-                    Text(name).font(k == at ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body).foregroundStyle(k > at ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
+                    Text(name).font(k == at ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body).launcherProcessing(k == at, idle: k > at ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
                     Spacer(minLength: LauncherTheme.Space.medium)
                     if k == 0, at == 0, !state.current.isEmpty {
-                        Text([count ?? "", game(state.current)].filter { !$0.isEmpty }.joined(separator: " · ")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.tail)
+                        Text([count ?? "", game(state.current)].filter { !$0.isEmpty }.joined(separator: " · ")).font(LauncherTheme.TypeStyle.detail).monospacedDigit().lineLimit(1).truncationMode(.tail).launcherProcessing()
                     }
                 }
             }
@@ -534,9 +534,9 @@ struct DefaultSigningSheet: View {
 }
 
 /// 总控台、设置里一台设备用什么签的那一行
-@MainActor func signingSummary(_ s: SigningBrief, _ loc: Localizer, days: String = "") -> String {
+@MainActor func signingSummary(_ s: SigningBrief, _ loc: Localizer, days: String = "", named: Bool = true) -> String {
     let until = s.mode == .devCert ? s.certExpires.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: s.certExpires) : days
-    return [loc.t(s.mode == .appleId ? "sign.mode.appleId" : s.mode == .devCert ? "s2arm.sign.cert" : "exportsheet.sign.none.title"),
+    return [!named ? "" : loc.t(s.mode == .appleId ? "sign.mode.appleId" : s.mode == .devCert ? "s2arm.sign.cert" : "exportsheet.sign.none.title"),
             s.mode == .external ? "" : s.teamName.isEmpty ? s.team : s.teamName, until].filter { !$0.isEmpty }.joined(separator: " · ")
 }
 

@@ -95,6 +95,9 @@ struct SGradeCardView: View {
     static let sGold = BrandArt.sGold
     private var lit: Bool { ((match?.total ?? 0) > 0 || match?.port == true || match?.ownWiden == true) && on?.wrappedValue != false }
 
+    /// 卡片往下打开着：匹配完，而且没有取消打入
+    private var opened: Bool { match != nil && !failed && on?.wrappedValue != false }
+
     /// 和启动设置那张金卡同一种排法：标题行（右边是勾选）→ 一句说明 → 金线 → 补丁和 Mod
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
@@ -105,24 +108,26 @@ struct SGradeCardView: View {
                         .accessibilityIdentifier("export.sgrade.toggle")
                 }
             }
-            if on?.wrappedValue != false, !failed {   // 还在匹配时，标题下那句就是「正在匹配」
-                if let m = match {
-                    let chips = hitChips(m)
-                    if !chips.isEmpty || importMod != nil { SGradeLine() }
-                    if !chips.isEmpty || importMod != nil {   // 内容和标题的字对齐，S 单独挂在左边；金线照样画满
-                        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+            if let m = match, opened {   // 还在匹配时，标题下那句就是「正在匹配」
+                let chips = hitChips(m)
+                if !chips.isEmpty || importMod != nil {
+                    VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+                        SGradeLine()
+                        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {   // 内容和标题的字对齐，S 单独挂在左边；金线照样画满
                             if !chips.isEmpty { patches(chips, m) }
                             if let importMod { modRow(importMod, divided: !chips.isEmpty) }
                         }
                         .padding(.leading, SGradeHeadingMetrics.indent)
                     }
+                    // 外框先往下打开，内容晚一点再淡入；收起时先淡掉
+                    .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.45).delay(0.25)), removal: .opacity.animation(.easeOut(duration: 0.12))))
                 }
             }
         }
         .padding(.horizontal, LauncherTheme.Space.xLarge).padding(.vertical, LauncherTheme.Space.large)
         .sgradeSurface(lit: lit)
         .shadow(color: Self.gold.opacity(lit ? 0.14 : 0), radius: 22, y: 6)
-        .animation(.easeOut(duration: 0.35), value: lit)
+        .animation(.easeOut(duration: 0.45), value: [lit, opened])
         .accessibilityIdentifier("export.sgrade")
     }
 

@@ -18,13 +18,17 @@ extension JobSession {
     static func plain(_ line: String) -> String { line.hasPrefix("▸ ") ? String(line.dropFirst(2)) : line }
 }
 
-/// 详细记录：标题带笔数，记录直接展开在一个毛玻璃框里、在框里滚动；没成时最后一行是红字。出包、装到装置、更新 S2Arm 共用
+/// 详细记录：标题带笔数和开合箭头，记录在一个毛玻璃框里、在框里滚动；没成时最后一行是红字。出包、装到装置、更新 S2Arm 共用
 struct JobLog: View {
     @EnvironmentObject var loc: Localizer
+    @ObservedObject var navigation: LauncherPadNavigation
     let session: JobSession
     /// 占满剩下的高度（任务页）；不占满时固定高
     var fills = false
     static let shown = 80
+    /// 平时收合；点开以后每件任务都开着，重开 App 也记得
+    @AppStorage("jobLogOpen") private var open = false
+    @State private var focused = false
 
     private var failed: Bool {
         guard case .finished(let state) = session.phase else { return false }
@@ -35,22 +39,30 @@ struct JobLog: View {
     var body: some View {
         if !session.log.isEmpty {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
-                HStack(spacing: LauncherTheme.Space.small) {
-                    Text(loc.t("s2arm.export.log")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
-                    LauncherCount(total)
-                }
-                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                LauncherLogBox {
-                    if total > Self.shown {
-                        Text(loc.t("s2arm.export.log.last").replacingOccurrences(of: "{0}", with: "\(Self.shown)"))
-                            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.tertiary)
-                    }
-                    let skip = max(0, session.log.count - Self.shown)
-                    ForEach(Array(session.log.enumerated().dropFirst(skip)), id: \.offset) { k, line in
-                        row(line, at: k < session.logTimes.count ? session.logTimes[k] : nil, red: failed && k == session.log.count - 1)
+                Button { withAnimation(.easeInOut(duration: 0.18)) { open.toggle() } } label: {
+                    HStack(spacing: LauncherTheme.Space.small) {
+                        Text(loc.t("s2arm.export.log")).font(LauncherTheme.TypeStyle.detail)
+                        LauncherCount(total)
+                        LauncherDisclosureArrow(open: open)
                     }
                 }
-                .frame(minHeight: LauncherTheme.Metrics.logMinHeight, maxHeight: fills ? .infinity : LauncherTheme.Metrics.logHeight)
+                .controllerButtonStyle(TopBarTextButtonStyle(focused: focused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("job.log")
+                .background { LauncherFocusWatch(navigation: navigation, id: "job.log", focused: $focused) }
+                .padding(.leading, -LauncherTheme.Space.small)   // 底色往外多出来的一截，字仍对齐上下
+                .accessibilityAddTraits(.isHeader).accessibilityValue(loc.t(open ? "onboarding.expanded" : "onboarding.collapsed"))
+                if open {
+                    LauncherLogBox {
+                        if total > Self.shown {
+                            Text(loc.t("s2arm.export.log.last").replacingOccurrences(of: "{0}", with: "\(Self.shown)"))
+                                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.tertiary)
+                        }
+                        let skip = max(0, session.log.count - Self.shown)
+                        ForEach(Array(session.log.enumerated().dropFirst(skip)), id: \.offset) { k, line in
+                            row(line, at: k < session.logTimes.count ? session.logTimes[k] : nil, red: failed && k == session.log.count - 1)
+                        }
+                    }
+                    .frame(minHeight: LauncherTheme.Metrics.logMinHeight, maxHeight: fills ? .infinity : LauncherTheme.Metrics.logHeight)
+                }
             }
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.details")
         }

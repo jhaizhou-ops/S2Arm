@@ -21,7 +21,7 @@ extension LauncherView {
         return consolePage(id: "console.tv.panel") {
             consoleHeader(symbol: "appletv", name: device.name, active: !offline(tv)) {
                 if offline(tv) { Text(loc.t("console.tv.offline")).foregroundStyle(LauncherPalette.warning).launcherWrap() }
-                else { Text(consoleTVStatus(tv)).foregroundStyle(LauncherTheme.Colors.secondary) }
+                else { Text(consoleTVStatus(tv)).foregroundStyle(installed(tv) ? LauncherTheme.Colors.secondary : LauncherPalette.warning) }
             }
             LauncherGroups(gap: LauncherTheme.Space.section) {
                 tvSection(tv, device)
@@ -54,7 +54,7 @@ extension LauncherView {
             let old = tv["current"] as? Bool != true, game = model.tvShellGame(tv), task = game.flatMap { model.tvTask($0.id, on: device.id) }
             let versions = [S2ArmLauncherModel.versionLabel(tv["version"] as? String), LauncherView.displayVersion].filter { !$0.isEmpty }.joined(separator: " → ")
             CardRow(loc.t(old ? "console.row.update" : "console.row.renew"), detail: [old ? versions : "", end].filter { !$0.isEmpty }.joined(separator: " · "),
-                    warning: game == nil ? loc.t("console.tv.update.none") : "") {
+                    tone: S2ArmLauncherModel.signingDue(until) ? LauncherPalette.warning : .secondary, warning: game == nil ? loc.t("console.tv.update.none") : "") {
                 consoleButton(primary: old || (days ?? 9) <= 2, id: "console.tv.app") { if let game { model.updateAppleTV([game.id], device: device) } } label: {
                     Label(loc.t(old ? "console.do.update" : "console.do.renew"), systemImage: "arrow.triangle.2.circlepath")
                 }
@@ -71,7 +71,7 @@ extension LauncherView {
                        tone: why == nil ? .secondary : LauncherPalette.danger,
                        accessory: AnyView(LauncherInfoTip(text: loc.t("console.tv.backup.tip"), id: "console.tv.backup.info", content: LauncherTipContent(title: loc.t("console.tv.backup"), lead: loc.t("console.tv.backup.tip"))))) {
             consoleButton(id: "console.tv.backup") { model.backupTV(device.id) } label: {
-                if running { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("console.tv.backup.running")) } }
+                if running { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("console.tv.backup.running")).launcherProcessing() } }
                 else { Label(loc.t("console.tv.backup.do"), systemImage: "square.and.arrow.down") }
             }
             .disabled(offline(tv) || model.tvBackingUp != nil)

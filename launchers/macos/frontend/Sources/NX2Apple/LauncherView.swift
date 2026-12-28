@@ -382,7 +382,7 @@ struct LauncherView: View {
                 Text(s.name + " · " + (running ? loc.t(s.phase == .stopping ? "s2arm.job.stopping" : s.kind == .moveGame ? "s2arm.job.running.moveGame" : s.kind == .delete ? "s2arm.job.running.delete" : "s2arm.job.running")
                                        : loc.t("s2arm.job.done." + (s.kind.rawValue), or: "s2arm.job.done"))
                      + (s.message.isEmpty ? "" : " · " + loc.backend(s.message)))
-                    .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2)
+                    .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2).launcherProcessing(running)
                 if let f = s.progress.fraction, running { LauncherProgressBar(value: f).frame(width: 120) }
                 if running {
                     Button(loc.t("s2arm.job.cancel"), icon: "stop.fill") { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
