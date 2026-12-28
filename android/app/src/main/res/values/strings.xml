@@ -547,4 +547,30 @@
     <string name="gpu_readiness_system">System driver</string>
     <string name="gpu_readiness_empty">No device profile yet. Start a game once, then open this again.</string>
     <string name="gpu_driver_known_bad">Note: %1$s is a known problematic build (striped picture or broken menus on some Adreno phones). Imported anyway; pick another driver if the game draws wrong.</string>
+    <!-- 虚拟 amiibo 面板（AmiiboPanel，Issue #859） -->
+    <string name="amiibo_title">Scan amiibo</string>
+    <string name="amiibo_menu_waiting">Scan amiibo (waiting)</string>
+    <string name="amiibo_status_waiting">Game is waiting for an amiibo scan</string>
+    <string name="amiibo_status_idle">Start amiibo scanning in the game first</string>
+    <string name="amiibo_random_uuid">Use random serial number each scan</string>
+    <string name="amiibo_random_uuid_hint">Off: keep a fixed serial number (default). On: generate a new serial number each scan.</string>
+    <string name="amiibo_repeat_last">Scan again: %1$s</string>
+    <string name="amiibo_import_bin">Import .bin</string>
+    <string name="amiibo_enter_id">Enter ID</string>
+    <string name="amiibo_enter_id_title">Enter amiibo ID</string>
+    <string name="amiibo_enter_id_hint">Enter a 16-character hex amiibo ID (e.g. 01030000024F0902).</string>
+    <string name="amiibo_scan_action">Scan</string>
+    <string name="amiibo_imported_section">Imported .bin files</string>
+    <string name="amiibo_catalog_section">Virtual amiibo list</string>
+    <string name="amiibo_search_hint">Search by name, series, or ID…</string>
+    <string name="amiibo_search_empty">No matching amiibo.</string>
+    <string name="amiibo_delete_bin">Delete</string>
+    <string name="amiibo_scan_ok">Scanned: %1$s</string>
+    <string name="amiibo_not_searching">The game is not waiting for an amiibo yet. Trigger amiibo scanning in-game first.</string>
+    <string name="amiibo_invalid_id">Invalid amiibo ID. Expected 16 hex characters.</string>
+    <string name="amiibo_file_error">Could not read this .bin file. Make sure it is a valid NTAG215 amiibo dump.</string>
+    <string name="amiibo_scan_failed">Could not scan this amiibo right now.</string>
+    <string name="amiibo_import_failed">Could not import amiibo .bin</string>
+    <string name="amiibo_imported_toast">Imported %1$d amiibo file(s).</string>
+    <string name="amiibo_import_bad_files">These files are not valid amiibo .bin dumps (532–572 bytes):\n%1$s</string>
 </resources>
