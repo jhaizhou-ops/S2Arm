@@ -2441,6 +2441,14 @@ static int pool_read_build_run(int on, int *first, int *second, int *third, int 
     for (int i = 0; t && i < N; i++) { int isr = 0; for (int k = 0; k < 10; k++) isr |= rd[k] == i; if (isr) { nread++; ok &= t->views[i] != NULL; } else if (on) ok &= !t->views[i]; }
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
     nvn_be_sub_begin(); c0 = g_tex_creates; t = rp_pool_table(&g_fake_cmd, 0, 0, N, dtt, 0, &why); *third = g_tex_creates - c0; nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    // 一块里只有一个字非 0（只有已读 / 只有精确尺寸，块首、块中、块尾、末尾不足一块）：扫过都要清掉
+    static const int one[6] = {0, 15, 16, 519, 991, 999};
+    for (int k = 0; k < 12; k++) {
+        const int at = one[k / 2] + (k & 1 ? RP_PMARK_IDS : 0);
+        mw[at] = 1;
+        nvn_be_sub_begin(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        CHECK(mw[at] == 0);
+    }
     *slots_ok = ok && nread == 10 && (on ? empty0 == N : empty0 == 0);
     nvn_be_unreg_tex_range(0, N);
     g_flag_pool_rb = -1; g_buf_cpu_auto = 0;

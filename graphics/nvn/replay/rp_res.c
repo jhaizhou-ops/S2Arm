@@ -5077,6 +5077,13 @@ static void pmark_scan_locked(uint64_t now) {
     }
     if (hi > RP_PMARK_IDS) hi = RP_PMARK_IDS;
     for (uint32_t i = 0; i < hi; i++) {
+        // 每次提交都扫，绝大多数字是 0；这块内存 CPU 读得慢，按 16 个字一块看，整块是 0 就跳过
+        if (!(i & 15) && i + 16 <= hi) {
+            uint64_t v[16], any = 0;
+            memcpy(v, w + i, 64); memcpy(v + 8, w + RP_PMARK_IDS + i, 64);
+            for (int k = 0; k < 16; k++) any |= v[k];
+            if (!any) { i += 15; continue; }
+        }
         const uint32_t rd = w[i], ex = w[RP_PMARK_IDS + i];
         if (!rd && !ex) continue;
         if (rd) w[i] = 0;
