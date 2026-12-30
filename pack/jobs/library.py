@@ -1390,11 +1390,13 @@ class _CloneInfo:
     """APFS 克隆感知（#303）：getattrlist 取每个文件的独占字节 ATTR_CMNEXT_PRIVATESIZE、克隆族 ATTR_CMNEXT_CLONEID、族里份数 ATTR_CMNEXT_CLONE_REFCNT。
     stat 看不出克隆共享块（clonefile / cp -c 出的每份各有 inode、st_blocks 满额），原先照份数累加：宝可梦 Z-A 6.45 GB 的游戏记成 49.9 GB。
     实测（macOS 27，APFS）：没改过的克隆同族同 CLONEID、独占 0；整目录克隆里每个文件也同族；克隆后改过的文件换新 CLONEID、族里份数 1、
-    独占 = 改过的块——它和原族共享的块查不出归属，按整份算（偏大、但只出现在改过的克隆上）。取不到（非 macOS / 非 APFS / 老系统）→ None，照旧按 st_blocks"""
+    独占 = 改过的块——它和原族共享的块查不出归属，按整份算（偏大、但只出现在改过的克隆上）。取不到（非 macOS / 非 APFS / 老系统）→ None，照旧按 st_blocks
+    独占字节要系统把文件的每一段走一遍（26 GB 的 romfs.std 碎成 3.3 万段，头一次查 1.3 秒），而量法只在族里 ≥ 2 份时才用它（disk_bytes、freeable）：
+    先只问族号和份数，≥ 2 份才查独占；只有一份的独占字节记 None"""
     _fn = None
 
     @classmethod
-    def get(cls, path):
+    def get(cls, path, shared=False):   # shared：已知族里 ≥ 2 份，直接连独占一起问
         if sys.platform != "darwin":
             return None
         if cls._fn is None:
@@ -1405,21 +1407,24 @@ class _CloneInfo:
                 _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort), ("commonattr", ctypes.c_uint32),
                             ("volattr", ctypes.c_uint32), ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32), ("forkattr", ctypes.c_uint32)]
             # sys/attr.h：ATTR_CMN_RETURNED_ATTRS；扩展通用属性走 forkattr 位并要 FSOPT_ATTR_CMN_EXTENDED
-            want = 0x8 | 0x100 | 0x1000   # PRIVATESIZE | CLONEID | CLONE_REFCNT
-            req = attrlist(5, 0, 0x80000000, 0, 0, 0, want)
             buf = ctypes.create_string_buffer(64)
 
-            def fn(p):
+            def ask(p, want, form):
+                req = attrlist(5, 0, 0x80000000, 0, 0, 0, want)
                 if libc.getattrlist(os.fsencode(p), ctypes.byref(req), buf, 64, 0x20 | 0x1):   # FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW
                     return None
                 got = struct.unpack_from("5I", buf, 4)[4]
-                if got & want != want:
-                    return None
-                priv, cid, refs = struct.unpack_from("<qQI", buf, 24)
-                return priv, cid, refs
+                return struct.unpack_from(form, buf, 24) if got & want == want else None
+
+            def fn(p, shared):
+                if not shared:
+                    few = ask(p, 0x100 | 0x1000, "<QI")   # CLONEID | CLONE_REFCNT
+                    if few is None or few[1] < 2:
+                        return few and (None, *few)
+                return ask(p, 0x8 | 0x100 | 0x1000, "<qQI")   # PRIVATESIZE | CLONEID | CLONE_REFCNT
             cls._fn = fn
         try:
-            return cls._fn(path)
+            return cls._fn(path, shared)
         except (OSError, ValueError):
             return None
 
@@ -1435,16 +1440,19 @@ class _BulkList:
         if sys.platform != "darwin":
             return None
         if cls._fn is None:
-            import ctypes, struct
+            import ctypes, struct, threading
             libc = ctypes.CDLL(None, use_errno=True)
-            # sys/attr.h：RETURNED_ATTRS | ERROR | NAME | DEVID | OBJTYPE | FILEID；文件 LINKCOUNT | ALLOCSIZE；扩展 PRIVATESIZE | CLONEID | CLONE_REFCNT
-            common, files, ext = 0x80000000 | 0x20000000 | 0x1 | 0x2 | 0x8 | 0x02000000, 0x1 | 0x4, 0x8 | 0x100 | 0x1000
+            mine = threading.local()   # 每个线程一块缓冲，反复用：每个目录新开一块，系统要重新映射 256 KB，3764 个目录实测 1.6 秒 → 0.4 秒
+            # sys/attr.h：RETURNED_ATTRS | ERROR | NAME | DEVID | OBJTYPE | FILEID；文件 LINKCOUNT | ALLOCSIZE；扩展 CLONEID | CLONE_REFCNT（独占字节慢，见 _CloneInfo）
+            common, files, ext = 0x80000000 | 0x20000000 | 0x1 | 0x2 | 0x8 | 0x02000000, 0x1 | 0x4, 0x100 | 0x1000
             req = struct.pack("<HHIIIII", 5, 0, common, 0, 0, files, ext)
             size = 1 << 18
-            head, u32, i32u32, u64, i64, clone = (struct.Struct("<" + f).unpack_from for f in ("6I", "I", "iI", "Q", "q", "qQI"))
+            head, u32, i32u32, u64, i64, clone = (struct.Struct("<" + f).unpack_from for f in ("6I", "I", "iI", "Q", "q", "QI"))
 
             def fn(folder):
-                out, buf = [], ctypes.create_string_buffer(size)
+                out, buf = [], getattr(mine, "buf", None)
+                if buf is None:
+                    buf = mine.buf = ctypes.create_string_buffer(size)
                 fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try:
                     while True:
@@ -1472,6 +1480,8 @@ class _BulkList:
                                 continue
                             links, alloc = u32(raw, q)[0], i64(raw, q + 4)[0]
                             got = clone(raw, q + 12) if kind == 1 and alloc and rx & ext == ext else None
+                            if got:
+                                got = _CloneInfo.get(path, shared=True) if got[1] >= 2 else (None, *got)
                             out.append((path, dev, ino, "l" if kind == 5 else "f", alloc, links, got))
                 finally:
                     os.close(fd)
@@ -1511,6 +1521,11 @@ def _children(folder, memo=None):
     return out
 
 
+class Summed(tuple):
+    """量过的一整棵目录的合计，放进 memo 顶替这个目录的各项，disk_bytes 见到就不往下走：(字节, {克隆族号: 共享块字节})。
+    只给 disk_bytes 用（freeable 要逐个文件的份数）；由 sizes.StoreSizes 记和核对"""
+
+
 def disk_bytes(roots, device, skip_names=(), skip_under=(), state=None, memo=None, gone=()):
     """这些目录在 device 卷上实际分配的字节：按 (卷, inode) 去重（硬链接只算一次；多个根互相包含也只算一次），
     不跟软链（原件软链、RomFS 存储链接）、不跨到别的卷（私有目录在内置盘时不计入外接盘游戏库的账）。
@@ -1537,7 +1552,14 @@ def disk_bytes(roots, device, skip_names=(), skip_under=(), state=None, memo=Non
         else:
             total += alloc
         if kind == "d":
-            stack.extend(_children(path, memo))
+            kids = _children(path, memo)
+            if not isinstance(kids, Summed):
+                stack.extend(kids)
+                continue
+            total += kids[0]
+            for cid, b in kids[1].items():
+                if b > max(shared.get(cid, 0), grow.get(cid, 0)):
+                    grow[cid] = b
     for cid, b in grow.items():   # 本次调用让这个族的共享块变大的部分才记到本次
         total += b - shared.get(cid, 0); shared[cid] = b
     return total
