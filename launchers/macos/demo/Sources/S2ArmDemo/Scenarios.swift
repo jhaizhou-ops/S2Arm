@@ -173,6 +173,7 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "sheet-cert", title: "导出，用我的证书", figma: "R03-05", data: { ready(&$0); $0.cert = "dev"; $0.signMode = "devCert" }) { s in s.model.openExportSheet("fixture"); try await s.until("读证书") { s.model.devCert?.imported == true }; try await s.pause(300); try await s.press("exportsheet.sign.devCert") },
         Scenario(id: "sheet-self", title: "导出 IPA，自己签", figma: "R03-06", data: { ready(&$0); $0.signMode = "external" }) { $0.model.openExportSheet("fixture") },
         Scenario(id: "sheet-empty", title: "没登录、没接设备", figma: "R03-07", data: { ready(&$0); signedOut(&$0); $0.phones = []; $0.android = false; $0.tvs = [] }) { $0.model.openExportSheet("fixture") },
+        Scenario(id: "sheet-offline", title: "导出，iPad 没连接", data: { ready(&$0); $0.phones[1]["online"] = NSNull() }) { $0.model.openExportSheet("fixture") },
         Scenario(id: "install", title: "安装中（停住）", figma: "R04-11", data: ready) { try await devices($0, hold: true) },
         Scenario(id: "install-done", title: "两台都装好", figma: "R04-12", data: ready) { try await devices($0) },
         Scenario(id: "install-locked", title: "iPhone 锁定，iPad 装好", figma: "R04-12", data: ready) { try await devices($0, fail: ["install@D1": "device_locked"]) },

@@ -682,6 +682,7 @@
   "exportsheet.state.latest": "Déjà sur cet appareil, contenu identique",
   "exportsheet.state.none": "Pas encore envoyé à cet appareil",
   "exportsheet.devices.connect": "Branchez-le avec un câble, déverrouillez-le et touchez Se fier",
+  "exportsheet.offline.next": "Branchez-le avec un câble et déverrouillez-le",
   "fail.a32Program.next": "Choisissez la mise à jour listée dans le profil.",
   "fail.a32Program.what": "Cette version est 32 bits et ne peut pas fonctionner sur Apple silicon.",
   "fail.a32Program.whatNamed": "Cette version de %@ est 32 bits et ne peut pas fonctionner sur Apple silicon.",

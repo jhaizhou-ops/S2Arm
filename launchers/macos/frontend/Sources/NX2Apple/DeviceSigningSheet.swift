@@ -217,7 +217,7 @@ struct DeviceSigningSheet: View {
             ?? (note, nil)
         let none = failed == .missing && !offline, retry = failed == .retry && !offline, id = account == nil ? "sign.identity" : "sign.mac"
         return SigningLine(title: title, note: line.0, color: line.1, tip: none || info.isEmpty ? nil : LauncherInfoTip(text: info, id: id + ".info", placement: .above),
-                           noteTip: none ? LauncherInfoTip(text: text("sign.identity.none.info"), id: id + ".none", placement: .above) : nil) {
+                           noteTip: none ? LauncherInfoTip(text: text("sign.identity.none.info"), id: id + ".none", placement: .above) : nil, unlock: sending) {
             Button { model.phoneIdentity(device: target.id, bundleId: state.app, account: account) } label: {
                 if sending { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("sign.identity.sending")).launcherProcessing() } }
                 else { Label(loc.t(retry ? "sign.fail.retry" : "sign.identity.send"), systemImage: retry ? "arrow.clockwise" : "iphone.and.arrow.forward") }
@@ -278,7 +278,7 @@ struct SigningOption<Trailing: View>: View {
     }
     var body: some View {
         HStack(spacing: LauncherTheme.Space.medium) {
-            LauncherRadioRow(selected: selected, note: note, noteColor: color, tooltip: tooltip, tooltipShown: focused, action: action) { Text(title).font(strong ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body) }
+            LauncherRadioRow(selected: selected, note: note, noteColor: color, tooltip: tooltip, tooltipShown: focused, action: action) { Text(title).font(strong ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body).launcherGroupLine() }
                 .controllerID(id)
                 .background { if !tooltip.isEmpty, let navigation = padControls as? LauncherPadNavigation { TooltipFocusWatch(navigation: navigation, id: id, focused: $focused) } }
             trailing
@@ -298,13 +298,16 @@ struct SigningLine<Trailing: View>: View {
     /// 标题后面、小字后面的 ⓘ
     var tip: LauncherInfoTip?, noteTip: LauncherInfoTip?
     var tooltip = ""
+    /// 小字是「保持解锁」：前面加锁头
+    var unlock = false
     @ViewBuilder let trailing: Trailing
     var body: some View {
         HStack(spacing: LauncherTheme.Space.medium) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 HStack(spacing: LauncherTheme.Space.info) { Text(title).font(LauncherTheme.TypeStyle.section).launcherGroupLine().launcherTooltip(tooltip); tip.frame(height: 20) }
                 HStack(spacing: LauncherTheme.Space.info) {
-                    Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(color ?? LauncherTheme.Colors.secondary).launcherWrap()
+                    Group { if unlock { UnlockHint(text: note) } else { Text(note).launcherWrap() } }
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(color ?? LauncherTheme.Colors.secondary)
                     noteTip.frame(height: 16)
                 }
             }

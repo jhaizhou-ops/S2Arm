@@ -682,6 +682,7 @@
   "exportsheet.state.latest": "このデバイスに入っています（同じ内容）",
   "exportsheet.state.none": "まだ送っていません",
   "exportsheet.devices.connect": "ケーブルで接続し、ロックを解除して信頼をタップします",
+  "exportsheet.offline.next": "ケーブルで接続し、ロックを解除してください",
   "fail.a32Program.next": "プロファイルにリストされているアップデートを選択してください。",
   "fail.a32Program.what": "このバージョンは 32 ビットのため、Apple silicon では実行できません。",
   "fail.a32Program.whatNamed": "%@ のこのバージョンは 32 ビットのため、Apple silicon では実行できません。",

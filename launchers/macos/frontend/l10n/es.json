@@ -682,6 +682,7 @@
   "exportsheet.state.latest": "Ya está en este dispositivo, con el mismo contenido",
   "exportsheet.state.none": "Aún no se ha enviado",
   "exportsheet.devices.connect": "Conéctalo con un cable, desbloquéalo y toca Confiar",
+  "exportsheet.offline.next": "Conéctalo con un cable y desbloquéalo",
   "fail.a32Program.next": "Elige la actualización que lista el perfil.",
   "fail.a32Program.what": "Esta versión es de 32 bits y no puede ejecutarse en chips Apple.",
   "fail.a32Program.whatNamed": "Esta versión de %@ es de 32 bits y no puede ejecutarse en chips Apple.",

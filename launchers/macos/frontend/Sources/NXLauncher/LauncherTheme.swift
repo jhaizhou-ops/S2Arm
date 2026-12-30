@@ -831,14 +831,16 @@ package struct LauncherLabelStyle: LabelStyle {
     package var spacing: CGFloat = LauncherTheme.Space.small
     /// 会折行的说明：图标对着第一行，不落在两行中间
     package var firstLine = false
-    package init(iconSize: CGFloat = 14, spacing: CGFloat = LauncherTheme.Space.small, firstLine: Bool = false) {
-        self.iconSize = iconSize; self.spacing = spacing; self.firstLine = firstLine
+    /// 图标占多宽按图形本身算：锁头这种窄图标，左边贴齐、离字的距离也和别的图标一样
+    package var hugsIcon = false
+    package init(iconSize: CGFloat = 14, spacing: CGFloat = LauncherTheme.Space.small, firstLine: Bool = false, hugsIcon: Bool = false) {
+        self.iconSize = iconSize; self.spacing = spacing; self.firstLine = firstLine; self.hugsIcon = hugsIcon
     }
     package func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: firstLine ? .firstTextBaseline : .center, spacing: spacing) {
             configuration.icon
                 .font(.system(size: iconSize, weight: .semibold))
-                .frame(width: iconSize + 2, height: iconSize + 2)
+                .frame(width: hugsIcon ? nil : iconSize + 2, height: iconSize + 2)
                 .accessibilityHidden(true)
             configuration.title
         }
@@ -1094,9 +1096,30 @@ package struct LauncherIconButtonStyle: ButtonStyle {
     }
 }
 
+/// 步骤的编号圆圈
+package enum LauncherStepState { case pending, current, done }
+private struct LauncherStepMark: View {
+    let number: Int
+    var state = LauncherStepState.current
+    var body: some View {
+        ZStack {
+            if state == .done {   // 做完的步骤，编号换成绿底的勾
+                Circle().fill(LauncherPalette.ready)
+                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.background)
+            } else {
+                Circle().fill(state == .current ? LauncherTheme.Colors.active : LauncherTheme.Colors.control)
+                Text(String(number)).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
+                    .foregroundStyle(state == .pending ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
+            }
+        }
+        .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark)
+        .accessibilityHidden(true)
+    }
+}
+
 /// 全站唯一的步骤样式：左边编号圆圈，一条细线连到下一步，右边是这一步的内容。引导页、表单、照着做的说明都用它
 package struct LauncherStep<Content: View>: View {
-    package enum State { case pending, current, done }
+    package typealias State = LauncherStepState
     let number: Int, state: State, last: Bool, gap: CGFloat
     let content: Content
     /// `gap`：到下一步的距离
@@ -1105,18 +1128,7 @@ package struct LauncherStep<Content: View>: View {
     }
     package var body: some View {
         HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
-            ZStack {
-                if state == .done {   // 做完的步骤，编号换成绿底的勾
-                    Circle().fill(LauncherPalette.ready)
-                    Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.background)
-                } else {
-                    Circle().fill(state == .current ? LauncherTheme.Colors.active : LauncherTheme.Colors.control)
-                    Text(String(number)).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
-                        .foregroundStyle(state == .pending ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
-                }
-            }
-            .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark)
-            .accessibilityHidden(true)
+            LauncherStepMark(number: number, state: state)
             content.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.bottom, last ? 0 : gap)
@@ -1131,34 +1143,32 @@ package struct LauncherStep<Content: View>: View {
     }
 }
 
-/// 一步一步往下填的表单里的一步：比选项大一级的标题，内容缩进到标题下面
-package struct LauncherFormStep<Trailing: View, Content: View>: View {
-    let number: Int, title: String, last: Bool
-    let trailing: Trailing, content: Content
-    /// title 带着编号写（「① 签名方式」「1  Signing」）：编号画成圆圈，文案不用改
-    package init(_ title: String, last: Bool = false, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
+/// 一步一步往下填的表单里的一步：编号和标题放左栏，内容放右栏。几步一起放进 LauncherGroups，步与步之间的线由它画
+package struct LauncherFormStep<Content: View>: View {
+    let number: Int, title: String
+    let accessory: AnyView?, content: Content
+    @Environment(\.launcherGroupLabelWidth) private var column
+    /// title 带着编号写（「① 签名方式」「1  Signing」）：编号画成圆圈，文案不用改。`accessory`：标题旁的 ⓘ
+    package init(_ title: String, accessory: AnyView? = nil, @ViewBuilder content: () -> Content) {
         number = title.first?.wholeNumberValue ?? 0
         self.title = number > 0 ? title.dropFirst().trimmingCharacters(in: .whitespaces) : title
-        self.last = last; self.trailing = trailing(); self.content = content()
+        self.accessory = accessory; self.content = content()
     }
     package var body: some View {
-        LauncherStep(number, last: last) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                HStack(spacing: LauncherTheme.Space.medium) {
-                    HStack(spacing: LauncherTheme.Space.info) {
-                        Text(title).font(LauncherTheme.TypeStyle.card).accessibilityAddTraits(.isHeader)
-                        trailing   // 标题旁的 ⓘ
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: LauncherTheme.Metrics.stepMark)
-                content
+        let width = column ?? LauncherTheme.Metrics.groupLabelWidth
+        HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.section) {
+            HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.medium) {
+                LauncherStepMark(number: number).launcherGroupLine()
+                LauncherGroupTitle(title, accessory: accessory)   // 编号占掉一截，标题和 ⓘ 可以伸进两栏之间 12，少折行
+                    .environment(\.launcherGroupLabelWidth, width - LauncherTheme.Metrics.stepMark)
+                    .padding(.trailing, -LauncherTheme.Space.medium)
             }
+            .frame(width: width, alignment: .leading)
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.launcherGroupLabelWidth, nil)
         }
     }
-}
-extension LauncherFormStep where Trailing == EmptyView {
-    package init(_ title: String, last: Bool = false, @ViewBuilder content: () -> Content) { self.init(title, last: last, trailing: { EmptyView() }, content: content) }
 }
 
 /// 点开网页的文字链接。做成按钮（系统的 Link 手柄走不到、按 A 打不开），看起来还是一行带下划线的字

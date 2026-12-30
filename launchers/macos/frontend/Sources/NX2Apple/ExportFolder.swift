@@ -62,6 +62,8 @@ struct ExportCheckRow<Note: View, Trailing: View>: View {
     let title: String
     let on: Bool
     var enabled = true
+    /// 不能勾时文字也变淡。说明里写着怎么办的传 false：只有勾选框变淡
+    var dimsText = true
     /// 名字右边 ⓘ 里的补充说明
     var info: String? = nil
     let id: String
@@ -73,7 +75,7 @@ struct ExportCheckRow<Note: View, Trailing: View>: View {
         HStack(spacing: LauncherTheme.Space.medium) {
             Button(action: toggle) {
                 HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
-                    LauncherCheckmark(on).frame(height: 20)
+                    LauncherCheckmark(on).frame(height: 20).opacity(enabled || dimsText ? 1 : 0.5)
                     VStack(alignment: .leading, spacing: 2) {
                         name.padding(.trailing, info == nil ? 0 : LauncherTheme.Space.info + 24)   // 留给 ⓘ
                         note.font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
@@ -82,7 +84,7 @@ struct ExportCheckRow<Note: View, Trailing: View>: View {
                 }
                 .contentShape(Rectangle())
             }
-            .controllerButtonStyle(.launcherSteady).controllerRingOnCheckmark(line: 20)   // 整行能点，框只圈勾选框
+            .controllerButtonStyle(LauncherSteadyButtonStyle(disabledOpacity: dimsText ? 0.5 : 1)).controllerRingOnCheckmark(line: 20)   // 整行能点，框只圈勾选框
             .disabled(!enabled)
             .controllerID(id).accessibilityIdentifier(id).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
             .overlay(alignment: .topLeading) {   // 按钮里不能再放按钮：盖在上面，用同一行名字占位，ⓘ 就跟在名字后面
@@ -100,7 +102,7 @@ struct ExportCheckRow<Note: View, Trailing: View>: View {
     }
 
     private var name: some View {
-        Text(title).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text).frame(minHeight: 20).launcherWrap()
+        Text(title).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text).frame(minHeight: 20).launcherWrap().launcherGroupLine()
     }
 }
 

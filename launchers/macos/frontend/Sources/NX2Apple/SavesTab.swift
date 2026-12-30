@@ -528,7 +528,7 @@ private struct SavePlaceRow<Actions: View>: View {
         return loc.t(subtitle.text).replacingOccurrences(of: "{0}", with: TaskFigure.exact(max(0, until.timeIntervalSinceNow), loc))
     }
     private func words(_ text: String) -> some View {
-        HStack(spacing: LauncherTheme.Space.xSmall) {
+        HStack(spacing: LauncherTheme.Space.small) {
             if let symbol = subtitle.symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .medium)) }
             Text(text).lineLimit(1).truncationMode(.tail).launcherProcessing(subtitle.moving, idle: subtitle.color)
         }

@@ -136,7 +136,7 @@ struct InstallLayoutRow: View {
         let now = selection?.wrappedValue ?? gameId.map { m.layout(for: $0) } ?? m.layout
         Group {
             if let title {   // 导出确认页：这是第 ② 步
-                LauncherFormStep(title) { whyButton } content: { choices(m, now: now, name: name) }
+                LauncherFormStep(title, accessory: AnyView(whyButton)) { choices(m, now: now, name: name) }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
@@ -191,7 +191,7 @@ struct InstallLayoutRow: View {
     }
 
     @ViewBuilder private func cardTitle(_ title: String, _ value: String, _ recommended: Bool, _ m: InstallModeInfo) -> some View {
-        Text(title).font(LauncherTheme.TypeStyle.section)
+        Text(title).font(LauncherTheme.TypeStyle.section).launcherGroupLine()
         if recommended { LauncherBadge.recommended(loc.t("s2arm.recommended")).accessibilityLabel(reason(m)).accessibilityIdentifier("install.layout.recommended." + value) }
     }
 

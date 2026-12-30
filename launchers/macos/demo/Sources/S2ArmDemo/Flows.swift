@@ -121,6 +121,14 @@ extension Stage {
             try await s.pause(300); try await s.press("tasks.retry"); try await s.until("重试开始") { !s.model.tasks.contains { $0.state == .failed } }; try await s.idle()
             try s.expect("两台都好了", s.model.tasks.contains { $0.state == .completed && $0.device?.id == "D1" })
         },
+        Flow(id: "sheet-refresh", title: "导出弹窗：没连接的那台接上后按重新整理，就能勾", data: { ready(&$0); $0.phones[1]["online"] = NSNull() }) { s in
+            try await s.press("hero.exportSheet"); try await s.opened(); try await s.press("exportsheet.device.D1")
+            @MainActor func pad() -> Bool { s.model.exportPhones?.first { $0.device == "D2" }.map { ($0.online ?? nil) != nil } ?? false }
+            try await s.press("exportsheet.refresh.D2"); try await s.pause(600); try s.expect("没接上，照样写没连接", !pad())
+            s.runner.scene.phones[1]["online"] = "usb"; try await s.press("exportsheet.refresh.D2"); try await s.until("读到 iPad") { pad() }
+            try await s.press("exportsheet.device.D2"); try await s.press("exportsheet.start"); try await s.until("任务出现") { !s.model.tasks.isEmpty }; try await s.idle()
+            try s.expect("两台都装了", Set(s.model.tasks.compactMap { $0.state == .completed ? $0.device?.id : nil }).isSuperset(of: ["D1", "D2"]))
+        },
         Flow(id: "login", title: "Apple 登录：验证码打错留在原页，再打一次成功", data: out) { s in
             try await s.press("top.settings"); try await s.opened(); try await s.press("settings.done"); try await s.shut()
             try await s.login(fail: "two_factor_wrong"); try await signIn(s); try await s.until("说打错了") { if case .failed = s.model.appleLoginPhase { true } else { if case .needCode(let p) = s.model.appleLoginPhase { "\(p)".contains("wrong") } else { false } } }

@@ -682,6 +682,7 @@
   "exportsheet.state.latest": "Already on this device, same content",
   "exportsheet.state.none": "Not sent to this device yet",
   "exportsheet.devices.connect": "Connect it with a cable, unlock it and tap Trust",
+  "exportsheet.offline.next": "Connect it with a cable and unlock it",
   "fail.a32Program.next": "Pick the update the profile lists",
   "fail.a32Program.what": "This version is 32-bit and can't run on Apple silicon",
   "fail.a32Program.whatNamed": "This version of %@ is 32-bit and can't run on Apple silicon",

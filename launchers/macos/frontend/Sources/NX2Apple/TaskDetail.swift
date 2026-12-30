@@ -119,7 +119,7 @@ struct TaskDetail: View {
     @ViewBuilder private var keepUnlocked: some View {
         if case .waiting(let w) = task.state {
             Label(loc.t("task.wait.\(w.reason.rawValue).next").replacingOccurrences(of: "{0}", with: task.device.map(text.deviceName) ?? ""), systemImage: w.reason == .unlock ? "lock" : "cable.connector")
-                .font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.warning).launcherWrap()
+                .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, hugsIcon: true)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.warning).launcherWrap()
         } else if task.device?.locks == true, task.state != .stopping { KeepUnlocked() }
     }
 
@@ -364,8 +364,18 @@ struct KeepUnlocked: View {
     var text = "task.unlocked"
     @EnvironmentObject var loc: Localizer
     var body: some View {
-        Label(loc.t(text), systemImage: "lock").labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small))
-            .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
+        UnlockHint(text: loc.t(text)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
+    }
+}
+
+/// 「保持解锁」这类提醒的排法：锁头加一句话，字体和颜色跟外面
+struct UnlockHint: View {
+    let text: String
+    /// 上一行打头的是转圈时给它的宽：锁头靠右，两行的字对齐，离字的距离也一样
+    var iconWidth: CGFloat? = nil
+    var body: some View {
+        Label { Text(text).launcherWrap() } icon: { Image(systemName: "lock").frame(width: iconWidth, alignment: .trailing) }
+            .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, hugsIcon: true))
     }
 }
 

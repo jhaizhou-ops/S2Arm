@@ -685,6 +685,7 @@
   "exportsheet.state.latest": "這款已在裝置上，內容相同",
   "exportsheet.state.none": "這款還沒傳過",
   "exportsheet.devices.connect": "用傳輸線接上，解鎖後點信任",
+  "exportsheet.offline.next": "用傳輸線接上並解鎖",
   "fail.a32Program.next": "請選擇遊戲配置裡列出的那個更新版本。",
   "fail.a32Program.what": "這個版本是 32 位的，無法在 Apple 晶片上執行。",
   "fail.a32Program.whatNamed": "%@ 的這個版本是 32 位的，無法在 Apple 晶片上執行。",

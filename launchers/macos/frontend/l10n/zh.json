@@ -683,6 +683,7 @@
   "exportsheet.state.latest": "这款已在设备上，内容相同",
   "exportsheet.state.none": "这款还没传过",
   "exportsheet.devices.connect": "用数据线接上，解锁后点信任",
+  "exportsheet.offline.next": "用数据线接上并解锁",
   "fail.a32Program.next": "请选择游戏配置里列出的那个更新版本",
   "fail.a32Program.what": "这个版本是 32 位的，无法在 Apple 芯片上运行",
   "fail.a32Program.whatNamed": "%@ 的这个版本是 32 位的，无法在 Apple 芯片上运行",

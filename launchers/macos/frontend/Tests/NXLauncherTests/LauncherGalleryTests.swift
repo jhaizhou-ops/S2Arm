@@ -1361,6 +1361,16 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         try await sheet("R03-04-sheet-appleid", sign: "appleId", layout: "standalone", picked: ["P1"])
         try await sheet("R03-05-sheet-cert", sign: "devCert", layout: "standalone")
         try await sheet("R03-06-sheet-selfsign", sign: "none", layout: "shell")
+        // 第 3 步的几种行：没连着的（右边重新读一次）、读不出来的，和放不下时的滚动
+        let mixed = PhoneOverview(result: ["phones": [
+            ["device": "P1", "online": "usb", "kind": "iPhone", "name": "我的 iPhone", "installed": true, "shellCurrent": true],
+            ["device": "P2", "kind": "iPad", "name": "书房 iPad", "installed": true],
+            ["device": "P3", "online": "usb", "kind": "iPhone", "name": "工作 iPhone", "liveContainerProbeIssue": "failed", "liveContainerProbeError": "x"]
+        ]])
+        m.exportPhones = mixed?.phones
+        try await sheet("R03-X25-sheet-offline", sign: "appleId", layout: "shell", picked: ["P1"])
+        m.exportPhones = (1...7).map { Self.device("P\($0)", "iPhone \($0)") }
+        try await sheet("R03-X32-sheet-many", sign: "appleId", layout: "shell", picked: ["P1"])
         m.exportPhones = []; m.appleAccount = AppleAccount()
         try await sheet("R03-X02-sheet-nodevice", sign: "appleId", layout: "shell")
     }
