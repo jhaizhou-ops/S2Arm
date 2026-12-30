@@ -313,6 +313,17 @@ static uint64_t gm_wait_fence(uint64_t cur) {
 }
 // 加一个槽（全零：没缓冲、没片表，gm_prepare 照首次建）；到 GM_SLOTS_MAX 返回 NULL，照旧具名跳过
 static struct gm_slot *gm_grow(void) { return gm_nslots < GM_SLOTS_MAX ? &gm_slots[gm_nslots++] : NULL; }
+// 加载时一次提交能占满 GM_SLOTS_MAX 个槽；之后空槽总从低号取，高号闲着仍各占一整份热数据。
+//   闲了 GM_IDLE 次建表的放掉缓冲，再用到时 gm_prepare 照首次建。a（上一槽，要从它继承）和 b（这次取的）不动。
+enum { GM_IDLE = 240 };
+static void gm_trim(const struct gm_slot *a, const struct gm_slot *b) {
+    for (int i = 0; i < gm_nslots; i++) {
+        struct gm_slot *s = &gm_slots[i];
+        if (!s->buf || s->fence || s == a || s == b || gm_serial - s->serial <= GM_IDLE) continue;
+        gm_clear_base(s);
+        nvn_gpu_buf_release(s->buf, NULL, NULL); s->buf = NULL; s->capacity = 0;
+    }
+}
 static struct gm_slot *gm_take(const struct gm_slot *avoid) {
     struct gm_slot *free_slot = NULL, *fallback = NULL;
     for (int i = 0; i < gm_nslots; i++) {
@@ -330,7 +341,9 @@ static struct gm_slot *gm_take(const struct gm_slot *avoid) {
         }
         s->fence = 0;
     }
-    return free_slot ? free_slot : fallback;
+    if (!free_slot) free_slot = fallback;
+    gm_trim(avoid, free_slot);
+    return free_slot;
 }
 
 // 计数：每 5 秒一行。整片 = 首次 / 未布防 / 映射变；按页 = 只拷脏页与回放自写的页（并成连续段）；
