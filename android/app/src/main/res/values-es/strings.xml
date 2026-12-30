@@ -525,4 +525,31 @@
     <string name="gpu_readiness_system">Controlador del sistema</string>
     <string name="gpu_readiness_empty">Aún no hay perfil del dispositivo. Inicia un juego una vez y vuelve a abrir esto.</string>
     <string name="gpu_driver_known_bad">Aviso: %1$s es una versión con problemas conocidos (imagen a rayas o menús rotos en algunos teléfonos Adreno). Se ha importado igualmente; elige otro controlador si el juego se ve mal.</string>
+
+    <!-- Panel de amiibo virtual (AmiiboPanel, Issue #859) -->
+    <string name="amiibo_title">Escanear amiibo</string>
+    <string name="amiibo_menu_waiting">Escanear amiibo (esperando)</string>
+    <string name="amiibo_status_waiting">El juego está esperando un amiibo</string>
+    <string name="amiibo_status_idle">Inicia primero el escaneo de amiibo en el juego</string>
+    <string name="amiibo_random_uuid">Usar número de serie aleatorio en cada escaneo</string>
+    <string name="amiibo_random_uuid_hint">Desactivado: mantiene un número de serie fijo (predeterminado). Activado: genera uno nuevo cada vez.</string>
+    <string name="amiibo_repeat_last">Escanear de nuevo: %1$s</string>
+    <string name="amiibo_import_bin">Importar .bin</string>
+    <string name="amiibo_enter_id">Introducir ID</string>
+    <string name="amiibo_enter_id_title">Introducir ID de amiibo</string>
+    <string name="amiibo_enter_id_hint">Introduce un ID hexadecimal de 16 caracteres (p. ej., 01030000024F0902).</string>
+    <string name="amiibo_scan_action">Escanear</string>
+    <string name="amiibo_imported_section">Archivos .bin importados</string>
+    <string name="amiibo_catalog_section">Lista de amiibo virtuales</string>
+    <string name="amiibo_search_hint">Buscar por nombre, serie o ID…</string>
+    <string name="amiibo_search_empty">No hay amiibo coincidentes.</string>
+    <string name="amiibo_delete_bin">Eliminar</string>
+    <string name="amiibo_scan_ok">Escaneado: %1$s</string>
+    <string name="amiibo_not_searching">El juego aún no está esperando un amiibo. Activa primero el escaneo en el juego.</string>
+    <string name="amiibo_invalid_id">ID de amiibo no válido. Se esperan 16 caracteres hexadecimales.</string>
+    <string name="amiibo_file_error">No se pudo leer este archivo .bin. Comprueba que sea un volcado NTAG215 válido.</string>
+    <string name="amiibo_scan_failed">No se pudo escanear este amiibo ahora.</string>
+    <string name="amiibo_import_failed">No se pudo importar el archivo .bin</string>
+    <string name="amiibo_imported_toast">Se importaron %1$d archivo(s) amiibo.</string>
+    <string name="amiibo_import_bad_files">Estos archivos no son volcados .bin de amiibo válidos (532–572 bytes):\n%1$s</string>
 </resources>

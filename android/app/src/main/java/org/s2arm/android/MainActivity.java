@@ -60,7 +60,7 @@ public class MainActivity extends Activity
     private String lastInputLog = "";
     private static final int PICK_PACKAGE = 1;
     private static final int PICK_TOUCH_LAYOUT = 2, EXPORT_TOUCH_LAYOUT = 3;
-    private static final int SAVE_DIAGNOSTICS = 5;   // 4 = CheatsPanel.PICK
+    private static final int SAVE_DIAGNOSTICS = 5;   // 4 = CheatsPanel.PICK, 6 = AmiiboPanel.PICK
     private byte[] touchExport;
     private String pendingDiagnosticSave;   // 报修页「保存到文件…」：等系统文件选择器回来时存哪一份（跨重建保留）
     private GameLibrary library;   // installed game packages (import + verification)
@@ -78,6 +78,7 @@ public class MainActivity extends Activity
     private PadFeedback padFeedback;       // game mode: the physical controller's own rumble + six-axis (#528 item 10)
     private java.io.File cheatsDir;        // game mode: this game's cheats directory (CheatsPanel, same as the iOS cheats panel)
     private CheatsPanel cheats;
+    private AmiiboPanel amiiboPanel;
     private int faceDeviceId = Integer.MIN_VALUE;   // controller whose kind decided the auto face layout
     private boolean gameStopping;
     private GameAudioFocus gameAudioFocus;
@@ -1114,10 +1115,88 @@ public class MainActivity extends Activity
             importCheats(picked);
             return;
         }
+        if (request == AmiiboPanel.PICK) {
+            java.util.List<android.net.Uri> picked = new java.util.ArrayList<>();
+            if (result == RESULT_OK && data != null) {
+                if (data.getClipData() != null)
+                    for (int i = 0; i < data.getClipData().getItemCount(); i++) picked.add(data.getClipData().getItemAt(i).getUri());
+                else if (data.getData() != null) picked.add(data.getData());
+            }
+            if (!picked.isEmpty()) importAmiiboBins(picked);
+            return;
+        }
         if (request == PICK_PACKAGE && result == RESULT_OK && data != null && data.getData() != null)
             library.importTree(data.getData());
     }
 
+    // ---- 虚拟 amiibo 面板（AmiiboPanel，Issue #859）：游戏内齿轮 / 四指菜单进入；支持导入 .bin 与内置列表 ----
+    private void showAmiibo() {
+        if (!gameMode || isFinishing()) return;
+        if (amiiboPanel == null) amiiboPanel = new AmiiboPanel(this, new java.io.File(getFilesDir(), AmiiboPanel.DIR), this::pickAmiiboBins);
+        amiiboPanel.show();
+    }
+
+    private void pickAmiiboBins() {
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, AmiiboPanel.PICK);
+        } catch (android.content.ActivityNotFoundException error) {
+            Log.e("S2Arm", "Amiibo picker unavailable: " + error.getMessage());
+            new android.app.AlertDialog.Builder(this).setTitle(R.string.amiibo_import_failed)
+                .setMessage(R.string.file_picker_missing).setPositiveButton(android.R.string.ok, null).show();
+        }
+    }
+
+    /** 把选中的 .bin 备份原样拷进应用私有 amiibo/ 目录（不改原文件，校验 NTAG215 大小与明文型号 ID）。 */
+    private void importAmiiboBins(java.util.List<android.net.Uri> picked) {
+        java.io.File dir = new java.io.File(getFilesDir(), AmiiboPanel.DIR);
+        android.content.ContentResolver resolver = getContentResolver();
+        new Thread(() -> {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            java.util.List<String> bad = new java.util.ArrayList<>();
+            int ok = 0;
+            for (android.net.Uri uri : picked) {
+                String name = displayName(resolver, uri);
+                try (java.io.InputStream in = resolver.openInputStream(uri)) {
+                    if (in == null) { bad.add(name); continue; }
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[1024];
+                    int n;
+                    while ((n = in.read(chunk)) >= 0) {
+                        buf.write(chunk, 0, n);
+                        if (buf.size() > Amiibo.MAX_BIN_LENGTH) break;
+                    }
+                    byte[] bytes = buf.toByteArray();
+                    String id = Amiibo.extractIdFromBin(bytes);
+                    if (id == null) { bad.add(name); continue; }
+                    java.io.File dst = new java.io.File(dir, Amiibo.safeFileName(name, id));
+                    java.nio.file.Files.write(dst.toPath(), bytes);
+                    ok++;
+                    Log.i("S2Arm", "Amiibo: imported " + dst.getName() + " (" + id + ")");
+                } catch (java.io.IOException | SecurityException | IllegalArgumentException error) {
+                    bad.add(name);
+                }
+            }
+            int importedCount = ok;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (amiiboPanel != null) amiiboPanel.reload();
+                if (importedCount > 0) {
+                    android.widget.Toast.makeText(this, getString(R.string.amiibo_imported_toast, importedCount),
+                        android.widget.Toast.LENGTH_SHORT).show();
+                }
+                if (!bad.isEmpty()) {
+                    new android.app.AlertDialog.Builder(this).setTitle(R.string.amiibo_import_failed)
+                        .setMessage(getString(R.string.amiibo_import_bad_files, String.join("\n", bad)))
+                        .setPositiveButton(android.R.string.ok, null).show();
+                }
+            });
+        }, "s2a-amiibo-import").start();
+    }
     // ---- 金手指面板（CheatsPanel）：四指菜单进入；导入走系统文件选择器（可多选），选完回到面板 ----
     private void showCheats() {
         if (cheatsDir == null || isFinishing()) return;
@@ -1888,6 +1967,11 @@ public class MainActivity extends Activity
         }
         if (gameMode && cheatsDir != null) {   // 金手指（同 iOS 齿轮菜单「金手指」）：开着游戏逐条开关，约 1 秒生效
             labels.add(getString(R.string.cheats_title)); actions.add(this::showCheats);
+        }
+        if (gameMode) {   // 虚拟 amiibo（Issue #859）：支持导入 .bin 备份、内置常用列表与可选随机序列号
+            boolean waiting = NativeBridge.amiiboSearching();
+            labels.add(getString(waiting ? R.string.amiibo_menu_waiting : R.string.amiibo_title));
+            actions.add(this::showAmiibo);
         }
         if (gameMode) {   // 游戏音量（同 iOS 齿轮菜单「声音」）：一行五档，按款存、当场生效
             String titleId = getIntent() != null ? getIntent().getStringExtra(GameActivity.TITLE_EXTRA) : null;

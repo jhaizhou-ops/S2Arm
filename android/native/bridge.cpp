@@ -1877,6 +1877,9 @@ extern "C" int JNI_OnLoad(JavaVM *vm, void *reserved) {
 #if defined(S2A_CS_STATIC) && defined(S2A_ANDROID_GAME_RUNTIME)
 extern "C" char *S2A_SaveTransfer(const char *request);
 extern "C" void S2A_SaveTransferFree(void *response);
+extern "C" int S2A_AmiiboSearching(void);
+extern "C" int S2A_AmiiboScanId(const char *amiibo_id, int use_random_uuid);
+extern "C" int S2A_AmiiboScanBin(const char *path, int use_random_uuid);
 #endif
 #ifdef S2A_ANDROID_GAME_RUNTIME
 extern "C" int s2a_s2arm_stage(const char *src, const char *img, const char *stage, const char *want_abi,
@@ -1922,5 +1925,46 @@ Java_org_s2arm_android_NativeBridge_saveTransfer(JNIEnv *env, jclass, jbyteArray
     return s2a::save_transfer(env, request, S2A_SaveTransfer, S2A_SaveTransferFree);
 #else
     return s2a::save_transfer(env, request, nullptr, nullptr);
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_s2arm_android_NativeBridge_amiiboSearching(JNIEnv *, jclass) {
+#if defined(S2A_CS_STATIC) && defined(S2A_ANDROID_GAME_RUNTIME)
+    return S2A_AmiiboSearching() != 0 ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_scanAmiiboId(JNIEnv *env, jclass, jstring amiibo_id, jboolean use_random_uuid) {
+#if defined(S2A_CS_STATIC) && defined(S2A_ANDROID_GAME_RUNTIME)
+    if (!amiibo_id) return 3;
+    const char *chars = env->GetStringUTFChars(amiibo_id, nullptr);
+    if (!chars) return 5;
+    std::string copy(chars);
+    env->ReleaseStringUTFChars(amiibo_id, chars);
+    return static_cast<jint>(S2A_AmiiboScanId(copy.c_str(), use_random_uuid ? 1 : 0));
+#else
+    (void)env; (void)amiibo_id; (void)use_random_uuid;
+    return 1;
+#endif
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_scanAmiiboBin(JNIEnv *env, jclass, jbyteArray path_utf8, jboolean use_random_uuid) {
+#if defined(S2A_CS_STATIC) && defined(S2A_ANDROID_GAME_RUNTIME)
+    if (!path_utf8) return 3;
+    jsize len = env->GetArrayLength(path_utf8);
+    if (len <= 0) return 3;
+    std::string path(static_cast<size_t>(len), '\0');
+    env->GetByteArrayRegion(path_utf8, 0, len, reinterpret_cast<jbyte *>(&path[0]));
+    if (env->ExceptionCheck()) return 5;
+    if (path.find('\0') != std::string::npos) return 3;
+    return static_cast<jint>(S2A_AmiiboScanBin(path.c_str(), use_random_uuid ? 1 : 0));
+#else
+    (void)env; (void)path_utf8; (void)use_random_uuid;
+    return 1;
 #endif
 }

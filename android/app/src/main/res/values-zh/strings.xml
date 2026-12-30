@@ -544,4 +544,30 @@
     <string name="gpu_readiness_system">系统驱动</string>
     <string name="gpu_readiness_empty">还没有设备档案：先启动一局游戏，再看这里。</string>
     <string name="gpu_driver_known_bad">注意：%1$s 是已知有问题的版本（部分 Adreno 机型会花屏、菜单破损）。仍然导入了；游戏画错就换一个驱动。</string>
+    <!-- 虚拟 amiibo 面板（AmiiboPanel，Issue #859） -->
+    <string name="amiibo_title">扫描 amiibo</string>
+    <string name="amiibo_menu_waiting">扫描 amiibo（等待扫描）</string>
+    <string name="amiibo_status_waiting">游戏正在等待扫描 amiibo</string>
+    <string name="amiibo_status_idle">请先在游戏内开启 amiibo 扫描</string>
+    <string name="amiibo_random_uuid">每次扫描使用随机序列号</string>
+    <string name="amiibo_random_uuid_hint">关闭时沿用固定序列号（默认）；开启时每次扫描生成新序列号，不修改原文件。</string>
+    <string name="amiibo_repeat_last">再次扫描：%1$s</string>
+    <string name="amiibo_import_bin">导入 .bin</string>
+    <string name="amiibo_enter_id">输入型号 ID</string>
+    <string name="amiibo_enter_id_title">输入 amiibo 型号 ID</string>
+    <string name="amiibo_enter_id_hint">请输入 16 位十六进制型号 ID（例如 01030000024F0902）。</string>
+    <string name="amiibo_scan_action">扫描</string>
+    <string name="amiibo_imported_section">已导入的 .bin 备份</string>
+    <string name="amiibo_catalog_section">常用虚拟 amiibo 列表</string>
+    <string name="amiibo_search_hint">搜索名称、系列或 16 位 ID…</string>
+    <string name="amiibo_search_empty">没有匹配的 amiibo。</string>
+    <string name="amiibo_delete_bin">删除</string>
+    <string name="amiibo_scan_ok">已扫描：%1$s</string>
+    <string name="amiibo_not_searching">游戏当前未在等待扫描，请先在游戏内触发 amiibo 扫描。</string>
+    <string name="amiibo_invalid_id">型号 ID 格式不对，需要 16 位十六进制字符。</string>
+    <string name="amiibo_file_error">无法读取该 .bin 文件，请确认它是有效的 NTAG215 amiibo 备份。</string>
+    <string name="amiibo_scan_failed">当前无法完成 amiibo 扫描。</string>
+    <string name="amiibo_import_failed">导入 amiibo .bin 失败</string>
+    <string name="amiibo_imported_toast">已导入 %1$d 个 amiibo 文件。</string>
+    <string name="amiibo_import_bad_files">以下文件不是有效的 amiibo .bin 备份（532–572 字节）：\n%1$s</string>
 </resources>

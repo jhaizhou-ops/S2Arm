@@ -311,5 +311,11 @@ final class NativeBridge {
     /** Latest tiles as one RGBA8 strip (count * tilePx wide, tilePx high) into a direct buffer; returns lastSeq when
      *  there is nothing newer (or capture is off), else the new sequence number. */
     static native long pollHudIcons(long lastSeq, java.nio.ByteBuffer dstRgba);
+    /** 虚拟 amiibo：当前运行中的游戏是否正在等待扫描 amiibo（服务层 S2A_AmiiboSearching）。 */
+    static native boolean amiiboSearching();
+    /** 虚拟 amiibo：按 16 位十六进制型号 ID 触发扫描（返回码：0 成功 / 1 未运行 / 2 未在等待扫描 / 3 参数无效 / 4 文件错 / 5 内部错）。 */
+    static native int scanAmiiboId(String amiiboId, boolean useRandomUuid);
+    /** 虚拟 amiibo：按本地 .bin 备份的标准 UTF-8 路径触发扫描（返回码同 scanAmiiboId）。 */
+    static native int scanAmiiboBin(byte[] pathUtf8, boolean useRandomUuid);
 }
 
