@@ -83,6 +83,16 @@ final class LauncherStyleTests: XCTestCase {
         }
     }
 
+    /// 选单的行：指到才垫底色；手柄停在某一行时，鼠标还压着的那一行不亮；删除的流光框用它自己的红色
+    func testMenuRowFillsOnlyOnHover() {
+        XCTAssertTrue(LauncherMenuRowStyle.filled(pointed: true, padActive: false, enabled: true))
+        XCTAssertFalse(LauncherMenuRowStyle.filled(pointed: true, padActive: true, enabled: true))
+        XCTAssertFalse(LauncherMenuRowStyle.filled(pointed: false, padActive: true, enabled: true))
+        XCTAssertFalse(LauncherMenuRowStyle.filled(pointed: true, padActive: false, enabled: false))
+        XCTAssertNil(LauncherMenuRowStyle().padRingTint)
+        XCTAssertEqual(LauncherMenuRowStyle(tint: LauncherPalette.danger).padRingTint, LauncherPalette.danger)
+    }
+
     /// 背景柔光有亮度上限：全白的封面也不能把背景照亮到看不清字
     func testGlowStaysDarkBehindText() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),

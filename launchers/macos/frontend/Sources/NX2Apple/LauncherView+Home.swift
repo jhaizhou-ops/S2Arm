@@ -135,7 +135,7 @@ extension LauncherView {
                         fitLabel(txt("exportsheet.open"), "square.and.arrow.up")
                     }
                     .controllerButtonStyle(ConsolePillButtonStyle()).controllerID("hero.exportSheet")   // 只开确认页：别的作业在跑也能点，开始后排队
-                    .launcherTooltip(txt("exportsheet.open") + "\n" + txt("exportsheet.open.help"), placement: .above).accessibilityLabel(txt("exportsheet.open"))
+                    .launcherTooltip(txt("exportsheet.open.help"), placement: .above).accessibilityLabel(txt("exportsheet.open"))
                 }
                 // 安卓那一格（0.7.3）：「出安卓包」/ 安卓「更新这款」/「无需更新」同一个位置；放不下时最先收成安卓图标，这一排始终一行、不叠
                 HeroAndroidButton(model: model, game: game).layoutPriority(-1)
@@ -305,8 +305,8 @@ extension LauncherView {
                                 ViewThatFits(in: .horizontal) {
                                     updateBadge { Text(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.coverBadge).lineLimit(1).fixedSize() }
                                     updateBadge { Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
+                                        .launcherTooltip(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                 }
-                                    .launcherTooltip(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .accessibilityLabel(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .contentShape(Capsule(style: .circular))
                                     .highPriorityGesture(TapGesture().onEnded { focusUpdate(game) })
@@ -779,7 +779,7 @@ struct HomeMoreMenu: View {
                 Button { dismiss(); item.action() } label: {
                     MoreMenuRowLabel(title: item.title, symbol: item.symbol)
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID(item.id).disabled(item.disabled)
+                .controllerButtonStyle(.launcherMenuRow()).controllerID(item.id).disabled(item.disabled)
             }
         }
         .padding(8).fixedSize().font(LauncherTheme.TypeStyle.body).launcherText().preferredColorScheme(.dark)

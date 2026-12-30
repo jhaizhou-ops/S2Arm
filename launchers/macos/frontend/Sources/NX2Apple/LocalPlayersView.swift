@@ -133,7 +133,7 @@ struct LocalPlayersPanel: View {
 
     private func icon(_ symbol: String, _ title: String, id: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)) }
-            .controllerButtonStyle(LauncherRowIconStyle(tint: tint, hoverFill: true)).controllerID(id).launcherTooltip(title).accessibilityLabel(title)
+            .controllerButtonStyle(LauncherRowIconStyle(tint: tint)).controllerID(id).launcherTooltip(title).accessibilityLabel(title)
     }
 
     private func field(_ confirm: String, prompt: String, _ action: @escaping () -> Void) -> some View {

@@ -92,7 +92,7 @@ struct SavesTab: View {
             Text(loc.t("save.cloud.title")).font(LauncherTheme.TypeStyle.section).lineLimit(1).fixedSize()
             LauncherInfoTip(text: loc.t("save.cloud.info"), id: "saves.cloud.info").padding(.leading, LauncherTheme.Space.info)
             let line = cloudLine
-            Text(line.text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(line.color).lineLimit(1).truncationMode(.tail).launcherTooltip(line.text)
+            Text(line.text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(line.color).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(line.text)
                 .padding(.leading, LauncherTheme.Space.small)
             Spacer(minLength: LauncherTheme.Space.small)
             if model.cloudFolder == nil {
@@ -343,7 +343,7 @@ struct SavesTab: View {
                 line("save.restore.to") { targetMenu }
                 HStack(spacing: LauncherTheme.Space.medium) {
                     let hint = hint
-                    Text(hint.text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(hint.color).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail).launcherTooltip(hint.text)
+                    Text(hint.text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(hint.color).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail).launcherTooltipIfCut(hint.text, scale: 0.85)
                         .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("saves.hint")
                     Button(loc.t("save.do.restore"), icon: "clock.arrow.circlepath") { desk.start(from: title(desk.source), to: name(desk.target)) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).fixedSize().disabled(!canRestore).controllerID("saves.restore")
@@ -478,7 +478,7 @@ private struct SaveRowIcon: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).opacity(shown ? 1 : 0)
         }
-        .controllerButtonStyle(LauncherRowIconStyle(tint: tint, hoverFill: symbol == "folder")).controllerID(id)
+        .controllerButtonStyle(LauncherRowIconStyle(tint: tint)).controllerID(id)
         .opacity(enabled ? 1 : 0.4)
         .launcherTooltip(title, placement: .above, shown: focused).accessibilityLabel(title)
         .background { if let navigation = padControls as? LauncherPadNavigation { LauncherFocusWatch(navigation: navigation, id: id, focused: $focused) } }
@@ -639,7 +639,7 @@ struct SaveChooseSheet: View {
                 .disabled(desk.choosing)
             }
             LauncherSheetFooter {
-                if let why = desk.choiceProblem { Text(why).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).lineLimit(2).launcherTooltip(why) }
+                if let why = desk.choiceProblem { Text(why).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherTooltipIfCut(why, lines: 2) }
                 Spacer(minLength: 0)
                 Button(loc.t("sign.cancel"), icon: "xmark") { desk.cancelChoice() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("saves.choose.cancel").disabled(desk.choosing).fixedSize()

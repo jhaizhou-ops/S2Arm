@@ -278,7 +278,7 @@ extension LauncherView {
                     model.consoleNextDevice.map { loc.t("console.progress.next").replacingOccurrences(of: "{0}", with: $0) }].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
             HStack(spacing: LauncherTheme.Space.small) {
-                Text(line).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherProcessing().launcherTooltip(line)
+                Text(line).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(line).launcherProcessing()
                 Spacer(minLength: LauncherTheme.Space.medium)
                 Button(sx("exportsheet.viewProgress"), icon: "arrow.right") { model.openTasks(task?.id) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.progress.open")
@@ -480,7 +480,7 @@ extension LauncherView {
     @ViewBuilder func consoleGameTitle(_ game: GameSummary) -> some View {
         GameArtwork(covers: covers, cover: game.cover).frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
             .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small).strokeBorder(LauncherTheme.Colors.border))
-        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.tail).launcherTooltip(game.name)
+        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(game.name)
         Spacer(minLength: 12)
     }
 

@@ -692,7 +692,7 @@ package struct LauncherPickField: View {
                 Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.row)).foregroundStyle(.secondary).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(LauncherTheme.TypeStyle.sheetNote).foregroundStyle(.secondary).lineLimit(1)
-                    Text(value).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).truncationMode(.middle)
+                    Text(value).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(full.isEmpty ? value : "")
                 }
                 Spacer(minLength: LauncherTheme.Space.small)
                 HStack(spacing: 6) {
@@ -705,7 +705,7 @@ package struct LauncherPickField: View {
             .opacity(enabled ? 1 : 0.55)
         }
         .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.controlRadius).controllerID(id)
-        .launcherTooltip(full.isEmpty ? value : full)
+        .launcherTooltip(full == value ? "" : full)
         .accessibilityLabel([title, value, action].joined(separator: ", ")).accessibilityIdentifier(id)
     }
 }
@@ -717,12 +717,12 @@ package struct LauncherStateTag: View {
     package var body: some View {
         HStack(spacing: 6) {
             if let symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
-            Text(text).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
+            Text(text).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(text)
         }
         .foregroundStyle(warning ? LauncherPalette.warning : LauncherTheme.Colors.text)
         .padding(.horizontal, LauncherTheme.Space.medium).frame(height: LauncherTextSize.current.box(26))
         .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
-        .launcherTooltip(text).accessibilityElement(children: .combine)
+        .accessibilityElement(children: .combine)
     }
 }
 

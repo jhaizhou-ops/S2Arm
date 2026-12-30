@@ -434,7 +434,7 @@ struct LauncherView: View {
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
-            .lineLimit(1).fixedSize().textSelection(.enabled).launcherTooltip(Self.displayVersion, placement: .below).accessibilityIdentifier("topbar.version")
+            .lineLimit(1).fixedSize().textSelection(.enabled).accessibilityIdentifier("topbar.version")
     }
     /// 非首页（出包页、批量出包、游玩/作业进度与结果页）的柔光取自正在处理的那款游戏；其余取首页选中的那款。
     private var backdropGame: GameSummary? {
@@ -455,7 +455,7 @@ struct LauncherView: View {
     private var topBarRow: some View {
         HStack(spacing: 12) {
             // 点品牌字标回欢迎页（社区贡献者补丁 #2）
-            HStack(alignment: .center, spacing: LauncherTheme.Space.small) {
+            HStack(alignment: .center, spacing: LauncherTheme.Space.medium) {
                 Button { installFor = nil; model.goToLibrary(); model.welcomeHome = true } label: {
                     // 字标 957×247，左边 247×247 是 S 图标：右侧按钮太宽（法语窄窗口）时只留图标，不被挤到红绿灯上
                     ViewThatFits(in: .horizontal) {
@@ -463,7 +463,7 @@ struct LauncherView: View {
                         wordmark.frame(width: 28, alignment: .leading).clipped()
                     }
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: 2).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
+                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: LauncherTheme.Focus.plainPaddingY).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
                 // 窄窗口先收版本号、再收致谢名单，不压右侧按钮
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: LauncherTheme.Space.small) { version; credits }
@@ -640,7 +640,7 @@ struct LauncherView: View {
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
                 }
             }
-            .launcherTooltip(title, placement: .below).accessibilityLabel(title).controllerID("top.update")
+            .launcherTooltip(pillsCollapsed ? title : "", placement: .below).accessibilityLabel(title).controllerID("top.update")
         case .ready:
             downloadIcon(1).foregroundStyle(LauncherTheme.Colors.text).frame(width: 40, height: 40)
                 .accessibilityHidden(true)
@@ -906,7 +906,7 @@ struct ToastCloseButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) { Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
-            .controllerButtonStyle(LauncherRowIconStyle(hoverFill: true)).controllerID(id).launcherTooltip(label).accessibilityLabel(label)
+            .controllerButtonStyle(LauncherRowIconStyle()).controllerID(id).launcherTooltip(label).accessibilityLabel(label)
     }
 }
 

@@ -238,7 +238,7 @@ struct ExportReadFailure: View {
             HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
                 LauncherCheckmark(false).frame(height: 20).opacity(0.5).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).frame(minHeight: 20).launcherTooltip(name)
+                    Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).frame(minHeight: 20).launcherTooltipIfCut(name)
                     if reading {
                         HStack(alignment: .top, spacing: LauncherTheme.Space.small) {
                             LauncherSpinner()

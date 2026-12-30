@@ -33,7 +33,7 @@ package struct CardPageHeading: View {
         LauncherHeadingLine {
             Text(title).font(LauncherTheme.TypeStyle.display)
         } subtitle: {
-            Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherTooltip(note)
+            Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
         }
     }
 }
@@ -188,7 +188,7 @@ package struct CardRow<Trailing: View>: View {
                     if let path { ShortPath(path) }
                     if !detail2.isEmpty {
                         if detail2.hasPrefix("/") || detail2.hasPrefix("~") { PathLink(detail2) }
-                        else { Text(detail2).font(LauncherTheme.TypeStyle.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(detail2) }
+                        else { Text(detail2).font(LauncherTheme.TypeStyle.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(detail2) }
                     }
                     if !ready.isEmpty { note(ready, "checkmark", LauncherPalette.ready) }
                     if !warning.isEmpty { note(warning, "exclamationmark.triangle", LauncherPalette.warning) }
@@ -199,7 +199,7 @@ package struct CardRow<Trailing: View>: View {
     }
 
     private var cut: some View {
-        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).launcherTooltip(detail)
+        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(detail)
     }
     private func line(_ status: CardRowStatus) -> some View {
         let word = Text(status.text).font(LauncherTheme.TypeStyle.captionStrong).foregroundColor(status.color), dot = Text(verbatim: " · ").font(LauncherTheme.TypeStyle.caption).foregroundColor(tone)
@@ -244,11 +244,19 @@ package struct PathLink: View {
             }
             .buttonStyle(.plain).launcherKeyboardFocus(radius: nil).controllerExcluded("path.link")   // 只给鼠标点：同一行右边有按钮，手柄不用在路径上多停一下
             .onHover { hovering = $0 }.launcherHandCursor()
-            .launcherTooltip(help.isEmpty ? path : help)
+            .modifier(PathTooltip(path: path, help: help))
             .accessibilityHint(Text(path))
         } else {
-            text.foregroundStyle(.secondary).launcherTooltip(help.isEmpty ? path : help)
+            text.foregroundStyle(.secondary).modifier(PathTooltip(path: path, help: help))
         }
+    }
+}
+
+/// 有说明就显示说明；没有时，路径被截断才显示全文
+private struct PathTooltip: ViewModifier {
+    let path: String, help: String
+    @ViewBuilder func body(content: Content) -> some View {
+        if help.isEmpty { content.launcherTooltipIfCut(path) } else { content.launcherTooltip(help) }
     }
 }
 
@@ -264,11 +272,12 @@ package struct ShortPath: View {
     }
     package var body: some View {
         ViewThatFits(in: .horizontal) {
-            ForEach(Array(choices.enumerated()), id: \.offset) { _, text in line(text).fixedSize() }
-            line(choices.last ?? "").truncationMode(.tail)
+            ForEach(Array(choices.enumerated()), id: \.offset) { index, text in line(text).fixedSize().launcherTooltip(index == 0 ? "" : full) }   // 写全的那条不用再提示
+            line(choices.last ?? "").truncationMode(.tail).launcherTooltip(full)
         }
-        .launcherTooltip(parts.joined(separator: " › ")).accessibilityLabel(parts.joined(separator: " › "))
+        .accessibilityLabel(full)
     }
+    private var full: String { parts.joined(separator: " › ") }
     private func line(_ text: String) -> some View { Text(text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1) }
     /// 从写全到只剩头尾，一层一层省
     private var choices: [String] {

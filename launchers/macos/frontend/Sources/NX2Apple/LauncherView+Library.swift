@@ -375,9 +375,7 @@ struct MoreMenu: View {
 
     private func row(_ id: String, _ title: String, _ symbol: String, danger: Bool = false) -> some View {
         Button { act(id) } label: { MoreMenuRowLabel(title: title, symbol: symbol, danger: danger) }
-            .buttonStyle(.plain)
-            .controllerControl(activate: { act(id) }).controllerID("more." + id)
-            .controllerRingRadius(LauncherTheme.Focus.rowRadius)
+            .controllerButtonStyle(.launcherMenuRow(tint: danger ? LauncherPalette.danger : nil)).controllerID("more." + id)
     }
 }
 
@@ -385,7 +383,6 @@ struct MoreMenuRowLabel: View {
     let title: String
     let symbol: String
     var danger = false
-    @State private var hovered = false
 
     var body: some View {
         // 图标放固定宽度的框里、和文字按中线对齐：Label 的图标宽度跟着符号走，各行文字起点会错开（11-09 维护者截图）
@@ -397,10 +394,7 @@ struct MoreMenuRowLabel: View {
             Text(title).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
-        .background(hovered ? LauncherTheme.Colors.hover : .clear, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
-        .contentShape(Rectangle())
         .foregroundStyle(danger ? LauncherPalette.danger : Color.primary)
-        .onHover { hovered = $0 }
     }
 }
 

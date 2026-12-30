@@ -31,7 +31,7 @@
 | 文字深浅 `Colors` | `text` 94%、`secondary` 72%、`tertiary` 50%、`disabled` 32%；亮色底上用 `onAccent` |
 | 填充 | `card` 4.5%（并排的选项）、`control` 6.5%、`hover` 11%、`active` 16%（按下和选中） |
 | 线 | `divider` 6%（行与行之间）、`border` 10%（标题下、控件外框）、`borderStrong` 20%（叠在图上） |
-| 指到和焦点 | `focus` 92% 白：鼠标指到、手柄焦点、正在输入的框都用它；鼠标指到用 `launcherHoverEdge()`，渐层透明的亮边淡入淡出，按钮、图标钮、下拉的亮边 5 秒绕一圈，整行的不转；手柄和键盘焦点用 `LauncherFocusRing`：奶油色整圈（最暗处 42%），亮光同样 5 秒绕一圈，亮的那段往外有很淡的月牙形光晕（正中最宽、两边收窄，不占版面，不照进控件里），鼠标指到的没有光晕；亮的是能点的控件，整行就是按钮（展开、勾选）时才整行亮；能点的控件换手指游标（`controllerButtonStyle` / `controllerControl` 自带，其余用 `launcherHandCursor()`）；置灰的控件换「禁止」游标；不出现 macOS 自带的蓝色焦点框，键盘焦点画同一个框；选中靠勾选框 / 圆点，并排的选项块再加 `active` 底色，不靠框 |
+| 指到和焦点 | `focus` 92% 白：鼠标指到、手柄焦点、正在输入的框都用它；鼠标指到用 `launcherHoverEdge()`，渐层透明的亮边淡入淡出，按钮、图标钮的亮边 5 秒绕一圈（选单的行和下拉按钮只换底色，没有亮边），整行的不转；手柄和键盘焦点用 `LauncherFocusRing`：奶油色整圈（最暗处 42%），亮光同样 5 秒绕一圈，亮的那段往外有很淡的月牙形光晕（正中最宽、两边收窄，不占版面，不照进控件里），鼠标指到的没有光晕；亮的是能点的控件，整行就是按钮（展开、勾选）时才整行亮；能点的控件换手指游标（`controllerButtonStyle` / `controllerControl` 自带，其余用 `launcherHandCursor()`）；置灰的控件换「禁止」游标；不出现 macOS 自带的蓝色焦点框，键盘焦点画同一个框；选中靠勾选框 / 圆点，并排的选项块再加 `active` 底色，不靠框 |
 | 强调 `LauncherPalette` | `cream` 只给主按钮、打开的开关、选中的勾和进度（`Colors.progress`）；主按钮不能点时退成中性灰；行首图标用 `secondary`；列表行选中只看勾选框，不垫底色（底色会比分隔线宽，看起来没对齐） |
 | 带颜色的按钮 | 停止、删除用 `danger`；滑过的流光、焦点框、按下的底色、平常的边都跟按钮自己的颜色（`tintHover`、`tintActive`、`tintBorder`），不混用白光和奶油框 |
 | 状态 | `ready` 做好了、`warning` 要用户处理的事、`danger` 出错；正在进行用进度色，不用琥珀；不用系统的橙黄绿红 |
@@ -72,7 +72,7 @@
 | 清单列 + 行尾 24×24 图标钮 | `LauncherRowBox` + `LauncherRowIconStyle` | 列 `rowRadius` (8)；图标钮 `Radius.small` (6)、outset 2、支持 `tint` | 图标钮内置手柄焦点监听，不再手写 `LauncherFocusWatch`；危险钮传 `LauncherPalette.danger` |
 | 顶栏 / 标题胶囊文字钮 | `.controllerButtonStyle(.launcherPillText)` | 胶囊（高 26 / 2） / outset 0 | 平时纯文字，悬停或手柄焦点自动亮出胶囊底 |
 | 分页标签（含首页分组） | `LauncherTabs`（窄窗传 `compact: true`） | `Focus.plainRadius` (8)，框只圈字、收在下划线上面 | 全站禁止手写 `LauncherTabUnderline`，悬停底和焦点框共用同一块圆角底 |
-| 圆形小图标钮（ⓘ / ? / 清除） | `.controllerButtonStyle(.launcherInfoGlyph)` / `.launcherGlyph` | 正圆 `.infinity`；信息钮 outset `-2`，一般圆钮 `0` | 框收紧在图标外圈，不贴旁字 |
+| 小图标钮（ⓘ / ? / 清除 / 粘贴） | `.controllerButtonStyle(.launcherInfoGlyph)` / `.launcherGlyph` / `.launcherGlyph(radius:)` | 缺省正圆，方的给 `radius`；信息钮 outset `-2`，一般 `0` | 指到有底色，底色和焦点框同一个形状，不贴旁字 |
 | 会缩放／展开收合的容器（封面卡、可展开搜索胶囊） | 在动画容器自身的 `.clipShape` 之外自绘 `LauncherFocusRing`（`LauncherPadNavigation.draw` 跳过外层浮框） | 与容器同圆角 | 焦点框随容器动画同步变形，避免外层浮框卡在旧位置、动画结束后再瞬移 |
 
 ## 布局与交互
@@ -92,6 +92,11 @@
 - 普通按钮和主要按钮共用高度、圆角、字号及图标间距，通过颜色表达主次
 - 下拉列表由当前窗口持有，选择后关闭，不能出现在后面的主窗口
 - 开关保留标准辅助功能语义；滑块支持鼠标、键盘、手柄和系统辅助功能调整
+- 滑块的焦点框只在用 Tab、方向键或手柄走到时才画；用鼠标拖、或弹窗刚打开自动得到焦点，都不画框
+- 提示（`launcherTooltip`）只给四种情况：只有图标的按钮、不能按的原因、画面上没写的信息、文字被截断。会截断的文字用 `launcherTooltipIfCut`，看得全就不出现
+- 下拉按钮上的字可以截断（截断才有提示），展开的列表不截断：放不下就换行。固定选项的字要在六种语言里都放得下，太长就另给按钮一个短写
+- 选单（下拉列表和「…」选单）的行共用 `.launcherMenuRow()`：指到只垫底色、没有边；手柄或方向键停在上面只有流光框、没有底色；删除给 `tint`，底色和框都是红色；已选只打勾，不垫底色；同一时间只有一行亮。下拉按钮指到也只换底色，打开时深一档直到收起
+- 只有图标的按钮，指到时一定有一层底色：平时有框的用 `LauncherIconButtonStyle`，没框的用 `.launcherGlyph`、`LauncherRowIconStyle` 或 `ConsoleIconButtonStyle(backgroundless: true)`，不用 `.plain`
 - 键位录入与清除是两个独立按钮，清除后只移除当前按键的绑定
 - 首页搜索在控制栏内以 0.24 秒动画展开和收起，遵循减少动态效果设置；收起保留查询，清除后继续输入，Escape 或手柄 B 收起
 - 首页窄于 1000 pt 时分组使用 40 pt 图标按钮并保留悬停与辅助功能名称，避免展开搜索后文字换行
@@ -119,6 +124,7 @@
 
 - 主按钮和次要按钮都带图标，取消、关闭、停止也一样：取消 / 关闭 `xmark`，停止 `stop.fill`，重试 `arrow.clockwise`，确认 `checkmark`；移除设备用 `minus.circle`，删除才用 `trash`。次要按钮一律白字，停止和删除是红字
 - 同一个流程只用一个弹窗，换步骤只换内容，用 `minHeight` 或固定高度，出现错误行时底栏也不上下跳
+- 只给看的、改了立刻生效的弹窗，点外面也能关（`launcherClickOutsideCloses`），只关最上面一层；填了一半的、要按「保存」的、要玩家做决定的不加，免得误点丢掉；进度只在弹窗里看得到的工作（清理、备份）跑着时也不关
 - 跑得久的工作进任务整页，弹窗按开始就关；确认和几秒做完的事才用弹窗
 - 停止、取消都先确认一次；停下会弄坏东西的步骤不放按钮，写明不能停止。进行中不放关闭按钮，Esc 和手柄 B 等于按停止。倒数结束不替玩家动作
 - 有真的进度才写百分比和剩余时间；拿不到就用来回流动的进度条

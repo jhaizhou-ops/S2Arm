@@ -192,7 +192,7 @@ struct InputSettingsSheet: View {
                     let note = loc.t("input.player.inheritShort")
                     Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail)
-                        .launcherTooltip(t("player.inherit"))
+                        .launcherTooltipIfCut(note, scale: 0.85)
                 } else if player == 1, let tag = sourceTag {
                     Text(tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.tail)
@@ -402,13 +402,14 @@ struct InputSettingsSheet: View {
         return CardRow(names.axis(target)) {
             HStack(spacing: LauncherTheme.Space.section) {
                 LauncherDropdown(options: InputConfig.axisSources.map { ($0, names.axis($0) + ($0 == own ? " · " + usual : "")) },
-                                 selection: source, label: names.axis(target), title: source == own ? usual : nil) { picked in
+                                 selection: source, label: names.axis(target), title: source == own ? usual : loc.t("input.axis.short." + (InputNames.axisKeys[source] ?? source))) { picked in   // 按钮窄，写短的；单子里是全名
                     let holder = config.axes.first { $0.key != target && $0.value.source == picked }?.key
                     bind("axes", key: names.axis(picked), target: target, holder: holder) {   // 摇杆不能留空：两边互换方向
                         if let holder { config.axes[holder] = AxisBinding(source: source, invert: config.axes[holder]?.invert ?? false) }
                         config.axes[target] = AxisBinding(source: picked, invert: config.axes[target]?.invert ?? false)
                     }
                 }
+                .accessibilityValue(names.axis(source))
                 .environment(\.launcherControlWidth, LauncherTheme.Metrics.compactChoiceWidth)
                 .controllerID("input.axis.source." + target)
                 Toggle("", isOn: Binding(get: { config.axes[target]?.invert ?? false }, set: { config.axes[target] = AxisBinding(source: source, invert: $0) }))
@@ -544,7 +545,7 @@ struct InputSettingsSheet: View {
                 if let p = InputConfig.Preset(rawValue: value) { config = .preset(p); failure = nil }
                 recording = nil
             }
-            .disabled(saving).launcherTooltip(t("preset.help"))
+            .disabled(saving)
             Spacer(minLength: 0)
             status()
             Button(changes(all: true) > 0 ? t("cancel") : loc.t("action.close"), icon: "xmark") { cancel() }
@@ -618,8 +619,9 @@ struct InputNames {
     func pad(_ code: String) -> String { text("pad." + code) }
     /// 摇杆轴（LX…）与它的来源（leftX…）同名。
     func axis(_ code: String) -> String {
-        text("axis." + (["leftX": "LX", "leftY": "LY", "rightX": "RX", "rightY": "RY"][code] ?? code))
+        text("axis." + (Self.axisKeys[code] ?? code))
     }
+    static let axisKeys = ["leftX": "LX", "leftY": "LY", "rightX": "RX", "rightY": "RY"]
     func mouseButton(_ code: Int) -> String { (0...4).contains(code) ? text("mouseButton.\(code)") : text("unbound") }
 
     func key(_ b: KeyBinding?) -> String {
@@ -726,6 +728,7 @@ struct JoyConShell: Shape {
 
 /// 两只 Joy-Con 并排，每个键可点；肩键底下写着它现在的绑定，有重复的键描红框，选中的描奶油色框。
 struct InputControllerMap: View {
+    @State private var hoveredKey: String?   // 鼠标指到的键帽
     let config: InputConfig
     @Binding var selected: String
     var recording: String?
@@ -824,7 +827,7 @@ struct InputControllerMap: View {
                 .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small).strokeBorder(active ? LauncherPalette.cream : .clear, lineWidth: 2))
                 .contentShape(Rectangle())
         }
-        .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small)
+        .controllerButtonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small, fill: .white.opacity(0.35)))   // 手柄图是浅色，底色要白一点才看得见
         .controllerID("input.map." + target)
         .accessibilityLabel(names.target(target)).accessibilityValue(names.short(config, target))
         .accessibilityAddTraits(active ? [.isSelected] : [])
@@ -847,6 +850,7 @@ struct InputControllerMap: View {
                 }
                 .frame(width: wide ? JoyConGeometry.shoulder.width : diameter, height: wide ? JoyConGeometry.shoulder.height : diameter)
                 .foregroundStyle(.white)
+                .background(hoveredKey == target ? .white.opacity(0.22) : .clear, in: shape)
                 .background(JoyConGeometry.ink, in: shape)
                 .overlay(shape.strokeBorder(conflict ? LauncherPalette.danger : active ? LauncherPalette.cream : .black.opacity(0.30),
                                             lineWidth: active || conflict ? 2 : 1))
@@ -854,6 +858,7 @@ struct InputControllerMap: View {
                 .contentShape(Rectangle())
             }
             .controllerButtonStyle(.plain)
+            .onHover { if $0 { hoveredKey = target } else if hoveredKey == target { hoveredKey = nil } }
             .controllerRingRadius(wide ? LauncherTheme.Radius.small : .infinity, outset: active ? LauncherTheme.Focus.creamOutset : 0)   // 选中的键自己有奶油边，框让到外面，两样都看得见
             .controllerID("input.map." + target)
             .accessibilityLabel(names.target(target)).accessibilityValue(names.short(config, target))
@@ -862,10 +867,10 @@ struct InputControllerMap: View {
                 Text(recording == target ? "…" : names.short(config, target))
                     .font(active ? LauncherTheme.TypeStyle.badge : LauncherTheme.TypeStyle.micro)
                     .foregroundStyle(conflict ? LauncherPalette.danger : .secondary)
-                    .lineLimit(1).minimumScaleFactor(0.7).frame(width: JoyConGeometry.shoulder.width, height: LauncherTheme.Space.large).padding(.top, LauncherTheme.Space.xSmall)   // 键名缩小时键帽也不移位
+                    .lineLimit(1).minimumScaleFactor(0.7).launcherTooltipIfCut(recording == target ? "" : names.short(config, target), scale: 0.7).frame(width: JoyConGeometry.shoulder.width, height: LauncherTheme.Space.large).padding(.top, LauncherTheme.Space.xSmall)   // 键名缩小时键帽也不移位
                     .contentShape(Rectangle()).onTapGesture { pick(target) }.launcherHandCursor().accessibilityHidden(true)
             }
         }
-        .launcherTooltip(names.target(target) + " · " + names.short(config, target))
+        .launcherTooltip(wide ? "" : names.target(target) + " · " + names.short(config, target))   // 肩键的键名和绑定都写在旁边
     }
 }

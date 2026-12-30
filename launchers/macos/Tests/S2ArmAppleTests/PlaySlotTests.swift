@@ -283,8 +283,20 @@ import S2ArmAppleAdapter
         XCTAssertEqual(model.session?.gameID, a.id); XCTAssertEqual(model.session?.phase, .finished(.completed), "B 收尾不动 A 的结果页")
     }
 
+    // 搬家只动那一款的文件夹：执行锁共享 + 那款的按款锁 + 清单锁，起局不拿清单锁
+    func testMovingBlocksOnlyThatGame() {
+        let move = JobSession(kind: .moveGame, gameID: a.id, name: a.name)
+        model.session = move
+        XCTAssertFalse(model.canPlay(a.id), "搬 A：A 不能玩"); XCTAssertTrue(model.canPlay(b.id), "搬 A：B 照样能玩")
+        model.session = JobSession(kind: .export, gameID: "0100C", name: "Gamma")
+        model.sideJobs = [.init(session: move)]
+        XCTAssertFalse(model.canPlay(a.id), "出 C 时搬 A（按款作业槽）：A 不能玩"); XCTAssertTrue(model.canPlay(b.id))
+        model.sideJobs = []; model.session = nil
+        XCTAssertTrue(model.canPlay(a.id), "搬完了：A 能玩")
+    }
+
     func testLibraryWideJobsBlockPlay() {
-        let kinds: [JobSession.Kind] = [.delete, .clearCache, .importGames, .keys, .moveGame, .setupLibrary, .downloadMetal, .installDotnet, .diagnostics, .exportTV]
+        let kinds: [JobSession.Kind] = [.delete, .clearCache, .importGames, .keys, .setupLibrary, .downloadMetal, .installDotnet, .diagnostics, .exportTV]
         for kind in kinds {
             model.session = JobSession(kind: kind, gameID: kind == .importGames ? nil : a.id, name: "x")
             XCTAssertFalse(model.canPlay(a.id), "\(kind) 在跑：A 不能玩")

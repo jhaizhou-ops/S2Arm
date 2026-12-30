@@ -178,6 +178,8 @@ struct LaunchSettingsSheet: View {
     @State private var hasPrevious = false
     /// 开在这一页上面的子弹窗（金手指 / 社区补丁）
     @State private var layer: LaunchLayer?
+    @State private var importingMods = false
+    @State private var savedText: [String: String] = [:]   // 正在改的文字框原来的内容；保存后清掉
     init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil) {
         self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer)
     }
@@ -236,6 +238,9 @@ struct LaunchSettingsSheet: View {
             }
         }
         .overlay { layerView }
+        .launcherClickOutsideCloses {
+            if layer != nil { open(nil) } else if !textUnsaved, !importingMods { dismiss() }   // 打了字还没按「保存」、Mod 还在导入：点外面不关
+        }
         .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .alert(t(pendingMemw ? "display.cheats.memw.warn.title" : "display.cheats.shared.warn.title"),
                isPresented: Binding(get: { pendingSharedCheat != nil }, set: { if !$0 { pendingSharedCheat = nil } })) {
@@ -407,15 +412,16 @@ struct LaunchSettingsSheet: View {
             CardRow(title, detail: detail(item)) {
                 LauncherRowActions {
                     TextField("", text: Binding(get: { option?.value as? String ?? "" }, set: { value in
+                        if savedText[item.id] == nil { savedText[item.id] = option?.value as? String ?? "" }
                         options[item.id] = LaunchOption(["available": true, "value": value])
                     }))
                     .launcherPrompt("192.168.1.20", shown: (option?.value as? String ?? "").isEmpty)
                     .textFieldStyle(LauncherTextFieldStyle()).frame(width: LauncherTheme.Metrics.choiceMinWidth).accessibilityLabel(title)
                     .controllerID("launch." + item.id)
-                    .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }
+                    .onSubmit { saveText(item.id) }
                     .disabled(held)
                     Button(t("input.save"), icon: "checkmark") {
-                        submit { await load([item.id: options[item.id]?.value as? String ?? ""]) }
+                        saveText(item.id)
                     }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch." + item.id + ".save").disabled(held)
                 }
             }
@@ -489,6 +495,11 @@ struct LaunchSettingsSheet: View {
 
     /// 一次改动：画面先照改（shown），作业层按点的顺序一件件存（同一份设置文件，不并发写）；别的控件照常能点。
     /// 整队存完才清掉 shown、全按作业层回的画——中途回来的结果不会把还在排队的开关弹回去；存失败也是在这时退回原值（failure 那行写原因）。
+    private var textUnsaved: Bool { savedText.contains { $1 != options[$0]?.value as? String ?? "" } }
+    private func saveText(_ id: String) {
+        savedText[id] = nil
+        submit { await load([id: options[id]?.value as? String ?? ""]) }
+    }
     private func submit(_ show: [String: Any] = [:], _ work: @escaping @MainActor () async -> Void) {
         settingsWrites += 1
         shown.merge(show) { $1 }
@@ -532,7 +543,8 @@ struct LaunchSettingsSheet: View {
         panel.allowedContentTypes = [.zip, .folder]
         guard LauncherWindowPresenter.current.runPanel(panel) == .OK, !panel.urls.isEmpty else { return }
         let paths = panel.urls.map(\.path)
-        submit { await load(nil, modsImport: paths) }
+        importingMods = true
+        submit { await load(nil, modsImport: paths); importingMods = false }
     }
 
     /// 缺省勾不勾「分享给其他玩家」（维护者定，改这一行；同 pack/jobs/cheats.py SHARE_DEFAULT、iOS kS2ACheatsShareDefault）。玩家上次的选择记在 App 级

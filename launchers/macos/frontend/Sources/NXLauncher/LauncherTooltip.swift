@@ -14,6 +14,48 @@ public extension View {
     }
 }
 
+package extension View {
+    /// 名字、路径、一行说明：真的被截断才有提示，全都看得到时不重复一遍。`scale`：文字放不下先缩到几成（minimumScaleFactor）
+    func launcherTooltipIfCut(_ text: String, scale: CGFloat = 1) -> some View {
+        background(ViewThatFits(in: .horizontal) {
+            LauncherScaledIdeal(scale: scale) { self.fixedSize() }.hidden()
+            Color.clear.launcherTooltip(text)
+        }.accessibilityHidden(true))
+    }
+    /// 最多几行的字：行数在这里给，前面不要再写 lineLimit（里层的会盖掉外层的，量不到全文有多高）
+    func launcherTooltipIfCut(_ text: String, lines: Int) -> some View {
+        lineLimit(lines).background(ViewThatFits(in: .vertical) {
+            fixedSize(horizontal: false, vertical: true).hidden()
+            Color.clear.launcherTooltip(text)
+        }.accessibilityHidden(true))
+    }
+}
+
+/// 写全、缩到最小时有多宽；高度不参与比较
+struct LauncherScaledIdeal: Layout {
+    let scale: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: (subviews.first?.sizeThatFits(.unspecified).width ?? 0) * scale, height: 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .unspecified)
+    }
+}
+
+private struct LauncherTooltipsOffKey: EnvironmentKey { static let defaultValue = false }
+
+package extension EnvironmentValues {
+    var launcherTooltipsOff: Bool {
+        get { self[LauncherTooltipsOffKey.self] }
+        set { self[LauncherTooltipsOffKey.self] = newValue }
+    }
+}
+
+package extension View {
+    /// 这里面的提示都不出、正开着的收掉：同一窗口里有浮层盖着时用在底下那层（提示只看鼠标位置，不知道自己被盖住）。外层关了，里层开不回来
+    func launcherTooltipsOff(_ off: Bool = true) -> some View { transformEnvironment(\.launcherTooltipsOff) { $0 = $0 || off } }
+}
+
 /// ⓘ 里要对照着看的说明：标题（右边可带一个值）、一句用途、几列左右对照、线下一句收尾。`answers`：左问右答，答案加重、用途在线上面；否则是「名目 → 内容」两栏
 public struct LauncherTipContent {
     public var title = "", value = "", lead = "", foot = ""
@@ -125,9 +167,15 @@ private struct LauncherTooltipTracking: NSViewRepresentable {
     let note: Bool
     let content: LauncherTipContent?
     let delay: Double
+    @Environment(\.launcherTooltipsOff) private var off
     func makeNSView(context: Context) -> LauncherTooltipAnchor { LauncherTooltipAnchor() }
     func updateNSView(_ view: LauncherTooltipAnchor, context: Context) {
         view.text = text; view.placement = placement; view.note = note; view.content = content; view.delay = delay
+        let shown = shown && !off
+        if view.off != off {
+            view.off = off
+            if off { view.cancelPending(); view.presenter?.dismiss(for: view) }
+        }
         view.presenter?.refresh(for: view)
         guard view.shown != shown else { return }
         view.shown = shown
@@ -150,6 +198,8 @@ public final class LauncherTooltipAnchor: NSView {
     public var note = false
     public var content: LauncherTipContent?
     public var delay: Double = 0
+    /// 被浮层盖着，或这里不要提示（launcherTooltipsOff）
+    var off = false
     /// false = 别人决定什么时候出（一面名字墙共用一个），自己不看鼠标
     public var tracks = true
     public weak var presenter: LauncherTooltipPresenter?
@@ -207,7 +257,7 @@ public final class LauncherTooltipPresenter {
 
     public func show(for anchor: LauncherTooltipAnchor) {
         dismiss()
-        guard let window = anchor.window, LauncherWindowPresenter.current.isShown(window), !anchor.isHiddenOrHasHiddenAncestor,
+        guard !anchor.off, let window = anchor.window, LauncherWindowPresenter.current.isShown(window), !anchor.isHiddenOrHasHiddenAncestor,
               !anchor.visibleRect.isEmpty, !anchor.text.isEmpty else { return }
         source = anchor
         func observe(_ name: Notification.Name, object: AnyObject) {

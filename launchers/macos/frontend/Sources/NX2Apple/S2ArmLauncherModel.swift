@@ -769,15 +769,15 @@ public final class S2ArmLauncherModel: ObservableObject {
     }
     /// 这款正被主槽或游戏槽占着（正在出包 / 删除 / 清缓存 / 玩…）：对它的手机作业要等那一单结束
     func mainHolds(_ gameID: String?) -> Bool { guard let gameID else { return false }; return mainJobs.contains { $0.gameID == gameID } || playHolds(gameID) }
-    /// 开局判据：能不能现在开始玩这款。游戏槽空着、不在同步 iCloud 存档；主槽在出别的款（出包 / 准备，执行锁共享）时照样能玩，
-    ///   在出这款、或在做全库独占动作（删除 / 清缓存 / 导入 / 放密钥 / 搬家 / 换游戏库 / 环境下载…）时不行（作业层排锁到上限后报忙）；
+    /// 开局判据：能不能现在开始玩这款。游戏槽空着、不在同步 iCloud 存档；主槽在出别的款（出包 / 准备）或搬别的款时照样能玩（两边都只拿执行锁共享 + 那一款的按款锁，起局不拿清单锁），
+    ///   在出这款、或在做别的动作（删除 / 清缓存 / 导入 / 放密钥 / 换游戏库 / 环境下载…）时不行（作业层排锁到上限后报忙）；
     ///   这款正在装到手机、排着队等出包、在正出的这批里还没出完，也不行（同一款不边玩边出包）
     func canPlay(_ gameID: String) -> Bool {
         !playBusy && !cloudSyncing && jobsAllowPlay(gameID)
     }
     /// 开局判据里别的作业那一半：一局已经开了页面、同步完存档要起游戏时只核这些
     func jobsAllowPlay(_ gameID: String) -> Bool {
-        if mainJobs.contains(where: { !(Self.packKinds.contains($0.kind) && $0.gameID != gameID) }) { return false }   // 按款作业槽（删除 / 搬家）同主槽：全库独占，不开局
+        if mainJobs.contains(where: { !((Self.packKinds.contains($0.kind) || $0.kind == .moveGame) && $0.gameID != gameID) }) { return false }   // 按款作业槽（删除 / 搬家）同主槽
         if phoneHolds(gameID) || exportQueue.contains(where: { $0.game.id == gameID }) { return false }
         return !(batchRunning && batchPendingIDs.contains(gameID))
     }

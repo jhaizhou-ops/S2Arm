@@ -99,7 +99,7 @@ struct FeatureSpotlightView: View {
                     LauncherHeadingLine {
                         Text(text(page["title"])).font(LauncherTheme.TypeStyle.page)
                     } subtitle: {
-                        if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary).launcherTooltip(String(kicker.characters)) }
+                        if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary) }
                     }
                     HStack(alignment: .top, spacing: LauncherTheme.Space.section) {
                         cell("feature.about", page["what"], page, "what"); cell("feature.usage", page["how"], page, "how"); cell("feature.location", page["where"], page, "where")

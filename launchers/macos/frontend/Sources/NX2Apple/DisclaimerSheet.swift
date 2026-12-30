@@ -77,6 +77,7 @@ struct DisclaimerSheet: View {
             DisclaimerFooter { dismiss() }
         }
         .onExitCommand { dismiss() }
+        .launcherClickOutsideCloses { dismiss() }
         .launcherSheet(.compact, height: 482)
         .accessibilityIdentifier("disclaimer.sheet")
     }

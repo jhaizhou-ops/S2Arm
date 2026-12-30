@@ -44,6 +44,7 @@ struct DevCertDetailsSheet: View {
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("export.sign.close")
             }
         }
+        .launcherClickOutsideCloses { dismiss() }
         .launcherSheet(.form, height: nil)
         .sheet(item: $panel, onDismiss: { if loginAfter { loginAfter = false; onAppleLogin(); dismiss() } }) { p in
             Group {
@@ -134,7 +135,7 @@ struct DevCertDetailsSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(k).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Text(v.isEmpty ? "-" : v).font(LauncherTheme.TypeStyle.detailStrong).textSelection(.enabled)
-                .lineLimit(wraps ? nil : 1).truncationMode(.middle).launcherWrap().launcherTooltip(v)
+                .lineLimit(wraps ? nil : 1).truncationMode(.middle).launcherTooltipIfCut(wraps ? "" : v).launcherWrap()
         }
     }
 }

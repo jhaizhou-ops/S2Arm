@@ -365,7 +365,7 @@ struct WelcomeView: View {
                 CardDivider(full: true)
                 HStack(spacing: LauncherTheme.Space.medium) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).launcherTooltip(game.name)
+                        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(game.name)
                         Text(game.detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -373,7 +373,7 @@ struct WelcomeView: View {
                         Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.small, weight: .medium)).foregroundStyle(LauncherTheme.Colors.secondary)
                             .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark).contentShape(Rectangle())
                     }
-                    .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).controllerID("welcome.drop." + game.id)
+                    .controllerButtonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small)).controllerID("welcome.drop." + game.id)
                     .accessibilityLabel(loc.t("s2arm.welcome.games.drop").replacingOccurrences(of: "{0}", with: game.name))
                     .launcherTooltip(loc.t("s2arm.welcome.games.dropHelp")).disabled(model.busy).padding(.trailing, -6)   // 点按范围比图标大，图标贴着右缘
                 }

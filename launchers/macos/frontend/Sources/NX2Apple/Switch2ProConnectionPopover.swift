@@ -136,7 +136,7 @@ struct Switch2ProConnectionPopover: View {
                                                             right: controller.allDevices.first { $0.kind == 3 }.flatMap { ns2Tint($0.id) }))
                         .frame(width: 48, height: 36)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).launcherTooltip(title)   // 太长一行截断（同蓝牙那块），悬停看全名
+                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(title)   // 太长一行截断（同蓝牙那块），悬停看全名
                         StatusLine(color: NS2LauncherController.dotColor(status), text: NS2LauncherController.statusText(status, lang: lang, bluetoothDenied: controller.bluetoothDenied), busy: status == .searching)
                     }
                 }
@@ -187,7 +187,8 @@ struct Switch2ProConnectionPopover: View {
                         ControllerIcon(glyph: glyph, colors: colors).frame(width: 48, height: 36)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail)   // 蓝牙手柄名字太长照截断（缩字太小），悬停看全名
-                                .launcherTooltip(names.isEmpty ? title : names.joined(separator: "\n"))
+                                .launcherTooltipIfCut(names.count > 1 || names.first.map { $0 != title } == true ? "" : title)
+                                .launcherTooltip(names.count > 1 || names.first.map { $0 != title } == true ? names.joined(separator: "\n") : "")   // 标题写的是数量或简称：一直能看全名
                             StatusLine(color: NS2LauncherController.dotColor(state), text: NS2LauncherController.statusText(state, lang: lang))
                         }
                     }
@@ -289,7 +290,7 @@ struct Switch2ProConnectionPopover: View {
                                             Image(systemName: "circle.grid.cross").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
                                                 .frame(width: 28, height: 28).contentShape(Rectangle())
                                         }
-                                        .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small)   // 平时只有图标，指到时才有亮框
+                                        .controllerButtonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small))   // 平时只有图标，指到时才有底色
                                         .launcherTooltip(faceMapTitle)
                                         .accessibilityLabel("P\(index + 1) \(faceMapTitle)")
                                         .controllerID("controller.player.\(index).faceMap")
@@ -331,6 +332,7 @@ struct Switch2ProConnectionPopover: View {
         .onAppear { controller.panelDidOpen(); startPressWatch() }   // 已被拒 / 这次没选就关了授权框：面板直接显示「允许蓝牙」
         .onDisappear { stopPressWatch(); controller.panelDidClose() }
         .frame(width: 380)   // 比稿（340）宽一些：标题不会整行撑满
+        .launcherTooltipsOff(showSettings || showFaceMap)   // 下面两个浮层开着时，盖在底下的 ⓘ 和按钮不出提示
         // 齿轮选单画在面板里（齿轮下方浮层），不另开弹窗：弹窗里再开弹窗时 macOS 会重建外层弹窗、沿用旧高度，
         //   面板内容被上下裁掉（11-16 实机：先没连、面板里连上后再开选单改开关就跑版）。同一窗口，手柄 / B 也简单
         .overlayPreferenceValue(GearAnchorKey.self) { anchor in
@@ -655,7 +657,7 @@ private struct PlayerRow: View {
             }
             ControllerIcon(glyph: glyph, colors: colors).frame(width: 32, height: 24)
             HStack(spacing: 0) {
-            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltip(name)   // 列表里的名称太长照截断（悬停看全名）
+            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(name)   // 列表里的名称太长照截断（悬停看全名）
                 .foregroundStyle(flashing ? Self.ledOn : Color.primary)
                 .animation(.easeOut(duration: flashing ? 0.05 : 0.35), value: flashing)
             Spacer(minLength: 0)

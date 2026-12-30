@@ -20,6 +20,7 @@ struct LauncherInfoTip: View {
     var content: LauncherTipContent?
     var placement: LauncherTooltipPlacement = .automatic
     @Environment(\.padControls) private var padControls
+    @Environment(\.launcherTooltipsOff) private var off
     @State private var hovered = false
     @State private var focused = false
     @State private var clicked = false
@@ -27,7 +28,7 @@ struct LauncherInfoTip: View {
     var body: some View {
         Button { clicked.toggle() } label: {
             Image(systemName: "info.circle").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
-                .foregroundStyle(hovered || focused ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
+                .foregroundStyle((hovered && !off) || focused ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .controllerButtonStyle(.launcherInfoGlyph)   // 点按范围比图标大，框收紧一点，不贴着旁边的字

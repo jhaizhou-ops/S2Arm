@@ -41,7 +41,7 @@ struct TaskDetail: View {
             TaskArtwork(covers: covers, game: game).frame(width: 164, height: 164 / 1.8).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
                 .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control).strokeBorder(LauncherTheme.Colors.border)).launcherArtShadow().accessibilityHidden(true)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                Text(text.name(task)).font(LauncherTheme.TypeStyle.page).lineLimit(2).launcherTooltip(text.name(task))
+                Text(text.name(task)).font(LauncherTheme.TypeStyle.page).launcherTooltipIfCut(text.name(task), lines: 2)
                 Text(text.sub(task)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
                 if let game {
                     HStack(spacing: LauncherTheme.Space.small) {

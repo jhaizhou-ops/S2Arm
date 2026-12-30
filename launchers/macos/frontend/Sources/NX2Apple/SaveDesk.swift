@@ -127,6 +127,8 @@ enum SaveSource: Hashable {
     @Published private(set) var backing: [String: Backing] = [:]
     @Published private(set) var restore: Restore?
     @Published private(set) var deleting = false
+    /// 正在备份、恢复或删除
+    var working: Bool { deleting || restore?.live == true || backing.values.contains(where: \.live) }
     /// 没删掉、没丢弃成的原因
     @Published var deleteProblem: String?
     /// 选择存档、恢复到

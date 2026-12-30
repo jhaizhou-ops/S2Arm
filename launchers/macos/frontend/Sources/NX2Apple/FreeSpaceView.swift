@@ -186,11 +186,14 @@ struct FreeSpaceView: View {
             if let file { model.saveDesk(entry).take(file) }
         }
         .background(CloudConflictHost(model: model, space: true))
+        .launcherClickOutsideCloses { if !working { back() } }   // 同 Esc：点进某一款时先回总览；正在清理、备份、恢复时不关
         .launcherSheet(.form, height: LauncherTheme.Metrics.tallHeight)
         .onDisappear { model.clearSpaceFreed(); model.cloudConflictInSpace = false }
         .onExitCommand { back() }
     }
 
+    /// 清理和存档的备份、恢复、删除只在这个弹窗里看得到进度（不进任务清单），误点关掉就不知道做到哪了
+    private var working: Bool { model.spaceFreeing || !fromSettings && model.saveDesk(entry).working }
     private func pick(_ game: StorageOverview.Game) { chosen = []; model.clearSpaceFreed(); picked = game; last = game.id; model.loadSpace(game.id) }
     /// 从总览点进来的先回总览，其余的关掉
     private func back() {

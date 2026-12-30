@@ -321,12 +321,12 @@ struct BatchExportView: View {
             GameArtwork(covers: covers, cover: model.games.first(where: { $0.id == row.id })?.cover)
                 .frame(width: 70, height: 40).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                Text(row.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).launcherTooltip(row.name)
+                Text(row.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).launcherTooltipIfCut(row.name)
                 HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.info) {
                     if let symbol = note.symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).accessibilityHidden(true) }
-                    (Text(note.text) + Text(away?.rest ?? "").foregroundColor(LauncherTheme.Colors.secondary)).font(LauncherTheme.TypeStyle.caption).lineLimit(2)
+                    (Text(note.text) + Text(away?.rest ?? "").foregroundColor(LauncherTheme.Colors.secondary)).font(LauncherTheme.TypeStyle.caption).launcherTooltipIfCut(away == nil ? note.text : "", lines: 2)
                 }
-                .foregroundStyle(note.color).launcherTooltip(note.text + (away?.rest ?? ""), content: away == nil ? nil : row.originals.tip(loc))
+                .foregroundStyle(note.color).launcherTooltip(away.map { note.text + $0.rest } ?? "", content: away == nil ? nil : row.originals.tip(loc))
             }
             .padding(.horizontal, LauncherTheme.Space.large).frame(maxWidth: .infinity, alignment: .leading)
             ForEach(model.batchColumns) { p in
@@ -423,7 +423,7 @@ struct BatchExportView: View {
         return HStack(spacing: LauncherTheme.Space.section) {
             if let why = model.batchError.map(loc.backend) {
                 BatchLocationButton(model: model, language: uiLanguage).frame(maxWidth: .infinity, alignment: .leading)
-                Text(why).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).lineLimit(1).launcherTooltip(why).accessibilityIdentifier("batch.error")
+                Text(why).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).lineLimit(1).launcherTooltipIfCut(why).accessibilityIdentifier("batch.error")
             } else {
                 BatchLocationButton(model: model, language: uiLanguage, sum: sum).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -577,10 +577,10 @@ private struct BatchLocationButton: View {
             }
             .frame(height: 20)
             .padding(.horizontal, LauncherTheme.Focus.plainPaddingX).padding(.vertical, LauncherTheme.Focus.plainPaddingY)
-            .launcherHoverEdge(shape, on: hovered)
+            .launcherIconFill(shape, on: hovered)
             .padding(.horizontal, -LauncherTheme.Focus.plainPaddingX).padding(.vertical, -LauncherTheme.Focus.plainPaddingY)
         ), choose: menu.pick)
-        .onHover { hovered = $0 }.launcherTooltip(path + (free.map { " · " + $0 } ?? ""))
+        .onHover { hovered = $0 }.launcherTooltip(room == .full && (showsFree || free == nil) ? "" : path + (free.map { " · " + $0 } ?? ""))
         .controllerID("batch.location").accessibilityIdentifier("batch.location")
     }
 }
