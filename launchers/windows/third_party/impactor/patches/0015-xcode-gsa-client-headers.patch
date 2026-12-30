@@ -1,0 +1,167 @@
+diff --git a/3rdparty/omnisette/src/identity.rs b/3rdparty/omnisette/src/identity.rs
+index a18f065..7b9f5eb 100644
+--- a/3rdparty/omnisette/src/identity.rs
++++ b/3rdparty/omnisette/src/identity.rs
+@@ -7,6 +7,17 @@
+ 
+ use sha2::{Digest, Sha256};
+ 
++/// S2Arm: Xcode's client identity for Apple's GsService2 (gsa.apple.com). Since 12-25 GSA answers a login request without
++/// an application identity with SRP -20970 ("Your account information was entered incorrectly") for every account (#3629);
++/// the provisioning steps, the SRP login, the 2FA calls and the token requests all send these same five headers.
++pub const XCODE_GSA_HEADERS: [(&str, &str); 5] = [
++    ("X-Apple-Client-App-Name", "Xcode"),
++    ("X-Apple-I-Client-Bundle-Id", "com.apple.dt.Xcode"),
++    ("X-Xcode-Version", "27.0 (27A5218g)"),
++    ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
++    ("X-Apple-I-SRL-NO", "C02000000000"),
++];
++
+ /// S2Arm: the machine identity sent to Apple (model, OS, build), one coherent triple for the whole login.
+ /// macOS: this Mac's own model and OS (what Apple's own AuthKit sends); elsewhere a fixed real Mac.
+ pub fn apple_client_info() -> &'static str {
+@@ -62,5 +73,13 @@ pub fn identity_tag() -> String {
+     h.update(apple_client_info().as_bytes());
+     h.update(b"\n");
+     h.update(apple_user_agent().as_bytes());
++    // S2Arm: provisioning protocol version — state provisioned without the Xcode GSA headers is rejected by Apple when the
++    // requests start carrying them (-332000, #3629), so it must not be reused; a new version provisions afresh on update.
++    h.update(b"\n");
++    h.update(PROVISIONING_FORMAT.as_bytes());
+     hex::encode(&h.finalize()[..4])
+ }
++
++/// S2Arm: version of how a provisioning state is made (0005: local identity; 0015: + Xcode GSA headers / cpd). Bump when
++/// a change makes state provisioned by older builds unacceptable to Apple.
++const PROVISIONING_FORMAT: &str = "xcode-gsa-1";
+diff --git a/3rdparty/omnisette/src/remote_anisette_v3.rs b/3rdparty/omnisette/src/remote_anisette_v3.rs
+index 5b5a4b8..b1096c4 100755
+--- a/3rdparty/omnisette/src/remote_anisette_v3.rs
++++ b/3rdparty/omnisette/src/remote_anisette_v3.rs
+@@ -252,7 +252,10 @@ impl AnisetteClient {
+     ) -> RequestBuilder {
+         let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
+ 
+-        builder
++        // S2Arm: every request to gsa.apple.com carries Xcode's client identity (identity.rs XCODE_GSA_HEADERS); a state
++        // provisioned without it is rejected by Apple once the login requests send it (-332000, #3629), so
++        // identity_tag() carries PROVISIONING_FORMAT and older state is not reused.
++        let mut builder = builder
+             .header("X-Mme-Client-Info", client_info)
+             .header("User-Agent", &self.client_info.user_agent)
+             .header("Content-Type", "text/x-xml-plist")
+@@ -260,7 +263,11 @@ impl AnisetteClient {
+             .header("X-Mme-Device-Id", state.device_id())
+             .header("X-Apple-I-Client-Time", dt.format("%+").to_string())
+             .header("X-Apple-I-TimeZone", "UTC")
+-            .header("X-Apple-Locale", "en_US")
++            .header("X-Apple-Locale", "en_US");
++        for (name, value) in crate::identity::XCODE_GSA_HEADERS {
++            builder = builder.header(name, value);
++        }
++        builder
+     }
+ 
+     pub async fn get_headers(&self, state: &AnisetteState) -> Result<AnisetteData, AnisetteError> {
+diff --git a/crates/plume_core/src/auth/account/login.rs b/crates/plume_core/src/auth/account/login.rs
+index f704e05..d66a3ed 100644
+--- a/crates/plume_core/src/auth/account/login.rs
++++ b/crates/plume_core/src/auth/account/login.rs
+@@ -109,6 +109,10 @@ impl Account {
+             "X-MMe-Client-Info",
+             HeaderValue::from_str(&anisette.get_header("x-mme-client-info")?).unwrap(),
+         );
++        // S2Arm: GSA rejects logins without Xcode's client identity (-20970, from 12-25; #3629)
++        for (name, value) in crate::auth::anisette_data::XCODE_GSA_HEADERS {
++            gsa_headers.insert(name, HeaderValue::from_static(value));
++        }
+ 
+         let header = RequestHeader {
+             version: "1.0.1".to_string(),
+diff --git a/crates/plume_core/src/auth/account/token.rs b/crates/plume_core/src/auth/account/token.rs
+index b4e8b99..b503d5a 100644
+--- a/crates/plume_core/src/auth/account/token.rs
++++ b/crates/plume_core/src/auth/account/token.rs
+@@ -41,6 +41,10 @@ impl Account {
+             "X-MMe-Client-Info",
+             HeaderValue::from_str(&valid_anisette.get_header("x-mme-client-info")?).unwrap(),
+         );
++        // S2Arm: GSA rejects requests without Xcode's client identity (#3629)
++        for (name, value) in crate::auth::anisette_data::XCODE_GSA_HEADERS {
++            gsa_headers.insert(name, HeaderValue::from_static(value));
++        }
+ 
+         let header = RequestHeader {
+             version: "1.0.1".to_string(),
+diff --git a/crates/plume_core/src/auth/account/two_factor_auth.rs b/crates/plume_core/src/auth/account/two_factor_auth.rs
+index 6794c6b..a367ea3 100644
+--- a/crates/plume_core/src/auth/account/two_factor_auth.rs
++++ b/crates/plume_core/src/auth/account/two_factor_auth.rs
+@@ -144,6 +144,13 @@ impl Account {
+                 HeaderValue::from_str(&v).unwrap(),
+             );
+         }
++        // S2Arm: GSA rejects calls without Xcode's client identity (#3629)
++        for (name, value) in crate::auth::anisette_data::XCODE_GSA_HEADERS {
++            headers.insert(
++                HeaderName::from_bytes(name.as_bytes()).unwrap(),
++                HeaderValue::from_static(value),
++            );
++        }
+         if !sms {
+             headers.insert("Content-Type", HeaderValue::from_static("text/x-xml-plist"));
+             headers.insert("Accept", HeaderValue::from_static("text/x-xml-plist"));
+diff --git a/crates/plume_core/src/auth/anisette_data.rs b/crates/plume_core/src/auth/anisette_data.rs
+index 7639966..64694c0 100644
+--- a/crates/plume_core/src/auth/anisette_data.rs
++++ b/crates/plume_core/src/auth/anisette_data.rs
+@@ -83,6 +83,13 @@ impl AnisetteData {
+     }
+ 
+     pub fn to_plist(&self, cpd: bool, client_info: bool, app_info: bool) -> plist::Dictionary {
++        // S2Arm: the cpd sent in GsService2 request bodies is Xcode's own field set (#3629): Apple checks it against the
++        // Xcode client identity. The anisette server's extra fields (MD-RINFO from another identity, MD-LU, client time,
++        // timezone, locale, SRL-NO, client info) are not part of Xcode's cpd and must not be sent (stale MD-RINFO with
++        // correct headers gives SRP -22405).
++        if cpd {
++            return self.xcode_cpd();
++        }
+         let mut plist = plist::Dictionary::new();
+         for (key, value) in self.generate_headers(cpd, client_info, app_info).iter() {
+             plist.insert(key.to_owned(), plist::Value::String(value.to_owned()));
+@@ -91,6 +98,29 @@ impl AnisetteData {
+         plist
+     }
+ 
++    /// S2Arm: client-provided data as Xcode sends it (#3629): bootstrap / icscrec / pbe / prkgen / svct + capp, `loc`
++    /// en_US, plus the anisette Device-Id / MD / MD-M. Field set and values copied from a working Xcode login.
++    fn xcode_cpd(&self) -> plist::Dictionary {
++        let mut cpd = plist::Dictionary::new();
++        for key in ["X-Mme-Device-Id", "X-Apple-I-MD", "X-Apple-I-MD-M"] {
++            if let Some((_, value)) = self.base_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
++                cpd.insert(key.to_owned(), plist::Value::String(value.to_owned()));
++            }
++        }
++        for (key, value) in [
++            ("bootstrap", "true"),
++            ("icscrec", "true"),
++            ("loc", "en_US"),
++            ("pbe", "false"),
++            ("prkgen", "true"),
++            ("svct", "iCloud"),
++            ("capp", "Xcode"),
++        ] {
++            cpd.insert(key.to_owned(), plist::Value::String(value.to_owned()));
++        }
++        cpd
++    }
++
+     pub fn get_header(&self, header: &str) -> Result<String, Error> {
+         self.generate_headers(true, true, true)
+             .into_iter()
+@@ -102,4 +132,4 @@ impl AnisetteData {
+ 
+ 
+ // S2Arm: the machine identity (one source for provisioning and every request to Apple) lives in omnisette::identity
+-pub use omnisette::identity::{apple_client_info, apple_user_agent};
++pub use omnisette::identity::{apple_client_info, apple_user_agent, XCODE_GSA_HEADERS};

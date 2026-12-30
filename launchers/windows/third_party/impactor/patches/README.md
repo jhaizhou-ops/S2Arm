@@ -283,3 +283,29 @@ Mac 用固定编译目录），没有重做可重复性核对。
 
 s2a11（不叫 s2a10：`impactor-v2.7.3-s2a10` 标签 12-21 已发过一版只含 0001～0010 的产物，main 从未换上，同名会下到那份、哈希对不上）：补齐 s2a9 漏编的 0010（本机 provider 不静默吞错）/ 0012（死源不持久化），加 0013（-29004 删开通状态重开通重试）、0014（开通状态按源自报身份分开）。
 Mac（Mac 实机，固定目标目录）与 Windows（Windows 实机，`--src` / `--vendor` 离线）编前 9 支补丁检查程序（新增 `source_state_check`）全过；各只编了一次，没有重做可重复性核对。
+
+## 0015-xcode-gsa-client-headers.patch
+
+- 现象（#3551 / #3575 / #3627，#3416 的后续）：12-25 起 Apple ID 登录输完邮箱密码立刻报 SRP -20970
+  「Your account information was entered incorrectly」，换账号、确认密码正确、清 anisette 状态都一样，到不了验证码；Mac / Windows 都有。
+- 原因：Apple 的 GsService2 自 12-25 起对不带应用身份（Xcode）的登录请求一律回 -20970，与账号密码无关。
+  #3629 的本机中转实测：补 5 个 Xcode 头并让 `cpd` 按 Xcode 精简、且在带新头的情况下重新开通 anisette 状态后，
+  SRP init `hsc=200 ec=0`、complete `hsc=200 ec=0`，随后 `S2A_LOGIN_OK`。
+- 改法：
+  1. `3rdparty/omnisette/src/identity.rs`：`XCODE_GSA_HEADERS` 5 个头（`X-Apple-Client-App-Name: Xcode`、
+     `X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode`、`X-Xcode-Version: 27.0 (27A5218g)`、
+     `X-Apple-App-Info: com.apple.gs.xcode.auth`、`X-Apple-I-SRL-NO: C02000000000`）；`identity_tag()` 纳入
+     `PROVISIONING_FORMAT`（`xcode-gsa-1`），旧 state 不再沿用、自动重新开通。
+  2. `3rdparty/omnisette/src/remote_anisette_v3.rs` `build_apple_request`：开通 lookup / start / finish 带这 5 个头。
+  3. `crates/plume_core/src/auth/anisette_data.rs`：`to_plist(cpd=true)` 只产出 Xcode 的 cpd 字段：
+     `bootstrap/icscrec/pbe/prkgen/svct` + `capp=Xcode`、`loc=en_US` + `X-Mme-Device-Id`/`X-Apple-I-MD`/`X-Apple-I-MD-M`；
+     去掉 `X-Apple-I-MD-RINFO`、`X-Apple-I-MD-LU`、`X-Apple-I-SRL-NO`、`X-Apple-I-Client-Time`、`X-Apple-I-TimeZone`、
+     `X-Apple-Locale`、`X-Mme-Client-Info`（旧 MD-RINFO 与开通身份不一致时 SRP complete 报 -22405）。
+  4. `crates/plume_core/src/auth/account/{login,token,two_factor_auth}.rs`：发往 gsa.apple.com 的请求带这 5 个头。
+- 检查：`check/xcode_gsa_check.rs`（10 项）：5 个头的名字与值、cpd 字段集合（不含旧字段）、四个入口源码都引用
+  `XCODE_GSA_HEADERS`、状态指纹带协议版本。
+- 本机实测（macOS 27.2.1，Mac15,6，默认源 mac-ani，假邮箱、全新数据目录）：旧二进制 init 即 -20970；新二进制
+  带齐 5 头与精简 cpd，走到 GSA 账号查询并回 `ec=-1 hsc=500 Unexpected response from IDMS Server`（假邮箱账号不存在，
+  说明格式检查已过）。macOS 0.8.6 + 本补丁真账号登录成功：18:19–18:20 日志 `S2A_SRP_PROTOCOL s2k` → 设备验证码 →
+  `S2A_SRP_PROTOCOL s2k` → `Successfully logged in and account saved.`（同机同源修复前同一账号为 SRP -20970）。
+- 未做：Windows / Linux 重编与真机验证、`BUILT_PATCHES` / `BUNDLED` / `OWN_BUILD` 登记（由维护方重编后更新）。
