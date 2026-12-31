@@ -22,7 +22,7 @@ final class LauncherStyleTests: XCTestCase {
     func testViewsUseThemeColorsRadiiAndIconSizes() throws {
         let drawings: Set<String> = ["LauncherTheme.swift", "LauncherPalette.swift", "Typography.swift", "HomeBackdrop.swift", "AmbientLight.swift", "InputSettingsSheet.swift",
                                      "ControllerIcon.swift", "ControllerColorSimulator.swift", "ControllerFaceButton.swift"]
-        let raw = try NSRegularExpression(pattern: #"\.foregroundStyle\(\.(orange|yellow|green|red)\)|Color\.(orange|yellow|green|red)\b|cornerRadius: ([5-9]|[1-9][0-9])\b|\.system\(size: [0-9]+[,)]|(foregroundStyle|background|fill|strokeBorder)\((Color)?\.white\.opacity"#)
+        let raw = try NSRegularExpression(pattern: #"\.foregroundStyle\(\.(orange|yellow|green|red|blue|purple|pink|mint|teal|indigo|cyan|brown)\)|Color\.(orange|yellow|green|red|blue|purple|pink|mint|teal|indigo|cyan|brown)\b|Color\((red|hue|white):|cornerRadius: ([5-9]|[1-9][0-9])\b|\.system\(size: [0-9]+[,)]|(foregroundStyle|background|fill|strokeBorder)\((Color)?\.white\.opacity"#)
         let bad = try lines(in: ["frontend/Sources"], except: drawings) {
             raw.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil
         }
@@ -81,6 +81,13 @@ final class LauncherStyleTests: XCTestCase {
             let bad = try lines(in: ["frontend/Sources/NX2Apple"], except: except) { raw.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
             XCTAssertEqual(bad, [], advice)
         }
+    }
+
+    /// 非 plain 设置行有统一最小高，副标 / 状态切换时不跳动；按钮图标与字级保持 1:1 比例
+    func testCardRowMinHeightAndButtonIconRatio() {
+        XCTAssertGreaterThanOrEqual(LauncherTheme.Metrics.cardRowMinHeight, LauncherTheme.Metrics.controlHeight)
+        XCTAssertEqual(LauncherTheme.buttonSpec(.regular).iconSize, LauncherTheme.IconSize.button)
+        XCTAssertEqual(LauncherTheme.buttonSpec(.compact).iconSize, 12 + LauncherTextSize.current.icon)
     }
 
     /// 选单的行：指到才垫底色；手柄停在某一行时，鼠标还压着的那一行不亮；删除的流光框用它自己的红色

@@ -136,7 +136,7 @@ extension View {
     /// 选项右边的按钮：上下走到这一列先停在选项（`id`）上，往右才到这颗
     package func controllerRowLead(_ id: String) -> some View { environment(\.padRowLead, id) }
     /// 整行能点的勾选项：手柄和键盘的框都只圈左边的 `LauncherCheckmark`。`line` 是勾选框所在那一行的高，不给就是整行居中
-    package func controllerRingOnCheckmark(size: CGFloat = 16, line: CGFloat? = nil) -> some View {
+    package func controllerRingOnCheckmark(size: CGFloat = 16, line: CGFloat? = 20) -> some View {
         controllerRingRadius(LauncherTheme.Focus.checkboxRadius, outset: LauncherTheme.Focus.checkboxOutset)
             .environment(\.padRingBox, PadRingBox(size: size, line: line))
     }

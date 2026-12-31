@@ -4908,6 +4908,11 @@
   "存档没有恢复成功": "La sauvegarde n’a pas été restaurée",
   "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。": "Cette sauvegarde ne peut être restaurée que sur l’appareil d’origine. Choisissez une autre sauvegarde, ou choisissez cet appareil et recommencez.",
   "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。": "N’ouvrez pas encore ce jeu sur l’appareil. Reconnectez-le, gardez-le déverrouillé et relancez la restauration.",
-  "设备上的存档没有变：重新连上、保持解锁，再恢复一次。": "La sauvegarde sur l’appareil n’a pas changé. Reconnectez-le, gardez-le déverrouillé et relancez la restauration."
+  "设备上的存档没有变：重新连上、保持解锁，再恢复一次。": "La sauvegarde sur l’appareil n’a pas changé. Reconnectez-le, gardez-le déverrouillé et relancez la restauration.",
+  "删除玩家存档": "Suppression des sauvegardes du joueur",
+  "玩家标识无效，无法删除存档。": "Identifiant de joueur invalide. Impossible de supprimer les sauvegardes.",
+  "删除玩家存档时遇到问题：{0}": "Problème lors de la suppression des sauvegardes du joueur : {0}",
+  "删除玩家存档失败。请检查目录、权限和存档完整性后重试。": "Impossible de supprimer les sauvegardes du joueur. Vérifiez le dossier, les autorisations et l’intégrité des sauvegardes, puis réessayez.",
+  "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。": "Le premier joueur utilise aussi cet identifiant de sauvegarde. Vérifiez d’abord à qui elle appartient avant de la supprimer."
  }
 }

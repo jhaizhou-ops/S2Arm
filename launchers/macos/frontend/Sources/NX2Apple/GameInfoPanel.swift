@@ -59,7 +59,7 @@ struct GameArtwork: View {
 /// 很淡、两边都化开的一道斜光：看得出在动就好，不抢字标
 private struct ArtworkFetchSweep: View {
     @MainActor private static let light: CGImage? = {
-        let tint = Color(red: 0.55, green: 0.70, blue: 1)
+        let tint = LauncherPalette.artworkSweep
         let band = LinearGradient(stops: [(0.0, 0.0), (0.2, 0.012), (0.4, 0.05), (0.55, 0.085), (0.68, 0.05), (0.82, 0.012), (1, 0)].map { .init(color: tint.opacity($0.1), location: $0.0) },
                                   startPoint: .leading, endPoint: .trailing)
         return ImageRenderer(content: band.frame(width: 170, height: 420).rotationEffect(.degrees(20)).frame(width: 256, height: 256).clipped()).cgImage

@@ -908,6 +908,7 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         let before = UserDefaults.standard.array(forKey: LocalPlayers.listKey), was = UserDefaults.standard.string(forKey: LocalPlayers.currentKey)
         defer { UserDefaults.standard.set(before, forKey: LocalPlayers.listKey); UserDefaults.standard.set(was, forKey: LocalPlayers.currentKey) }
         let extra = try store.add("示例玩家")
+        store.select("")
         var closed = 0
         try await show("R12-land", fixture, act: { window in
             closed = 0

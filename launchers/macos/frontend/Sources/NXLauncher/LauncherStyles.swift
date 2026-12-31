@@ -339,7 +339,11 @@ package struct LauncherCheckboxStyle: ToggleStyle {
     package init() {}
     package func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
-            HStack(spacing: LauncherTheme.Space.small) { LauncherCheckmark(configuration.isOn); configuration.label }.contentShape(Rectangle())
+            HStack(alignment: .top, spacing: LauncherTheme.Space.small) {
+                LauncherCheckmark(configuration.isOn).padding(.top, 2)
+                configuration.label
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.launcherSteady).launcherHandCursor()
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox) }

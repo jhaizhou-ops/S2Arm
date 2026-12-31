@@ -28,7 +28,7 @@ import save_formats
 import layout
 import layout as _lay   # external_archive 里有同名局部变量 layout（存档结构），那里用这个别名
 
-OPERATIONS = {"saveStatus", "saveBackup", "saveInspect", "saveRestore", "savePrevious", "saveRestorePrevious", "saveDiscardSeed", "saveList", "saveDelete", "saveKeep"}
+OPERATIONS = {"saveStatus", "saveBackup", "saveInspect", "saveRestore", "savePrevious", "saveRestorePrevious", "saveDiscardSeed", "saveList", "saveDelete", "saveDeletePlayer", "saveKeep"}
 TREES = ("bis/user/save", "bis/system/save")
 PROFILE = "system/Profiles.json"
 SAVE_INDEX = "bis/system/save/8000000000000000/0/imkvdb.arc"
@@ -625,7 +625,10 @@ def journal_paths(c, game, record):
     transaction = safe_path(layout.root_of(c, game["id"]), transactions / token)
     previous = safe_path(layout.root_of(c, game["id"]), backups / token)
     owner = safe_path(layout.root_of(c, game["id"]), transaction / "owner.json")
-    if json_object(owner.read_bytes()) != dict(schema=1, gameId=game["id"], transaction=token):
+    expected_owner = dict(schema=1, gameId=game["id"], transaction=token)
+    if record.get("discardOriginal") is True:
+        expected_owner["discardOriginal"] = True
+    if json_object(owner.read_bytes()) != expected_owner:
         raise ValueError("transaction owner mismatch")
     return root, transaction, previous
 
@@ -670,6 +673,9 @@ def recover_once(c, game):
         if record["phase"] == "committed":
             if not root.is_dir():
                 raise ValueError("committed save root missing")
+            if record.get("discardOriginal") is True and previous.exists():
+                layout.remove_tree(previous)
+                fsync_dir(previous.parent)
         elif old.exists():
             if root.exists():
                 if new.exists():
@@ -1412,3 +1418,149 @@ def restore(c):
             # The previous archive and original directory are intentionally kept.
             if not committed and not any(previous.iterdir()):
                 previous.rmdir()
+
+
+
+def _pruned_save_index(data, removed):
+    """只从已验证的提交索引删指定编号；保留其余记录的原始字节。"""
+    size = 12 + 0x80
+    entries = [data[offset : offset + size] for offset in range(12, len(data), size)]
+    kept = [entry for entry in entries if f"{struct.unpack_from('<Q', entry, 12 + 0x40)[0]:016x}" not in removed]
+    return struct.pack("<4sII", b"IMKV", 0, len(kept)) + b"".join(kept)
+
+
+def _delete_player_internal(c, game, root, transactions, backups, uid):
+    if not root.is_dir():
+        return 0, False
+    files, dirs = scan(c, root)
+    if not any(name.startswith("bis/user/save/") for name in (*files, *dirs)):
+        return 0, False
+    if SAVE_INDEX not in files or files[SAVE_INDEX][2] > MAX_MANIFEST:
+        raise ValueError("invalid committed save index")
+    data = (root / SAVE_INDEX).read_bytes()
+    entries = save_entries(lambda _: data, files, dirs)
+    removed = {entry["saveId"] for entry in entries if entry["type"] == "account" and entry["userId"] == uid}
+    has_device = any(entry["type"] == "device" for entry in entries)
+    if not removed:
+        return 0, has_device
+    rebuilt = _pruned_save_index(data, removed)
+    token = uuid.uuid4().hex
+    transaction, previous = transactions / token, backups / token
+    new, old = transaction / "new", previous / "data"
+    journal = transactions / (game["id"] + ".json")
+    owner = dict(schema=1, gameId=game["id"], transaction=token, discardOriginal=True)
+    record = owner | dict(hadOriginal=True, phase="prepared")
+    try:
+        make_dirs(transaction, exist_ok=False)
+        atomic(transaction / "owner.json", owner)
+        make_dirs(previous, exist_ok=False)
+        copy_tree(c, root, new)
+        for sid in removed:
+            layout.remove_tree(new / "bis/user/save" / sid)
+        # /1 是未提交的工作副本，不能据它判断归属。提交删后的 /0 同时作为新的工作副本。
+        for slot in ("0", "1"):
+            path = new / "bis/system/save/8000000000000000" / slot / "imkvdb.arc"
+            if slot == "0" or path.is_file():
+                with path.open("wb") as stream:
+                    stream.write(rebuilt)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+        for stem in ("savedata-state", "savedata-problem"):
+            (new / f"{stem}-{uid}.txt").unlink(missing_ok=True)
+        for parent, _dirs, _files in os.walk(new, topdown=False):
+            fsync_dir(parent)
+        sync_parents(transaction, layout.root_of(c, game["id"]))
+        sync_parents(previous, layout.root_of(c, game["id"]))
+        if scan(c, root) != (files, dirs):
+            raise ValueError("save changed while preparing player deletion")
+        atomic(journal, record)
+        fsync_dir(transactions)
+        c.check()
+        os.rename(root, old)
+        fsync_dir(previous)
+        fsync_dir(root.parent)
+        os.rename(new, root)
+        fsync_dir(root.parent)
+        fsync_dir(transaction)
+        atomic(journal, record | dict(phase="committed"))
+        fsync_dir(transactions)
+        recover(c, game)  # 永久删除原数据后才算完成；中断时沿用存档事务恢复。
+        return len(removed), has_device
+    except BaseException:
+        if journal.exists():
+            recover(c, game)
+        raise
+    finally:
+        if not journal.exists():
+            if transaction.exists():
+                layout.remove_tree(transaction)
+            if previous.is_dir() and not any(previous.iterdir()):
+                previous.rmdir()
+
+
+def _delete_player_portable(c, folder, snapshot, keep_device_only):
+    if snapshot is None:
+        return False
+    files, dirs = snapshot
+    if scan(c, folder) != snapshot:
+        raise ValueError("portable save changed while preparing player deletion")
+    changed = False
+    for name in files:
+        top = name.split("/", 1)[0]
+        if name.lower().endswith(".s2asave") or top == "save_device" or (keep_device_only and top == "save"):
+            continue
+        c.check()
+        (folder / name).unlink()
+        changed = True
+    for name in sorted(dirs, key=lambda value: value.count("/"), reverse=True):
+        path = folder / name
+        if not any(path.iterdir()):
+            path.rmdir()
+    if not any(folder.iterdir()):
+        folder.rmdir()
+    return changed
+
+
+def delete_player(c):
+    """删除指定玩家在本库的账号存档及其原生存档位置，保留其他玩家、设备存档、备份。"""
+    player = requested_player(c.r)
+    if not player or player["user"] in (FIRST_PLAYER, DEFAULT_USER):
+        fail(c, "玩家标识无效，无法删除存档。", "player_uid")
+    uid = player["user"]
+    deleted_games, deleted_saves = 0, 0
+    c.begin("删除玩家存档")
+    with c.lock("execution"), c.lock():
+        games = c.catalog().get("games") or []
+        for game in games:
+            state, location = layout.state(c, game["id"])
+            if state == "offline":
+                raise Failure(f"这款游戏所在的存放位置没连上（{location}）：插上那块盘再试。", code="job_failed")
+            if state == "ok" and player_user(c, game, {"user": FIRST_PLAYER}) == uid:
+                fail(c, "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。", "player_uid_conflict")
+        for game in games:
+            if layout.state(c, game["id"])[0] != "ok":
+                continue
+            recover(c, game)
+            root, transactions, backups = locations(c, game)
+            try:
+                folder = safe_path(layout.root_of(c, game["id"]), layout.path(c, game["id"], player["folder"], create=False))
+                # 先确认外部存档没有另一个玩家的标识，再开始修改本款内部存档。
+                portable_snapshot = None
+                owner = None
+                if folder.exists():
+                    portable_snapshot = scan(c, folder)
+                    owner = folder_user(folder, int(game["id"], 16))
+                    if owner and owner != uid:
+                        raise ValueError("portable save belongs to another player")
+                removed, has_device = _delete_player_internal(c, game, root, transactions, backups, uid)
+                portable = _delete_player_portable(c, folder, portable_snapshot, has_device and owner is None and removed == 0)
+                if root.is_dir():
+                    for stem in ("savedata-state", "savedata-problem"):
+                        safe_path(root, root / f"{stem}-{uid}.txt").unlink(missing_ok=True)
+                deleted_saves += removed
+                if removed or portable:
+                    deleted_games += 1
+            except (OSError, ValueError) as error:
+                report(c, f"删除玩家存档时遇到问题：{error}", "player_delete", "warning")
+                fail(c, "删除玩家存档失败。请检查目录、权限和存档完整性后重试。", "player_delete")
+    return dict(deletedGames=deleted_games, deletedSaves=deleted_saves)

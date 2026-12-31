@@ -595,7 +595,7 @@ private struct WaitingRow: View {
             HStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(playerLights(number)[i] ? Color(red: 0x7b / 255, green: 0xe0 / 255, blue: 0x1e / 255) : Color(red: 0x5a / 255, green: 0x57 / 255, blue: 0x53 / 255))
+                        .fill(playerLights(number)[i] ? LauncherPalette.playerLedOn : LauncherPalette.playerLedOff)
                         .frame(width: 8, height: 8)
                 }
             }
@@ -649,8 +649,8 @@ private struct PlayerRow: View {
     var reserve: CGFloat = 0   // 最右边留给盖在行上的小钮（四键布局）
     var interactive = false
 
-    private static let ledOn = Color(red: 0x7b / 255, green: 0xe0 / 255, blue: 0x1e / 255)
-    private static let ledOff = Color(red: 0x5a / 255, green: 0x57 / 255, blue: 0x53 / 255)
+    private static let ledOn = LauncherPalette.playerLedOn
+    private static let ledOff = LauncherPalette.playerLedOff
 
     var body: some View {
         HStack(spacing: 8) {

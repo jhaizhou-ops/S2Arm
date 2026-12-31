@@ -57,8 +57,8 @@ package struct LauncherWindowMaterial: View {
         } else {
             GeometryReader { g in
                 let r = max(g.size.width, g.size.height)
-                RadialGradient(colors: [Color(red: 0.13, green: 0.21, blue: 0.38), .clear], center: .init(x: 0.85, y: 0), startRadius: 0, endRadius: r * 0.9)
-                RadialGradient(colors: [Color(red: 0.08, green: 0.13, blue: 0.26), .clear], center: .init(x: 0, y: 1), startRadius: 0, endRadius: r * 0.8)
+                RadialGradient(colors: [LauncherPalette.ambientGlowTop, .clear], center: .init(x: 0.85, y: 0), startRadius: 0, endRadius: r * 0.9)
+                RadialGradient(colors: [LauncherPalette.ambientGlowBottom, .clear], center: .init(x: 0, y: 1), startRadius: 0, endRadius: r * 0.8)
             }
             .background(LauncherPalette.background)
         }

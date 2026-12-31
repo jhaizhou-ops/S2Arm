@@ -162,7 +162,7 @@ struct LauncherView: View {
                         .transition(pageTransition)
                         .zIndex(1)
                 } else if model.games.isEmpty && !model.libraryLoaded {
-                    loadingLibrary
+                    libraryDrop(loadingLibrary)
                         .transition(pageTransition)
                         .zIndex(1)
                 } else if model.showsWelcome {
@@ -553,7 +553,7 @@ struct LauncherView: View {
                 HStack(spacing: 4) {   // 圆图标都在这一组，排在最右；上面的胶囊一件作业一颗
                     TaskToolbarButton(model: model, title: loc.t("task.title"))   // 最左边，每一页都在
                     if !restartIsCapsule { updateButton }
-                    PlayerToolbarButton(loc: loc)   // 标题栏另起视图树，显式传入本地化对象。
+                    PlayerToolbarButton(loc: loc, playing: model.playBusy, deleteSaves: { player in _ = try await model.saveJob("saveDeletePlayer", gameID: "", extra: ["player": ["user": player.serviceUser, "name": player.name, "folder": player.folder]]) }, explainError: { model.explain($0) })   // 标题栏另起视图树，显式传入本地化对象。
                     ControllerToolbarButton(controller: model.controller, show: $showController,
                                             lang: loc.lang.code)
                     messagesButton
