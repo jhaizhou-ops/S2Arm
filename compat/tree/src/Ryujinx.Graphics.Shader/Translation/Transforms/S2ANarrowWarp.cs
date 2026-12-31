@@ -68,7 +68,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
         public static bool IsExchange(Operation operation)
         {
             return operation.Inst is Instruction.Shuffle or Instruction.ShuffleDown or Instruction.ShuffleUp or Instruction.ShuffleXor
-                or Instruction.Ballot or Instruction.VoteAll or Instruction.VoteAny or Instruction.VoteAllEqual or Instruction.SubgroupBarrier;
+                or Instruction.Ballot or Instruction.VoteAll or Instruction.VoteAny or Instruction.VoteAllEqual
+                or Instruction.SubgroupBarrier or Instruction.SubgroupReduce;
         }
 
         private static bool IsLaneIdentity(Operation operation)
@@ -408,6 +409,28 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
                     Operand b = Ballot(operation.GetSource(0));
                     result = Emit(Instruction.LogicalOr, Emit(Instruction.CompareEqual, b, ActiveMask()), Emit(Instruction.CompareEqual, b, Const(0)));
                     break;
+                case Instruction.SubgroupReduce:
+                    {
+                        Instruction reduceOp = (Instruction)operation.Index;
+                        int id = Memory(resourceManager);
+                        ops.Add(new Operation(Instruction.Barrier, (Operand)null));
+                        ops.Add(new Operation(Instruction.Store, StorageKind.SharedMemory, null, Const(id), flat, operation.GetSource(0)));
+                        ops.Add(new Operation(Instruction.Barrier, (Operand)null));
+                        Operand acc = Local();
+                        ops.Add(new Operation(Instruction.Load, StorageKind.SharedMemory, acc, Const(id), warpBase));
+                        Operand count = (threads & 31) != 0 ? Emit(Instruction.Subtract, Const(threads), warpBase) : null;
+
+                        for (int l = 1; l < 32; l++)
+                        {
+                            Operand v = Local();
+                            ops.Add(new Operation(Instruction.Load, StorageKind.SharedMemory, v, Const(id), Emit(Instruction.BitwiseOr, warpBase, Const(l))));
+                            Operand combined = Emit(reduceOp, acc, v);
+                            acc = count == null ? combined : Emit(Instruction.ConditionalSelect, Emit(Instruction.CompareGreaterOrEqual, count, Const(l + 1)), combined, acc);
+                        }
+
+                        result = acc;
+                        break;
+                    }
                 default: // SubgroupBarrier：warp 跨两个子组，换成工作组屏障
                     ops.Add(new Operation(Instruction.Barrier, (Operand)null));
                     result = null;
