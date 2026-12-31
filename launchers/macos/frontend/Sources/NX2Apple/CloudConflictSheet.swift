@@ -70,7 +70,7 @@ struct CloudConflictSheet: View {
                 Spacer()
                 Button(loc.t("s2arm.cloud.conflict.later"), icon: "xmark") { done(nil) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(loc.t("s2arm.cloud.conflict.use"), icon: "checkmark.circle") { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
+                Button(loc.t("s2arm.cloud.conflict.use"), icon: LauncherIcon.done) { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerID("cloud.conflict.use")
             }
         }

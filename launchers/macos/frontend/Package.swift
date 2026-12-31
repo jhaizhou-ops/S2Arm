@@ -9,6 +9,9 @@ if !FileManager.default.fileExists(atPath: Context.packageDirectory + "/" + spar
     fatalError("缺 launchers/macos/frontend/\(sparkleZip)：先在仓库根目录跑 python3 launchers/macos/sparkle_vendor.py（按钉死的校验值备 Sparkle，本机缓存有就拷）")
 }
 
+// 预载目录单独提交；空目录分支没有许可目录。
+let inGameExcludes = ["amiibo.json"] + (FileManager.default.fileExists(atPath: Context.packageDirectory + "/Sources/InGameUI/LICENSES") ? ["LICENSES"] : [])
+
 // NX2Apple 前端快照（来源、取用与改动见 UPSTREAM.md）。分层同上游 ARCHITECTURE.md：
 // NXCore（Foundation）→ NXModel（NXCore）→ NXLauncher（视图与样式）→ NX2AppleUI（上游 app target 里依赖 app 类型的视图，换成 S2Arm 适配层类型）。
 // 上游各 target 之间用 package 访问级别；对外（launchers/macos 的 S2ArmApple）只露 NX2AppleUI 的 public 入口。
@@ -17,6 +20,7 @@ let package = Package(
     name: "NX2AppleFrontend",
     platforms: [.macOS(.v13)],
     products: [.library(name: "NX2AppleUI", targets: ["NX2AppleUI"]),
+               .library(name: "InGameUI", targets: ["InGameUI"]),
                // 测试进程固定界面语言（Tests/TestLanguage/test_language.m）：本包与 launchers/macos 的每个测试目标都依赖它，测试结果不随跑测试那台机器的系统语言变
                .library(name: "TestLanguage", targets: ["TestLanguage"]),
                // 单测读像素（Tests/TestPixels）：本包与 launchers/macos 的界面测试目标共用，不逐像素调 colorAt
@@ -29,6 +33,8 @@ let package = Package(
         .target(name: "NXCore", path: "Sources/NXCore"),
         .target(name: "NXModel", dependencies: ["NXCore"], path: "Sources/NXModel"),
         .target(name: "NXLauncher", dependencies: ["NXModel", "NXCore"], path: "Sources/NXLauncher"),
+        // 游戏窗口里的面板（金手指、amiibo）：成品由 launchers/macos/ingame_ui.sh 编成宿主装载的库，这里只为跑单测
+        .target(name: "InGameUI", dependencies: ["NXLauncher"], path: "Sources/InGameUI", exclude: inGameExcludes),
         .target(name: "NX2AppleUI",
                 dependencies: ["NXLauncher", "NXModel", "NXCore", "LauncherPadBridge", .product(name: "S2ArmAppleAdapter", package: "adapter"),
                                .product(name: "SaveSync", package: "SaveSync"), "Sparkle"],
@@ -43,6 +49,7 @@ let package = Package(
         .testTarget(name: "NXCoreTests", dependencies: ["NXCore", "TestLanguage"], path: "Tests/NXCoreTests"),
         .target(name: "TestPixels", path: "Tests/TestPixels"),
         .testTarget(name: "NXLauncherTests", dependencies: ["NXLauncher", "NX2AppleUI", "TestLanguage", "TestPixels"], path: "Tests/NXLauncherTests"),
+        .testTarget(name: "InGameUITests", dependencies: ["InGameUI", "NXLauncher", "TestLanguage", "TestPixels"], path: "Tests/InGameUITests"),
     ],
     swiftLanguageModes: [.v5]
 )

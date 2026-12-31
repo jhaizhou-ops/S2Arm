@@ -50,7 +50,7 @@ package enum LauncherDropdownLayout {
     /// 折行以后比只有一行多出来的高度。界面用的字体比系统字体宽一点，字宽多留 3%
     fileprivate static func more(_ text: String, size: CGFloat, width: CGFloat) -> CGFloat {
         guard !text.isEmpty, width > 0 else { return 0 }
-        let font = NSFont.systemFont(ofSize: size, weight: .semibold), line = ceil(font.ascender - font.descender + font.leading)
+        let font = NSFont.systemFont(ofSize: LauncherTextSize.current.text(size), weight: .semibold), line = ceil(font.ascender - font.descender + font.leading)
         let height = (text as NSString).boundingRect(with: CGSize(width: width / 1.03, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], attributes: [.font: font]).height
         return max(0, (height / line).rounded() - 1) * (line + 2)
     }
@@ -96,7 +96,7 @@ extension LauncherDropdownLayout {
     /// 同 wrapped，紧凑的行：字小一号，右边还有大小
     package static func compactWrapped(_ options: [(value: String, label: String)], marks: [String: LauncherDropdownMark], width: CGFloat) -> CGFloat {
         options.reduce(0) { sum, o in
-            let mark = marks[o.value], end = o.value.hasPrefix("__") ? 16 : ceil(((mark?.trailing ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width)
+            let mark = marks[o.value], end = o.value.hasPrefix("__") ? 16 : ceil(((mark?.trailing ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: LauncherTextSize.current.text(12))]).width)
             let name = o.label + (mark.map { $0.warning.isEmpty ? "" : " · " + $0.warning } ?? "")
             return sum + more(name, size: 12, width: width - padding * 2 - 16 - 14 - 6 * 3 - 8 - (mark?.icon == nil ? 0 : 20) - end)
         }

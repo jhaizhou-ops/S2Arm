@@ -288,6 +288,8 @@ package enum LauncherTheme {
         package static let hover = Color.white.opacity(0.11)
         /// 按下、选中
         package static let active = Color.white.opacity(0.16)
+        /// 指到关着的开关
+        package static let switchHover = Color.white.opacity(0.24)
         /// 带颜色的按钮（停止、删除、收藏）：滑过和按下的底、平常的边都用它自己的颜色
         package static func tintHover(_ tint: Color) -> Color { tint.opacity(0.14) }
         package static func tintActive(_ tint: Color) -> Color { tint.opacity(0.26) }
@@ -668,16 +670,19 @@ package struct LauncherScroll<Content: View>: View {
     package static var edge: CGFloat { 40 }
     let axis: Axis
     let indicators: Bool
+    let bar: Bool
     let content: Content
     /// 每次滚动都会变，只拿来算两边还有没有内容，不触发重画
     private final class Extent { var frame = CGRect.zero, size = CGSize.zero }
     @State private var extent = Extent()
+    @StateObject private var thumb = LauncherScrollThumb()
     @State private var space = UUID()
     @State private var before = false
     @State private var after = false
 
-    package init(_ axis: Axis = .vertical, indicators: Bool = true, @ViewBuilder _ content: () -> Content) {
-        self.axis = axis; self.indicators = indicators; self.content = content()
+    /// `bar`：右边一直看得到的细条（4 宽），画在内容右侧的空白里；系统的滚动条就不出了
+    package init(_ axis: Axis = .vertical, indicators: Bool = true, bar: Bool = false, @ViewBuilder _ content: () -> Content) {
+        self.axis = axis; self.indicators = indicators && !bar; self.bar = bar; self.content = content()
     }
 
     package var body: some View {
@@ -701,6 +706,7 @@ package struct LauncherScroll<Content: View>: View {
                 }
             }
         }
+        .overlay(alignment: .topTrailing) { if bar { LauncherScrollBar(thumb: thumb) } }
     }
 
     private func fade(_ more: Bool, _ from: UnitPoint, _ to: UnitPoint) -> some View {
@@ -717,6 +723,28 @@ package struct LauncherScroll<Content: View>: View {
         let past = axis == .vertical ? frame.maxY - size.height : frame.maxX - size.width
         if before != (start < -1) { before = start < -1 }
         if after != (past > 1) { after = past > 1 }
+        if bar { thumb.set(length: size.height, content: frame.height, offset: -frame.minY) }
+    }
+}
+
+/// 细滚动条的位置：只有它自己跟着重画，滚动区里的内容不用
+@MainActor private final class LauncherScrollThumb: ObservableObject {
+    @Published var y: CGFloat = 0
+    @Published var height: CGFloat = 0
+    func set(length: CGFloat, content: CGFloat, offset: CGFloat) {
+        let track = length - LauncherTheme.Space.small * 2
+        let size = content > length + 1 && track > 0 ? max(24, track * length / content) : 0
+        let top = size > 0 ? LauncherTheme.Space.small + (track - size) * min(1, max(0, offset / (content - length))) : 0
+        if abs(size - height) > 0.25 { height = size }
+        if abs(top - y) > 0.25 { y = top }
+    }
+}
+private struct LauncherScrollBar: View {
+    @ObservedObject var thumb: LauncherScrollThumb
+    var body: some View {
+        Capsule(style: .circular).fill(LauncherTheme.Colors.placeholder.opacity(0.74)).frame(width: 4, height: thumb.height)
+            .padding(.trailing, LauncherTheme.Space.small).offset(y: thumb.y)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

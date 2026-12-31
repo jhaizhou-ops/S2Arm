@@ -183,7 +183,7 @@ struct LocalPlayersPanel: View {
     /// 等新的一行画出来再落焦点。用手柄时移焦点框；用键盘鼠标时光标直接进输入框
     private func land(_ id: String, field: Bool = false) {
         DispatchQueue.main.async {
-            if let pad = padControls as? LauncherPadNavigation, pad.visible { pad.focus(id) } else if field { typing = true }
+            if let pad = padControls as? LauncherPadNavigation, pad.driving { pad.focus(id) } else if field { typing = true }
         }
     }
     private func reload() { players = store.all; current = store.current.uid }

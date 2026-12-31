@@ -141,6 +141,9 @@ final class LauncherPadInputTests: XCTestCase {
         let keyboard = navigation.keyboard!
         XCTAssertTrue(navigation.activeWindow === keyboard.panel)
         try await settledUI(keyboard.panel, navigation)
+        XCTAssertFalse(navigation.visible, "键盘打开时不自己画框")
+        navigation.handle(.confirm)
+        XCTAssertTrue(navigation.visible); XCTAssertEqual(keyboard.value, "old", "第一下只让框出现，不输入")
         navigation.handle(.confirm)
         XCTAssertEqual(keyboard.value, "oldq", "屏幕键盘的 A 必须实际输入当前焦点字母")
         navigation.focus("pad.keyboard.symbols"); navigation.handle(.confirm)

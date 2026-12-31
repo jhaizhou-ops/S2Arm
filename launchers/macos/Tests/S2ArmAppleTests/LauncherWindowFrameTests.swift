@@ -38,6 +38,17 @@ final class LauncherWindowFrameTests: XCTestCase {
         XCTAssertNil(LauncherWindowFrame.fitted(CGRect(x: 0, y: 0, width: 900, height: 600), visibleFrames: []))
     }
 
+    func testFrameSmallerThanDefaultFallsBackToDefault() {
+        let defaultSize = CGSize(width: 1222.4, height: 687.4)
+        XCTAssertNil(LauncherWindowFrame.fitted(CGRect(x: 80, y: 80, width: 1000, height: 700), visibleFrames: [laptop], minSize: defaultSize))
+        XCTAssertNil(LauncherWindowFrame.fitted(CGRect(x: 80, y: 80, width: 1300, height: 600), visibleFrames: [laptop], minSize: defaultSize))
+        XCTAssertNil(LauncherWindowFrame.fitted(CGRect(x: 80, y: 80, width: 900, height: 500), visibleFrames: [laptop], minSize: defaultSize))
+        let rounded = CGRect(x: 80, y: 80, width: 1222, height: 687)
+        XCTAssertEqual(LauncherWindowFrame.fitted(rounded, visibleFrames: [laptop], minSize: defaultSize), rounded)
+        let larger = CGRect(x: 80, y: 80, width: 1363, height: 836)
+        XCTAssertEqual(LauncherWindowFrame.fitted(larger, visibleFrames: [laptop], minSize: defaultSize), larger)
+    }
+
     func testPlacementUsesTopLeftOrigin() {
         XCTAssertEqual(LauncherWindowFrame.topLeft(CGRect(x: 78, y: 282, width: 1000, height: 600), primaryHeight: 982), CGPoint(x: 78, y: 100))
     }

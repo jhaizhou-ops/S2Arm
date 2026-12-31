@@ -63,7 +63,7 @@ package struct LauncherRowIcon: View {
     package init(_ symbol: String, color: Color = LauncherTheme.Colors.secondary) { self.symbol = symbol; self.color = color }
     package var body: some View {
         Group {
-            if symbol == "appletv" { AppleTVGlyph(width: Self.width) } else if symbol == "android" { AndroidGlyph().frame(width: 18, height: 11) } else { Image(systemName: symbol).font(.system(size: 16, weight: .light)) }
+            if symbol == LauncherIcon.appleTV { AppleTVGlyph(width: Self.width) } else if symbol == "android" { AndroidGlyph().frame(width: 18, height: 11) } else if symbol == LauncherIcon.bluetooth { BluetoothGlyph(size: 16) } else { Image(systemName: symbol).font(.system(size: 16, weight: .light)) }
         }
             .foregroundStyle(color)
             .frame(width: Self.width, alignment: .center)

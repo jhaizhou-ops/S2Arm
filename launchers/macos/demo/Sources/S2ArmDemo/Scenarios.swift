@@ -15,7 +15,7 @@ struct Scenario: Identifiable {
 struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
 
 @MainActor enum Scenarios {
-    static let groups = [games, keys, export, sheet, batch, login, console, signing, tv, saves, sgrade, pads, others]
+    static let groups = [games, keys, export, sheet, batch, login, console, signing, tv, saves, sgrade, pads, ingame, others]
     static var all: [Scenario] { groups.flatMap(\.items) }
 
     private static func signedOut(_ d: inout DemoScene) { d.account = ["account": "", "enabled": true] }
@@ -629,5 +629,11 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "space-all", title: "存储总览") { s in s.model.spaceRequest = "fixture"; try await s.press("space.mode.overview") },
         Scenario(id: "update", title: "S2Arm 有新版", figma: "R08-01") { s in s.model.availableUpdate = DemoUpdateDriver.offer; s.model.updatePopup = DemoUpdateDriver.offer.merging(["kind": "update"]) { $1 } },
         Scenario(id: "diag", title: "故障报修", figma: "R07-06") { $0.model.diagUploadFor = "fixture" },
+    ])
+
+    private static let ingame = ScenarioGroup(id: "游戏中面板", items: [
+        Scenario(id: "ingame-cheats", title: "游戏中：金手指面板", figma: "N83") { InGameDemo.shared.openCheats(in: $0) },
+        Scenario(id: "ingame-amiibo", title: "游戏中：amiibo 扫描", figma: "N82") { InGameDemo.shared.openAmiibo(in: $0, waiting: true) },
+        Scenario(id: "ingame-amiibo-idle", title: "游戏中：amiibo（未等待扫描）", figma: "N82") { InGameDemo.shared.openAmiibo(in: $0, waiting: false) },
     ])
 }

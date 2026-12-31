@@ -190,7 +190,7 @@ struct TaskPage: View {
             Image(systemName: "square.stack.3d.up").font(.system(size: LauncherTheme.IconSize.large, weight: .light)).foregroundStyle(LauncherTheme.Colors.secondary).accessibilityHidden(true)
             Text(loc.t("task.empty")).font(LauncherTheme.TypeStyle.panelTitle)
             Text(loc.t("task.empty.note")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { model.openBatchSetup() } label: { Label(loc.t("task.batch"), systemImage: "shippingbox") }
+            Button { model.openBatchSetup() } label: { Label(loc.t("task.batch"), systemImage: LauncherIcon.pack) }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(model.games.isEmpty)
                 .controllerID("tasks.batch").padding(.top, LauncherTheme.Space.small)
         }
@@ -206,7 +206,7 @@ struct TaskPage: View {
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             if pages.count > 1 {
                 LauncherTabs(options: pages.map { ($0.rawValue, loc.t("task.tab." + $0.rawValue)) }, selection: page.rawValue, idPrefix: "tasks.tab.",
-                             symbols: ["pack": "shippingbox", "device": "iphone"],
+                             symbols: ["pack": LauncherIcon.pack, "device": "iphone"],
                              counts: Dictionary(uniqueKeysWithValues: pages.map { p in (p.rawValue, all.filter { $0.page == p }.count) }),
                              alerts: Set(pages.filter { p in all.contains { $0.page == p && $0.state == .failed } }.map(\.rawValue))) { model.showTaskPage(LauncherTask.Page(rawValue: $0) ?? .pack) }
             }
@@ -287,7 +287,7 @@ struct TaskPage: View {
                 .modifier(MainButton(main == .tvos)).controllerID("result.tvos.install")
         }
         if done.contains(.ios), let id = t.gameID {
-            Button { install(id) } label: { Label(loc.t("task.exportButton"), systemImage: "iphone") }
+            Button { install(id) } label: { Label(loc.t("task.exportButton"), systemImage: LauncherIcon.sendToDevice) }
                 .modifier(MainButton(main == .ios)).controllerID("result.ios.install")
         }
     }
@@ -542,7 +542,7 @@ struct TaskToolbarButton: View {
         .launcherTooltip(title, placement: .below).accessibilityLabel(title).accessibilityValue(live > 0 ? "\(live)" : "").controllerID("top.tasks")
     }
     private var icon: some View {
-        Image(systemName: model.taskDone ? "checkmark.circle" : "square.stack.3d.up").modifier(StatusDot(on: model.taskAlert, color: LauncherPalette.danger))
+        Image(systemName: model.taskDone ? LauncherIcon.done : LauncherIcon.tasks).modifier(StatusDot(on: model.taskAlert, color: LauncherPalette.danger))
     }
 
     private struct TaskToolbarStyle: ViewModifier {

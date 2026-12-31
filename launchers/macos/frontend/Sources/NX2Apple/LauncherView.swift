@@ -633,10 +633,10 @@ struct LauncherView: View {
             let title = txt("update.top.restart")
             Group {
                 if pillsCollapsed {
-                    Button { model.restartToUpdate() } label: { Image(systemName: "arrow.down.circle").modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
+                    Button { model.restartToUpdate() } label: { Image(systemName: LauncherIcon.restart).modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
                         .controllerButtonStyle(ConsoleIconButtonStyle(size: 36))
                 } else {
-                    Button { model.restartToUpdate() } label: { Label(title, systemImage: "arrow.clockwise") }
+                    Button { model.restartToUpdate() } label: { Label(title, systemImage: LauncherIcon.restart) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
                 }
             }
@@ -656,7 +656,7 @@ struct LauncherView: View {
 
     private func updateIndicator(_ title: String, dot: Color) -> some View {
         Button { model.showUpdatePopup() } label: {
-            Image(systemName: "arrow.down.circle").overlay(alignment: .topTrailing) {
+            Image(systemName: LauncherIcon.download).overlay(alignment: .topTrailing) {
                 Circle().fill(dot).frame(width: 5, height: 5).offset(x: 5, y: -3)
             }
         }
@@ -672,7 +672,7 @@ struct LauncherView: View {
     /// 下载中：箭头下面一条直的进度条，和别处的进度条同一个样子
     private func downloadIcon(_ fraction: Double?) -> some View {
         VStack(spacing: LauncherTheme.Space.xSmall) {
-            Image(systemName: "arrow.down").font(.system(size: LauncherTheme.IconSize.toolbar, weight: .semibold))
+            Image(systemName: LauncherIcon.download).font(.system(size: LauncherTheme.IconSize.toolbar, weight: .semibold))
             LauncherProgressBar(value: fraction).frame(width: LauncherTheme.IconSize.row)
         }
     }

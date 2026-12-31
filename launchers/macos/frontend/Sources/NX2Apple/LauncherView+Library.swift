@@ -428,7 +428,7 @@ struct HeroUpdateButton: View {
                 .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true)
                 .controllerID("hero.update").accessibilityIdentifier("hero.update.running")
             } else if model.rebuildInsteadOfUpdate(game) {   // 更新弄不完、只有整款重出有用：同一个位置换成「重新出包」，不并排放两颗
-                Button { model.repackWholeGame(game) } label: { HeroFitLabel(title: txt("update.repackButton"), symbol: "shippingbox", dot: true) }
+                Button { model.repackWholeGame(game) } label: { HeroFitLabel(title: txt("update.repackButton"), symbol: LauncherIcon.pack, dot: true) }
                     .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(1).accessibilityLabel(txt("update.repackButton"))
                     .disabled(model.entryBlockKey(game) != nil)
                     .blockHint(model.entryBlockKey(game).map(txt))

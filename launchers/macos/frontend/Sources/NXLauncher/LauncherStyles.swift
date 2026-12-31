@@ -346,14 +346,20 @@ package struct LauncherCheckboxStyle: ToggleStyle {
     }
 }
 
-/// The launcher's switch: a cream track when on, a dim one when off.
+/// The launcher's switch: a cream track when on, a dim one when off. Pointing at an off switch brightens it; an on switch keeps its colour.
 package struct LauncherSwitchStyle: ToggleStyle {
     package init() {}
+    package func makeBody(configuration: Configuration) -> some View { LauncherSwitch(configuration: configuration) }
+}
+
+private struct LauncherSwitch: View {
+    let configuration: ToggleStyleConfiguration
     @Environment(\.isEnabled) private var enabled
-    package func makeBody(configuration: Configuration) -> some View {
+    @State private var hovered = false
+    var body: some View {
         Button { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { configuration.isOn.toggle() } } label: {
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule(style: .circular).fill(configuration.isOn ? LauncherPalette.cream : LauncherTheme.Colors.active)
+                Capsule(style: .circular).fill(configuration.isOn ? LauncherPalette.cream : hovered && enabled ? LauncherTheme.Colors.switchHover : LauncherTheme.Colors.active)
                 Circle().fill(configuration.isOn ? LauncherPalette.floating : LauncherTheme.Colors.text)
                     .padding(3)
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
@@ -363,6 +369,7 @@ package struct LauncherSwitchStyle: ToggleStyle {
         }
         .controllerButtonStyle(.launcherSteady)
         .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.creamOutset)   // 胶囊开关：焦点框也是胶囊，画在外侧（开着时整条奶油色，贴边的框看不见）
+        .onHover { hovered = $0 }
         .opacity(enabled ? 1 : 0.45)
         .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
@@ -550,9 +557,13 @@ package struct LauncherButtonIcon: View {
     let systemName: String
     package init(_ systemName: String) { self.systemName = systemName }
     package var body: some View {
-        // SF Symbols 的 checkmark 视觉占比大于 xmark，在按钮里缩放到 0.8 对齐邻近图标
-        Image(systemName: systemName)
-            .scaleEffect(systemName == "checkmark" ? 0.8 : 1)
+        if systemName == LauncherIcon.bluetooth {
+            BluetoothGlyph(size: LauncherTheme.IconSize.button)
+        } else {
+            // SF Symbols 的 checkmark 视觉占比大于 xmark，在按钮里缩放到 0.8 对齐邻近图标
+            Image(systemName: systemName)
+                .scaleEffect(systemName == LauncherIcon.done ? 0.8 : 1)
+        }
     }
 }
 

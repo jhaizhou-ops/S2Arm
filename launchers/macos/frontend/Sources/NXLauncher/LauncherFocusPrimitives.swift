@@ -170,6 +170,36 @@ extension ButtonStyle where Self == LauncherGlyphButtonStyle {
     }
 }
 
+package extension View {
+    /// 导航停在这里：共用的焦点框，画在控件外面 `outset`。焦点由外面算好时用（游戏中面板自己管上下左右）
+    func launcherFocusRing(_ on: Bool, radius: CGFloat, outset: CGFloat = 0, tint: Color? = nil) -> some View {
+        overlay { if on { LauncherFocusRing(radius: radius + outset, tint: tint).padding(-outset) } }
+    }
+    /// 列和小图标：滑过只加底色，导航只加框
+    func launcherHighlight(hovered: Bool, focused: Bool, radius: CGFloat = LauncherTheme.Focus.rowRadius, tint: Color? = nil) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(hovered && !focused ? tint.map(LauncherTheme.Colors.tintHover) ?? LauncherTheme.Colors.hover : .clear)
+        }
+        .launcherFocusRing(focused, radius: radius, tint: tint)
+    }
+}
+
+/// ⓘ 按钮本身（图标、点按范围、游标）：启动器各页和游戏中面板共用，说明怎么弹由外面接
+package struct LauncherInfoGlyph: View {
+    package let lit: Bool
+    package let action: () -> Void
+    package init(lit: Bool, action: @escaping () -> Void) { self.lit = lit; self.action = action }
+    package var body: some View {
+        Button(action: action) {
+            Image(systemName: "info.circle").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
+                .foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .controllerButtonStyle(.launcherInfoGlyph)   // 点按范围比图标大，框收紧一点，不贴着旁边的字
+    }
+}
+
 /// 顶栏与详细记录标题的胶囊文字按钮：平时纯文字，滑过或手柄焦点停在上面自动出现胶囊底；
 /// 内置 `PadRingShaped`（正圆胶囊）与焦点监听，调用方不需再写 `controllerRingRadius` 和 `LauncherFocusWatch`
 package struct LauncherPillTextButtonStyle: ButtonStyle, PadRingShaped {

@@ -195,7 +195,7 @@ struct Switch2ProConnectionPopover: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("controller.system.status")
                     // 四键布局的按钮挪到玩家那一行最右边（11-20：Switch 2 也能自定按键，每位玩家各开各的）
-                    Button(t("openBluetooth"), icon: "gearshape") { SystemControllers.openBluetoothSettings() }
+                    Button(t("openBluetooth"), icon: LauncherIcon.bluetooth) { SystemControllers.openBluetoothSettings() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(fill: true))
                         .controllerID("controller.system.settings")
                 }
@@ -242,8 +242,8 @@ struct Switch2ProConnectionPopover: View {
                     }
                 }
                 .onAppear {
-                    // 进分配画面焦点落在「应用」：按「分配玩家」那一下时这两颗还没注册，导航会先挑最左边的「取消」，等注册好再放一次
-                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.focus("controller.assign.done") }
+                    // 进分配画面从「应用」开始走：按「分配玩家」那一下时这两颗还没注册，导航会先挑最左边的「取消」，等注册好再放一次
+                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.place("controller.assign.done") }
                     systems.watchAssign { controller.registerSystem(name: $0, index: $1) }
                     systems.watchGen1 { id, side, gesture in controller.registerGen1(id: id, side: side, gesture: gesture) }
                     // 键盘：分配中按任一键就登记成下一位（#520 讨论，不加提示）；这一下吞掉，不给 S2Arm 别处当快捷键 / 不响提示音
@@ -251,7 +251,7 @@ struct Switch2ProConnectionPopover: View {
                 }
                 .onDisappear {
                     // 应用 / 取消回来：焦点回到「分配玩家」那颗（不然导航会挑最上面别的按钮，例如蓝牙设置）
-                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.focus("controller.assign") }
+                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.restore("controller.assign") }
                     systems.watchAssign(nil)
                     systems.watchGen1(nil)
                     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -390,18 +390,18 @@ private struct GearAnchorKey: PreferenceKey {
 }
 
 extension Switch2ProConnectionPopover {
-    /// 开 / 关齿轮选单：开时手柄焦点进第一个开关，关时回齿轮
+    /// 开 / 关齿轮选单：开时从第一个开关开始走，关时回齿轮
     func setSettings(_ open: Bool) {
         showSettings = open
         let navigation = padControls as? LauncherPadNavigation
-        DispatchQueue.main.async { navigation?.focus(open ? "controller.settings.autoConnect" : "controller.settings") }
+        DispatchQueue.main.async { if open { navigation?.place("controller.settings.autoConnect") } else { navigation?.restore("controller.settings") } }
     }
-    /// 开 / 关四键浮层：开时手柄焦点进「四键布局」选单，关时回四键方钮
+    /// 开 / 关四键浮层：开时从「四键布局」选单开始走，关时回四键方钮
     func setFaceMap(_ open: Bool) {
         showFaceMap = open
         let navigation = padControls as? LauncherPadNavigation
         let back = "controller.player.\(currentPlayer).faceMap"
-        DispatchQueue.main.async { navigation?.focus(open ? "controller.face.layout" : back) }
+        DispatchQueue.main.async { if open { navigation?.place("controller.face.layout") } else { navigation?.restore(back) } }
     }
 }
 

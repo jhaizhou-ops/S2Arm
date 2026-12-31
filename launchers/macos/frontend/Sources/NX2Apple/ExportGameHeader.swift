@@ -70,7 +70,7 @@ struct ExportGameHeader: View {
                         Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).launcherWrap()
                     }
                     HStack(spacing: 6) {
-                        if let v = game.version("base") { GameChip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
+                        if let v = game.version("base") { GameChip(String(format: loc.t("s2arm.export.base"), v), LauncherIcon.pack) }
                         if let v = game.version("update") { GameChip(String(format: loc.t("s2arm.export.update"), v), "arrow.up.doc") }
                         GameChip.dlc(game, loc)
                         if game.totalBytes > 0 {

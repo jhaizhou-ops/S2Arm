@@ -324,30 +324,30 @@ struct TaskDetail: View {
         LauncherFlowRow(spacing: LauncherTheme.Space.small, rowSpacing: LauncherTheme.Space.small) {
             let login = code.flatMap { S2ArmLauncherModel.appleLoginCodes[$0] }
             if code == "disk_full", let id = task.gameID {
-                Button { freeSpace(id) } label: { Label(x("fix.space"), systemImage: "internaldrive") }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerID("tasks.space")
+                Button { freeSpace(id) } label: { Label(x("fix.space"), systemImage: LauncherIcon.storage) }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerID("tasks.space")
             } else if let login {
-                Button { model.openAppleLogin(host: "main", reason: login, then: model.taskRetry(task)) } label: { Label(BackendText.launcherText("install.login.open", language: uiLanguage), systemImage: "person.crop.circle") }
+                Button { model.openAppleLogin(host: "main", reason: login, then: model.taskRetry(task)) } label: { Label(BackendText.launcherText("install.login.open", language: uiLanguage), systemImage: LauncherIcon.appleLogin) }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerID("tasks.login")
             }
             if tvStale(code), let id = task.gameID {   // 电视那份包过期 / 没了：照原样重试必然再失败，先重新出包
-                Button { model.closeTasks(); model.exportFor = id } label: { Label(BackendText.launcherText("update.repackButton", language: uiLanguage), systemImage: "shippingbox.fill") }
+                Button { model.closeTasks(); model.exportFor = id } label: { Label(BackendText.launcherText("update.repackButton", language: uiLanguage), systemImage: LauncherIcon.pack) }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger).controllerID("tasks.repack")
             } else if choice == nil, let retry = model.taskRetry(task) {
                 let accept = code.flatMap { S2ArmLauncherModel.confirmCodes[$0] } != nil   // 认得出、能接着做的停法：按下去就是仍然继续
                 let title = accept ? BackendText.launcherText(S2ArmLauncherModel.confirmAcceptLabel(code), language: uiLanguage) : x(pushOnly && task.device == nil ? "fail.android.repush" : "fail.retry")
-                let button = Button { retry(); model.taskSelection = task.id } label: { Label(title, systemImage: accept ? "checkmark" : "arrow.clockwise") }.controllerID("tasks.retry")
+                let button = Button { retry(); model.taskSelection = task.id } label: { Label(title, systemImage: accept ? LauncherIcon.done : LauncherIcon.retry) }.controllerID("tasks.retry")
                 if code == "disk_full" || login != nil { button.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)) }
                 else { button.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger) }
             }
             if let key = Self.shellLinkKey(code), let device = task.device {
-                Button { model.consoleDevice = device.id; model.closeTasks(); model.openConsoleFromTopBar() } label: { Label(BackendText.launcherText(key, language: uiLanguage), systemImage: "iphone") }
+                Button { model.consoleDevice = device.id; model.closeTasks(); model.openConsoleFromTopBar() } label: { Label(BackendText.launcherText(key, language: uiLanguage), systemImage: LauncherIcon.iphone) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).controllerID("tasks.shell")
             }
             if pushOnly, let folder = AndroidResult.folder(folder: outcome?.folder, s2arm: outcome?.s2arm) {
-                Button { model.revealAndroidFiles(folder) } label: { Label(loc.t("task.reveal"), systemImage: "folder") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                Button { model.revealAndroidFiles(folder) } label: { Label(loc.t("task.reveal"), systemImage: LauncherIcon.folder) }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
             }
             if let code, S2ArmLauncherModel.environmentCodes.contains(code) {
-                Button { model.showEnvironment = true } label: { Label(loc.t("s2arm.env.title"), systemImage: "gearshape") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                Button { model.showEnvironment = true } label: { Label(loc.t("s2arm.env.title"), systemImage: LauncherIcon.environmentCheck) }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
             }
             let operation = s?.export?.failed.first.map(ExportSessionText.reportOperation) ?? task.kind.rawValue
             CopyErrorButton(model: model, platform: s?.export?.failed.first?.title(loc) ?? task.device?.kind, gameID: task.gameID, operation: operation,
@@ -371,11 +371,16 @@ struct KeepUnlocked: View {
 /// 「保持解锁」这类提醒的排法：锁头加一句话，字体和颜色跟外面
 struct UnlockHint: View {
     let text: String
-    /// 上一行打头的是转圈时给它的宽：锁头靠右，两行的字对齐，离字的距离也一样
+    /// 上一行打头的是转圈时给它的宽：锁头在同宽框内居中、间距与转圈一致，两行图标中线与文字左缘对齐
     var iconWidth: CGFloat? = nil
     var body: some View {
-        Label { Text(text).launcherWrap() } icon: { Image(systemName: "lock").frame(width: iconWidth, alignment: .trailing) }
-            .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, hugsIcon: true))
+        HStack(alignment: .firstTextBaseline, spacing: iconWidth == nil ? 6 : LauncherTheme.Space.small) {
+            Image(systemName: LauncherIcon.lock)
+                .font(.system(size: LauncherTheme.IconSize.small, weight: .medium))
+                .frame(width: iconWidth, alignment: .center)
+                .accessibilityHidden(true)
+            Text(text).launcherWrap()
+        }
     }
 }
 

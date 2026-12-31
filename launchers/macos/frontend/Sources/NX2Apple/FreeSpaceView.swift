@@ -104,7 +104,7 @@ struct FreeSpaceView: View {
                                         CardRow(keptTitle(item.id)) {
                                             HStack(spacing: LauncherTheme.Space.medium) {
                                                 if item.id == "saves", tabbed {
-                                                    Button { tab = .saves } label: { Label(loc.t("s2arm.space.saves.open"), systemImage: "tray") }
+                                                    Button { tab = .saves } label: { Label(loc.t("s2arm.space.saves.open"), systemImage: LauncherIcon.saves) }
                                                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("space.saves.open")
                                                 }
                                                 Text(Self.size(item.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
@@ -122,7 +122,7 @@ struct FreeSpaceView: View {
                     Task { @MainActor in
                         proxy.scrollTo(last, anchor: .center)
                         try? await Task.sleep(for: .milliseconds(80))   // 等滚到了再移焦点：还在画面外的行留不住焦点
-                        if let pad = padControls as? LauncherPadNavigation, pad.visible { pad.focus("space.game." + last) }
+                        if let pad = padControls as? LauncherPadNavigation, pad.driving { pad.focus("space.game." + last) }
                     }
                 }
                 .id(overviewMode ? Self.allGames : gameID)   // 每一页各从最上面开始，不沿用上一页滚到的位置

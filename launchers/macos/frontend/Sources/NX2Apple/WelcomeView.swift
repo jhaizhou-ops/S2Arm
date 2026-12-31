@@ -206,7 +206,7 @@ struct WelcomeView: View {
             }
             .controllerID("welcome.library")
             if export {
-                Button { model.oneClickExport() } label: { Label(w("oneclick"), systemImage: "shippingbox") }
+                Button { model.oneClickExport() } label: { Label(w("oneclick"), systemImage: LauncherIcon.pack) }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerID("welcome.oneclick")
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).disabled(model.busy)
                     .transition(.opacity)

@@ -26,12 +26,7 @@ struct LauncherInfoTip: View {
     @State private var clicked = false
 
     var body: some View {
-        Button { clicked.toggle() } label: {
-            Image(systemName: "info.circle").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
-                .foregroundStyle((hovered && !off) || focused ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-                .frame(width: 24, height: 24).contentShape(Rectangle())
-        }
-        .controllerButtonStyle(.launcherInfoGlyph)   // 点按范围比图标大，框收紧一点，不贴着旁边的字
+        LauncherInfoGlyph(lit: (hovered && !off) || focused) { clicked.toggle() }
         .onHover { hovered = $0; if !$0 { clicked = false } }
         .onChange(of: focused) { if !$0 { clicked = false } }
         .launcherTooltip(text, placement: placement, shown: clicked, note: !titled, content: content)

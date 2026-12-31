@@ -332,7 +332,10 @@ import TestPixels
         XCTAssertFalse(navigation.targets(in: window).contains { $0.id == "controller.main-action" }, "连接 / 断开只给鼠标，手柄导航（含 AX 兜底）都碰不到")
         controller.setAssignmentForTesting(.init())
         try await waitForUI { navigation.focusedID == "controller.assign.done" }
-        XCTAssertEqual(navigation.focusedID, "controller.assign.done", "进分配画面焦点落在「完成」，按 A 就完成")
+        XCTAssertEqual(navigation.focusedID, "controller.assign.done", "进分配画面从「完成」开始走，按 A 就完成")
+        XCTAssertFalse(navigation.visible, "打开时不画框")
+        navigation.handle(.left)
+        XCTAssertTrue(navigation.visible); XCTAssertEqual(navigation.focusedID, "controller.assign.done", "第一下只让框出现")
         navigation.handle(.left)
         XCTAssertEqual(navigation.focusedID, "controller.assign.cancel")
         navigation.handle(.right)

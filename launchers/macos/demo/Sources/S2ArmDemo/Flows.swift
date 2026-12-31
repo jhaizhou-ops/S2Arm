@@ -246,9 +246,37 @@ extension Stage {
             try await s.until("停在游戏上") { nav.focus("card.fixture"); return nav.focusedID == "card.fixture" }; nav.handle(.confirm)
             try await s.until("开始游戏") { s.model.playSession != nil }; s.model.stop()
         },
+        Flow(id: "pad-rest", title: "手柄：弹窗打开时没有框，走动才出现；删除不会被 A 直接按到", data: cloud("fine")) { s in
+            s.pad(.playstation); let nav = s.model.gamepad; try await saves(s); let n = s.runner.scene.saves.mac.count
+            nav.handle(.down); nav.handle(.up); try await s.pause(300); try s.expect("走动后有框", nav.visible)
+            nav.focus("saves.row.mac.m1.trash"); nav.activateFocused(); try await s.opened(2); try s.expect("确认窗没有框", !nav.visible)
+            nav.handle(.confirm); try await s.pause(300); try s.expect("按 A 只出框，停在取消", nav.visible && nav.focusedID == "saves.delete.cancel" && s.sheets == 2 && s.runner.scene.saves.mac.count == n)
+            nav.handle(.confirm); try await s.shut(1); try await s.until("回到垃圾桶") { nav.visible && nav.focusedID == "saves.row.mac.m1.trash" }
+        },
         Flow(id: "credits", title: "致谢名单：顶栏打开、点名字没有动作、免责声明、关闭") { s in
             try await s.press("top.credits"); try await s.opened(); try await s.press(try s.shown("credits.person.")); try await s.pause(300); try s.expect("点名字没有动作", s.sheets == 1)
             try await s.press("credits.disclaimer"); try await s.opened(2); try await s.press("disclaimer.close"); try await s.shut(1); try await s.press("credits.close"); try await s.shut()
+        },
+        Flow(id: "ingame-cheats", title: "游戏中金手指：切换开关、切到已开启分页、关闭") { s in
+            InGameDemo.shared.openCheats(in: s); try await s.pause(300)
+            guard let m = InGameDemo.shared.cheatsModel else { s.note("金手指面板没打开"); return }
+            let before = m.count(.on)
+            if let off = m.lines.first(where: { !$0.header && !$0.on }) { m.toggle(off) }
+            try await s.pause(200)
+            try s.expect("开启数 +1", m.count(.on) == before + 1)
+            m.choose(.on); try await s.pause(200)
+            try s.expect("已开启分页只列开着的", m.lines.filter { !$0.header }.count == m.count(.on))
+            InGameDemo.shared.dismiss()
+        },
+        Flow(id: "ingame-amiibo", title: "游戏中 amiibo：随机选一个、扫描、进入已扫描状态") { s in
+            InGameDemo.shared.openAmiibo(in: s, waiting: true); try await s.pause(300)
+            guard let m = InGameDemo.shared.amiiboModel else { s.note("amiibo 面板没打开"); return }
+            m.random(); try await s.pause(200)
+            try s.expect("随机选中一个型号", m.selected != nil)
+            m.scan()
+            try await s.until("扫描完成") { m.phase == .done }
+            try s.expect("送出扫描型号", InGameDemo.shared.lastScan?.isEmpty == false)
+            InGameDemo.shared.dismiss()
         },
     ]
 

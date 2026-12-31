@@ -16,11 +16,12 @@ enum LauncherWindowFrame {
         return frame.width > 0 && frame.height > 0 ? frame : nil
     }
 
-    /// 上次的 frame 放回现在的屏幕：缩到放得下、整个挪进可见范围。上次那块屏幕已经不在时返回 nil，按默认大小和位置开
-    static func fitted(_ frame: CGRect, visibleFrames: [CGRect]) -> CGRect? {
+    /// 上次的 frame 放回现在的屏幕：缩到放得下、整个挪进可见范围。上次那块屏幕已经不在，或比默认窗口小时返回 nil，按默认大小和位置开
+    static func fitted(_ frame: CGRect, visibleFrames: [CGRect], minSize: CGSize = .zero) -> CGRect? {
         func overlap(_ screen: CGRect) -> CGFloat { let r = screen.intersection(frame); return r.isNull ? 0 : r.width * r.height }
         guard let screen = visibleFrames.max(by: { overlap($0) < overlap($1) }), overlap(screen) > 0 else { return nil }
         let width = min(frame.width, screen.width), height = min(frame.height, screen.height)
+        if width + 1 < minSize.width || height + 1 < minSize.height { return nil }
         return CGRect(x: min(max(frame.minX, screen.minX), screen.maxX - width),
                       y: min(max(frame.minY, screen.minY), screen.maxY - height), width: width, height: height)
     }
@@ -29,8 +30,12 @@ enum LauncherWindowFrame {
     static func topLeft(_ frame: CGRect, primaryHeight: CGFloat) -> CGPoint { CGPoint(x: frame.minX, y: primaryHeight - frame.maxY) }
 
     @MainActor static func restored() -> WindowPlacement? {
-        guard let primary = NSScreen.screens.first, let last = saved(),
-              let frame = fitted(last, visibleFrames: NSScreen.screens.map(\.visibleFrame)) else { return nil }
+        guard let primary = NSScreen.screens.first, let last = saved() else { return nil }
+        func overlap(_ screen: CGRect) -> CGFloat { let r = screen.intersection(last); return r.isNull ? 0 : r.width * r.height }
+        guard let target = NSScreen.screens.max(by: { overlap($0.visibleFrame) < overlap($1.visibleFrame) }),
+              overlap(target.visibleFrame) > 0 else { return nil }
+        let defaultSize = AppSetup.defaultWindowSize(displaySize: target.frame.size, visibleSize: target.visibleFrame.size)
+        guard let frame = fitted(last, visibleFrames: NSScreen.screens.map(\.visibleFrame), minSize: defaultSize) else { return nil }
         return WindowPlacement(topLeft(frame, primaryHeight: primary.frame.height), size: frame.size)
     }
 }

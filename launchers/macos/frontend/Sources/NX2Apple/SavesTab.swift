@@ -70,7 +70,7 @@ struct SavesTab: View {
                 asking = nil
                 guard yes else { return }
                 desk.delete(ask.row.id.backup, mac: ask.row.id.mac)
-                if let pad = padControls as? LauncherPadNavigation, pad.visible { pad.focus(ask.next) }
+                if let pad = padControls as? LauncherPadNavigation, pad.driving { pad.focus(ask.next) }
             }
             .environmentObject(loc)
         }
@@ -309,7 +309,7 @@ struct SavesTab: View {
             if mac || device.map(desk.reachable) == true {
                 let failed: Bool = { if case .failed = state { return true }; return false }()
                 Button(loc.t(state?.live == true ? "save.back.running" : failed ? "fail.retry" : "save.back"),
-                       icon: state?.live == true ? "arrow.triangle.2.circlepath" : failed ? "arrow.clockwise" : "square.and.arrow.down") { desk.backUp(id) }
+                       icon: state?.live == true ? LauncherIcon.update : failed ? LauncherIcon.retry : LauncherIcon.backupSave) { desk.backUp(id) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("saves.backup." + id).accessibilityLabel(loc.t("save.back") + " · " + name)
                     .modifier(LauncherFocusTooltip(text: loc.t("save.back.all"), id: "saves.backup." + id))
                     .disabled(held || state?.live == true || state == SaveDesk.Backing.none || !mac && model.phoneBusy || mac && desk.shelf?.current == nil)
@@ -655,7 +655,7 @@ struct SaveChooseSheet: View {
     @ViewBuilder private var go: some View {
         let button = Button { desk.choose(pick) } label: {
             if desk.choosing { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("save.choose.saving")).launcherProcessing() } }
-            else { Label(loc.t(choice.restoring ? "save.do.restore" : "save.choose.backup"), systemImage: choice.restoring ? "clock.arrow.circlepath" : "square.and.arrow.down") }
+            else { Label(loc.t(choice.restoring ? "save.do.restore" : "save.choose.backup"), systemImage: choice.restoring ? LauncherIcon.restoreSave : LauncherIcon.backupSave) }
         }
         if pick.isEmpty || desk.choosing { button.controllerButtonStyle(LauncherSecondaryButtonStyle()) } else { button.controllerButtonStyle(LauncherPrimaryButtonStyle()) }
     }

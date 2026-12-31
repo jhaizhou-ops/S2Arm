@@ -28,6 +28,7 @@ import SwiftUI
         }
     }
     @objc func about() { S2ArmAboutMenu.open(name: "S2Arm", language: Lang.initial()) }
+    func applicationWillTerminate(_ n: Notification) { Stage.shared.saveWindowFrame() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { console.makeKeyAndOrderFront(nil); if Stage.shared.window?.isVisible != true { Stage.shared.reopen() }; return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
 }

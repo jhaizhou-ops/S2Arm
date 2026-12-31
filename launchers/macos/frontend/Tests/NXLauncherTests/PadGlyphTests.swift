@@ -8,6 +8,12 @@ import XCTest
 @testable import NXLauncher
 
 @MainActor final class PadGlyphTests: XCTestCase {
+    /// 系统私有符号、没见过的名字画出来是空的：换成通用手柄图示
+    func testUnknownSymbolFallsBackToAController() {
+        for symbol in ["rays.3.capsule", "line.3.horizontal.capsule", "no.such.key", ""] { XCTAssertEqual(PadKeyArt.drawable(symbol), "gamecontroller.fill", symbol) }
+        XCTAssertEqual(PadKeyArt.drawable("line.3.horizontal"), "line.3.horizontal")
+        XCTAssertNotNil(NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: nil))
+    }
     /// 每种手柄标出来的键都要认得（认不得会退回带外圈的系统符号），提示框用的图也要是模板图、大小不变
     func testEveryControllerKeyHasItsOwnArt() throws {
         for family in ControllerFaceFamily.allCases {

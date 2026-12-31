@@ -3,7 +3,7 @@ ifeq ($(S2A_MAC_FRONTEND),1)
 CFLAGS += -fobjc-arc
 # 玩家入口：自动玩家缺省关（tests/autoplay/ap_default.h）
 CFLAGS += -DS2A_MAC_FRONTEND=1
-HOST_SRCS += macos/heartbeat_mac.c macos/front_mac.m macos/joycon_imu.m macos/hid_pad.m macos/input_guide.m macos/controller_view.m macos/textinput_mac.m macos/perf_brief.m macos/cheat_panel.m ios/cheats_parse.m
+HOST_SRCS += macos/heartbeat_mac.c macos/front_mac.m macos/joycon_imu.m macos/hid_pad.m macos/input_guide.m macos/controller_view.m macos/textinput_mac.m macos/perf_brief.m macos/ingame_panel.m macos/cheat_panel.m macos/amiibo_panel.m ios/cheats_parse.m
 HOST_SRCS += macos/ns2_controller.c $(wildcard runtime/ns2pro/*.c) runtime/ns2pro/NS2Transport.m
 # 本地联机·同一 Wi-Fi：共用 iOS 的 Bonjour 发现（只依赖 Foundation），Mac 版权限提示在 macos/lan_permission.m（原先只链 host_main.c 的空实现，Mac 与 iPhone 互相搜不到）
 HOST_SRCS += ios/ldn_lan.m macos/lan_permission.m
@@ -17,5 +17,11 @@ NS2_HELPER_SRCS := macos/ns2_connection_helper.m macos/ns2_parent_watch.c runtim
 $(NS2_HELPER): $(NS2_HELPER_SRCS) $(wildcard runtime/ns2pro/include/*.h) macos/ns2_relay.h macos/ns2_parent_watch.h
 	$(CC) $(CFLAGS) -Iruntime/ns2pro/include -DNS2_SCAN_SECONDS=60 $(NS2_HELPER_SRCS) -framework Foundation -framework CoreBluetooth -framework IOBluetooth -o $@
 host: $(NS2_HELPER)
+# 游戏中面板（金手指、amiibo）的画面：与启动器共用元件的 Swift 库，宿主运行时装载，放在可执行文件同目录（缺了照常起，只是面板打不开）
+INGAME_UI := $(BUILD)/libs2a_ingame.dylib
+$(INGAME_UI): launchers/macos/ingame_ui.sh $(shell find launchers/macos/frontend/Sources/NXCore launchers/macos/frontend/Sources/NXModel launchers/macos/frontend/Sources/NXLauncher launchers/macos/frontend/Sources/InGameUI -type f)
+	@mkdir -p $(BUILD)
+	bash launchers/macos/ingame_ui.sh $@
+host: $(INGAME_UI)
 $(BUILD)/s2arm-host: launchers/macos/build.mk
 endif

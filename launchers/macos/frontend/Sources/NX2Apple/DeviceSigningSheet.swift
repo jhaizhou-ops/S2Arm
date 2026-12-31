@@ -443,7 +443,7 @@ struct SigningMoveSheet: View {
             LauncherSheetFooter {
                 Spacer()
                 SigningCancel { state.step = nil }
-                Button(loc.t("sign.move.do"), icon: "arrow.left.arrow.right") { state.save() }
+                Button(loc.t("sign.move.do"), icon: LauncherIcon.switchTeam) { state.save() }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerID("sign.move.do").disabled(state.saving)
             }
         }

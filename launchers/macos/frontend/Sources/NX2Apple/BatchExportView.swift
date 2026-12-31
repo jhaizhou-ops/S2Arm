@@ -116,7 +116,7 @@ struct BatchExportView: View {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 legend("checkmark", LauncherPalette.ready, t("legend.installed"))
                 legend("arrow.clockwise", LauncherPalette.warning, t("legend.update"))
-                legend("shippingbox", LauncherPalette.warning, loc.t("home.hint.rebuild"))
+                legend(LauncherIcon.pack, LauncherPalette.warning, loc.t("home.hint.rebuild"))
             }
             .accessibilityElement(children: .combine)
         }
@@ -216,7 +216,7 @@ struct BatchExportView: View {
 
     private func tabs(_ cells: [String: Cells]) -> some View {
         LauncherTabs(options: Tab.allCases.map { ($0.rawValue, $0 == .updates ? loc.t("home.hint.update") : t("tab." + $0.rawValue)) }, selection: tab.rawValue, idPrefix: "batch.tab.",
-                     symbols: ["all": "square.grid.2x2", "unpacked": "shippingbox", "packed": "checkmark.circle", "updates": "arrow.clockwise"],
+                     symbols: ["all": "square.grid.2x2", "unpacked": LauncherIcon.pack, "packed": LauncherIcon.done, "updates": "arrow.clockwise"],
                      counts: Dictionary(uniqueKeysWithValues: Tab.allCases.map { tab in (tab.rawValue, model.batchDraft.filter { matches(tab, cells[$0.id]) }.count) })) { tab = Tab(rawValue: $0) ?? .all }
             .fixedSize()
     }
@@ -291,7 +291,7 @@ struct BatchExportView: View {
             Image(systemName: search.isEmpty ? "tray" : "magnifyingglass").font(.system(size: LauncherTheme.IconSize.large, weight: .light)).foregroundStyle(LauncherTheme.Colors.secondary).accessibilityHidden(true)
             Text(search.isEmpty ? t("empty." + tab.rawValue) : loc.t("home.search.none").replacingOccurrences(of: "{0}", with: search)).font(LauncherTheme.TypeStyle.panelTitle).multilineTextAlignment(.center)
             if !search.isEmpty {
-                Button { search = "" } label: { Label(loc.t("home.search.clear"), systemImage: "xmark") }
+                Button { search = "" } label: { Label(loc.t("home.search.clear"), systemImage: LauncherIcon.clearSearch) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("batch.search.clear")
             }
         }
@@ -339,7 +339,7 @@ struct BatchExportView: View {
 
     private func box(_ row: BatchRow, _ p: ExportPlatform, _ c: BatchCell, _ locked: Bool) -> some View {
         let on = row.picked.contains(p), stopped = row.stopped(c)
-        return BatchBox(look: c.busy || on ? .on : c.look == .installed ? .installed : .empty, mark: c.busy ? nil : c.stale ? "shippingbox" : c.look == .update ? "arrow.clockwise" : nil,
+        return BatchBox(look: c.busy || on ? .on : c.look == .installed ? .installed : .empty, mark: c.busy ? nil : c.stale ? LauncherIcon.pack : c.look == .update ? "arrow.clockwise" : nil,
                         id: "batch.\(p.rawValue).\(row.id)", spoken: row.name + "，" + Self.name(p), tip: stopped ? row.originals.sentence(loc) : tip(row, p, c), disabled: locked || c.busy || stopped,
                         why: stopped ? row.originals.tip(loc) : nil,
                         action: { edit([row]) { $0.set(p, !on, $1) } }) { EmptyView() }
@@ -398,7 +398,7 @@ struct BatchExportView: View {
         if model.deleting(row.id) { return ("trash", t("deleting"), plain) }
         if model.playHolds(row.id) { return ("gamecontroller", t("playing"), plain) }
         let busy = having(\.busy)
-        if !busy.isEmpty { return ("shippingbox", t("busy", busy), plain) }
+        if !busy.isEmpty { return (LauncherIcon.pack, t("busy", busy), plain) }
         if let r = model.relink, r.running, r.step.found.contains(row.id.uppercased()) { return ("checkmark", loc.t("relink.rowFound"), LauncherPalette.ready) }
         if let away = originals(row, cells) { return ("exclamationmark.triangle", away.text, LauncherPalette.danger) }
         if let problem = row.problem { return ("exclamationmark.triangle", problem == "keys" ? BackendText.launcherText("batch.keys", language: uiLanguage) : loc.backend(problem), warning) }
@@ -412,7 +412,7 @@ struct BatchExportView: View {
         let old = having { $0.look == .update }
         if !old.isEmpty { return ("exclamationmark.triangle", t("old", old), warning) }
         let packed = having(\.packed)
-        return packed.isEmpty ? (nil, t("unpacked"), plain) : ("shippingbox", t("packed", packed), plain)
+        return packed.isEmpty ? (nil, t("unpacked"), plain) : (LauncherIcon.pack, t("packed", packed), plain)
     }
 
     // ---- 底栏 ----

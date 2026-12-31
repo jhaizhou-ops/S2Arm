@@ -3,6 +3,7 @@
 import Combine
 import Foundation
 import S2ArmAppleAdapter
+import NXLauncher
 
 enum HomeGroup: String, CaseIterable {
     case all, ready, recent, favorites
@@ -10,7 +11,7 @@ enum HomeGroup: String, CaseIterable {
     var symbol: String {
         switch self {
         case .all: return "square.grid.2x2"
-        case .ready: return "checkmark.circle"
+        case .ready: return LauncherIcon.done
         case .recent: return "clock.arrow.circlepath"
         case .favorites: return "heart"
         }

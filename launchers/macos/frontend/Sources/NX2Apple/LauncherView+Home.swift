@@ -132,7 +132,7 @@ extension LauncherView {
                 HeroUpdateButton(model: model, game: game)
                 if Self.homePrimaryID(game) != "hero.exportSheet" {   // 主按钮已经是「导出…」/「续签」的款不重复出
                     Button { model.openExportSheet(game.id) } label: {
-                        fitLabel(txt("exportsheet.open"), "square.and.arrow.up")
+                        fitLabel(txt("exportsheet.open"), LauncherIcon.exportFile)
                     }
                     .controllerButtonStyle(ConsolePillButtonStyle()).controllerID("hero.exportSheet")   // 只开确认页：别的作业在跑也能点，开始后排队
                     .launcherTooltip(txt("exportsheet.open.help"), placement: .above).accessibilityLabel(txt("exportsheet.open"))
@@ -361,7 +361,7 @@ extension LauncherView {
                     .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 3 ? LauncherPalette.warning : .secondary)
                     .accessibilityIdentifier("hero.deviceSigningStatus")
                 if days <= 1, Self.homePrimaryID(game) != "hero.renew" {
-                    Button(txt("library.hero.renew"), icon: "arrow.clockwise") { openRenew(game) }
+                    Button(txt("library.hero.renew"), icon: LauncherIcon.update) { openRenew(game) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .controllerID("hero.deviceRenew")
                 }
@@ -455,7 +455,7 @@ extension LauncherView {
         if let slot = homeReturnSlot(game) { return slot == .game ? "gamecontroller.fill" : "arrow.up.forward.app" }
         if game.playable { return "play.fill" }
         if game.iphoneReady { return "square.and.arrow.up" }
-        return "shippingbox"
+        return LauncherIcon.pack
     }
     func homePrimaryTitle(_ game: GameSummary) -> String {
         if model.sgradeQueued(game.id) { return txt("sgrade.upgrade.queued") }   // 排在队里还没轮到：写「排队中」，不冒充在升
@@ -764,11 +764,11 @@ struct HomeMoreMenu: View {
     var items: [Item] {
         let lang = loc.lang.sharedCode
         return [
-            Item(id: "home.refresh", title: loc.t("s2arm.library.refresh"), symbol: "arrow.clockwise", disabled: model.loading) { [model] in model.refresh() },
+            Item(id: "home.refresh", title: loc.t("s2arm.library.refresh"), symbol: LauncherIcon.retry, disabled: model.loading) { [model] in model.refresh() },
             // 不连手机、不经总控台：组不带游戏的通用 S2Arm.ipa 放进「S2Arm 游戏包」（作业 installUpdate + mode export → export_shell_ipa），
             //   给 LiveContainer / SideStore / AltStore 自签（11-21 维护者；同总控台「别的工具装的」那台手机下的同名按钮）
-            Item(id: "home.batch", title: loc.t("task.batch"), symbol: "shippingbox", disabled: model.games.isEmpty) { [model] in model.openBatchSetup() },
-            Item(id: "home.exportShellIpa", title: BackendText.launcherText("console.button.exportShellIpa", language: lang), symbol: "square.and.arrow.up",
+            Item(id: "home.batch", title: loc.t("task.batch"), symbol: LauncherIcon.pack, disabled: model.games.isEmpty) { [model] in model.openBatchSetup() },
+            Item(id: "home.exportShellIpa", title: BackendText.launcherText("console.button.exportShellIpa", language: lang), symbol: LauncherIcon.exportFile,
                  disabled: false) { [model] in model.updatePhone(acceptStale: false, repack: [], language: lang, mode: "export") },
         ]
     }

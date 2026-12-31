@@ -509,9 +509,9 @@ package extension View {
         modifier(LauncherHighlight(selected: selected, interactive: interactive, radius: LauncherTheme.Metrics.cardRadius, rest: LauncherTheme.Colors.card))
     }
 
-    /// 整页里唯一的一块面板（欢迎页的步骤）：淡底加一圈细边。内容自己留白 24（在面板里滚动时，留白要跟着内容走）
-    func launcherPanel() -> some View {
-        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.large)
+    /// 整页里唯一的一块面板（欢迎页的步骤、游戏中 amiibo 面板最上面那张卡）：淡底加一圈细边。内容自己留白 24（在面板里滚动时，留白要跟着内容走）
+    func launcherPanel(radius: CGFloat = LauncherTheme.Radius.large) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
         return background(shape.fill(LauncherTheme.Colors.card))
             .overlay(shape.strokeBorder(LauncherTheme.Colors.border, lineWidth: 1))
     }
@@ -580,13 +580,14 @@ package struct LauncherTabs: View {
     let counts: [String: Int]
     let alerts: Set<String>
     let compact: Bool
+    let focused: String?
     let choose: (String) -> Void
     @State private var hovered: String?
     /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, choose: @escaping (String) -> Void) {
+                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, focused: String? = nil, choose: @escaping (String) -> Void) {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
-        self.counts = counts; self.alerts = alerts; self.compact = compact; self.choose = choose
+        self.counts = counts; self.alerts = alerts; self.compact = compact; self.focused = focused; self.choose = choose
     }
     /// 一格里字的高度：选中框照它圈
     private static var line: CGFloat { 20 + LauncherTextSize.current.control / 2 }
@@ -617,7 +618,8 @@ package struct LauncherTabs: View {
                     .frame(height: Self.line)
                     .background {   // 指到时后面亮起一块圆角底，收在底线上面；手柄的框圈同一个范围
                         RoundedRectangle(cornerRadius: LauncherTheme.Focus.plainRadius, style: .continuous)
-                            .fill(hovered == o.value ? LauncherTheme.Colors.hover : .clear)
+                            .fill(hovered == o.value && focused == nil ? LauncherTheme.Colors.hover : .clear)
+                            .launcherFocusRing(focused == o.value, radius: LauncherTheme.Focus.plainRadius)   // 游戏中面板自己管焦点；启动器由手柄导航画框
                             .padding(.horizontal, -LauncherTheme.Focus.plainPaddingX).padding(.vertical, -LauncherTheme.Focus.plainPaddingY)
                     }
                     .contentShape(Rectangle())

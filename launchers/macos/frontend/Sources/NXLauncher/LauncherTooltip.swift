@@ -63,6 +63,8 @@ public struct LauncherTipContent {
     public var answers = false
     /// 一题一段：题目粗体在上、说明在下，段间一条线
     public var topics = false
+    /// 名称一般粗细，线下逐项列出；只有 `points` 时不画线（同 `init(name:points:)`）
+    public var points: [String]?
     /// 收尾和上面的对照列之间画线
     public var footRule = true
     /// 说明句前面加上标题。每行都是「名目：内容」（开着 / 关着）时排成左右两栏，折行也对得齐
@@ -78,8 +80,14 @@ public struct LauncherTipContent {
     public init(title: String = "", value: String = "", lead: String = "", foot: String = "", rows: [(String, String)] = [], answers: Bool = false, topics: Bool = false, footRule: Bool = true) {
         self.title = title; self.value = value; self.lead = lead; self.foot = foot; self.rows = rows; self.answers = answers; self.topics = topics; self.footRule = footRule
     }
+    /// 放不下的全名（一般粗细）加上逐项说明；`name` 空着 = 只列说明
+    public init(name: String = "", points: [String]) { title = name; self.points = points }
     /// 旁白读的整段
     public var text: String {
+        if let points { return ([title] + points).filter { !$0.isEmpty }.joined(separator: "\n") }
+        return whole
+    }
+    private var whole: String {
         ([value.isEmpty ? title : title + " " + value, lead] + rows.map { $0.0 + " " + $0.1 } + [foot]).filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
@@ -87,7 +95,25 @@ public struct LauncherTipContent {
 public struct LauncherTipView: View {
     public let content: LauncherTipContent
     public init(content: LauncherTipContent) { self.content = content }
-    public var body: some View {
+    public var body: some View { if let points = content.points { named(points) } else { sections } }
+    private func named(_ points: [String]) -> some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+            if !content.title.isEmpty { Text(content.title).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.text) }
+            if !content.title.isEmpty, !points.isEmpty { rule }
+            if !points.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(points.indices, id: \.self) { i in
+                        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+                            Circle().fill(LauncherTheme.Colors.tertiary).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                            Text(points[i]).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.text.opacity(0.9))
+                        }
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    private var sections: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             if !content.title.isEmpty { VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.large) {

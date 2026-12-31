@@ -50,7 +50,7 @@ import LauncherPadBridge
         panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.midY - panel.frame.height / 2))
         LauncherWindowPresenter.current.attach(panel, owner)
         LauncherWindowPresenter.current.makeKeyAndOrderFront(panel)
-        navigation?.focus("pad.key.q")
+        navigation?.place("pad.key.q")
     }
     func close(apply: Bool) {
         guard !closed else { return }; closed = true

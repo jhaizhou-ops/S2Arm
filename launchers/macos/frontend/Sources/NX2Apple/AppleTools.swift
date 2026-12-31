@@ -25,12 +25,12 @@ import S2ArmAppleAdapter
         let ready = xcode?.ok == true && !firstLaunch
         func after(_ c: ToolCheck?, absent: State = .waiting) -> State { !ready ? .waiting : c.map { $0.ok ? .ok : .needs($0) } ?? absent }
         return [
-            AppleTool(id: "xcode", symbol: "hammer", name: w("xcode.name"), what: w(firstLaunch ? "xcode.open" : "xcode.what"),
+            AppleTool(id: "xcode", symbol: LauncherIcon.xcode, name: w("xcode.name"), what: w(firstLaunch ? "xcode.open" : "xcode.what"),
                       state: firstLaunch ? .needs(metal!) : xcode.map { $0.ok ? .ok : .needs($0) } ?? .waiting, xcodeInstalled: firstLaunch),
-            AppleTool(id: "metal", symbol: "square.stack.3d.up", name: w("metal.name"), what: w("metal.what"), state: after(metal), xcodeInstalled: firstLaunch),
-            AppleTool(id: "ios", symbol: "iphone", name: w("ios.name"), what: w("ios.what"), state: after(check("ios_platform")), xcodeInstalled: firstLaunch),
+            AppleTool(id: "metal", symbol: LauncherIcon.metal, name: w("metal.name"), what: w("metal.what"), state: after(metal), xcodeInstalled: firstLaunch),
+            AppleTool(id: "ios", symbol: LauncherIcon.iphone, name: w("ios.name"), what: w("ios.what"), state: after(check("ios_platform")), xcodeInstalled: firstLaunch),
             // 用自己的开发者证书时作业层不出 apple_team（推到 iPhone 不用 Apple ID）：查过了却没有这一项 = 不用做
-            AppleTool(id: "apple", symbol: "person.crop.circle", name: w("apple.name"), what: w("apple.what"),
+            AppleTool(id: "apple", symbol: LauncherIcon.signingAccount, name: w("apple.name"), what: w("apple.what"),
                       state: after(check("apple_team"), absent: checks.isEmpty ? .waiting : .ok), xcodeInstalled: firstLaunch),
         ]
     }
