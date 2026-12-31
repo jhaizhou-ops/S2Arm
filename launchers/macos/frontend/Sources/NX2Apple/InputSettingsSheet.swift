@@ -217,7 +217,7 @@ struct InputSettingsSheet: View {
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("input.restoreKey")
                 }
             }
-            .frame(height: 40)
+            .frame(height: LauncherTheme.Metrics.prominentControlHeight)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
                 bindingRow("keyboard", symbol: "keyboard") {
                     keyField
@@ -429,7 +429,7 @@ struct InputSettingsSheet: View {
             HStack(spacing: LauncherTheme.Space.medium) {
                 LauncherSlider(value: value, range: range, step: step, change: change)
                     .accessibilityLabel(title).accessibilityValue(readout)
-                Text(readout).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                Text(readout).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit().foregroundStyle(.secondary).frame(width: LauncherTextSize.current.column(40), alignment: .trailing)
             }
             .frame(width: Self.trailingWidth)
         }

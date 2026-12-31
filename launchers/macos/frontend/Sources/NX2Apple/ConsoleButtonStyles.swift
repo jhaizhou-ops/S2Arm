@@ -17,7 +17,7 @@ struct ConsoleIconButtonStyle: ButtonStyle {
         let activeTint = accent != nil
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: size > 44 ? 18 : 16, weight: .medium))
+            .font(.system(size: size > 44 ? 18 + LauncherTextSize.current.icon : 16, weight: .medium))   // 首页那一排跟着文字大小变，顶栏和工具栏的不变
             .frame(width: size, height: size)
             .foregroundStyle((activeTint ? tint : .white).opacity(enabled ? 0.95 : 0.35))
             .opacity(backgroundless && configuration.isPressed ? 0.6 : 1)

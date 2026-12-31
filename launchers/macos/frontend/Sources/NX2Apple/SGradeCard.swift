@@ -212,7 +212,8 @@ struct SGradeCardView: View {
         }
     }
 
-    private static let chipWidth: CGFloat = 156, chipHeight: CGFloat = 63
+    private static let chipWidth: CGFloat = 156
+    private static var chipHeight: CGFloat { LauncherTextSize.current.box(63, lines: 2) }
     private func hitChipView(_ chip: HitChip) -> some View {
         HStack(spacing: LauncherTheme.Space.medium) {   // 图标对着名字加状态上下居中；状态对齐名字
             Image(systemName: chip.symbol).symbolRenderingMode(.monochrome).font(.system(size: LauncherTheme.IconSize.button)).foregroundStyle(Self.gold)
@@ -297,7 +298,7 @@ struct SGradeHeading<Trailing: View>: View {
                     Spacer(minLength: LauncherTheme.Space.medium)
                     trailing
                 }
-                .frame(height: 22)
+                .frame(height: LauncherTextSize.current.box(22))
                 if !note.isEmpty {
                     HStack(spacing: LauncherTheme.Space.small) {
                         Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()

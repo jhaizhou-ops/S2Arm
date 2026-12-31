@@ -4,8 +4,8 @@ import SwiftUI
 
 /// Where the list of an open dropdown goes and how big it is. Pure, so the rules are tested (LauncherDropdownTests).
 package enum LauncherDropdownLayout {
-    package static let rowHeight: CGFloat = 34
-    package static let tallRowHeight: CGFloat = 56   // 每项下面还有一行小字（选手机：机型、系统、怎么连着的）
+    package static var rowHeight: CGFloat { 34 + LauncherTextSize.current.control }
+    package static var tallRowHeight: CGFloat { 56 + LauncherTextSize.current.control * 1.5 }   // 每项下面还有一行小字（选手机：机型、系统、怎么连着的）
     package static let rowSpacing: CGFloat = 2
     package static let padding: CGFloat = 6
     package static let gap: CGFloat = 6        // between the button and its list
@@ -20,7 +20,7 @@ package enum LauncherDropdownLayout {
     package static func separators(_ values: [String]) -> Int { values.enumerated().filter { separated($1, at: $0) }.count }
 
     /// 一组选项上面的灰色小标题
-    package static let headingHeight: CGFloat = 28
+    package static var headingHeight: CGFloat { 28 + LauncherTextSize.current.icon }
 
     package static func contentHeight(rows: Int, tall: Bool = false, separators: Int = 0, headings: Int = 0) -> CGFloat {
         CGFloat(headings) * headingHeight + CGFloat(rows) * (tall ? tallRowHeight : rowHeight) + CGFloat(max(rows - 1, 0)) * rowSpacing + CGFloat(separators) * separatorSpace + padding * 2
@@ -34,7 +34,7 @@ package enum LauncherDropdownLayout {
 
     /// As wide as the longest label needs (plus room for the checkmark), never narrower than the button.
     package static func width(labels: [String], button: CGFloat) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let font = NSFont.systemFont(ofSize: LauncherTextSize.current.text(13), weight: .semibold)
         let widest = labels.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width * 1.1) }.max() ?? 0
         return min(max(widest + 12 * 2 + 16 + 12 + 8 * 2 + padding * 2, button, minWidth), maxWidth)
     }
@@ -73,7 +73,9 @@ package struct LauncherDropdownMark {
 
 /// 份数多的清单（选择存档）：行矮一点、勾在左边、右边写大小，分组之间一条线；「__」开头的最后一项固定在底部，不跟着滚
 extension LauncherDropdownLayout {
-    package static let compactRow: CGFloat = 28, compactLine: CGFloat = 11, compactFoot: CGFloat = 36, compactMaxHeight: CGFloat = 380
+    package static let compactLine: CGFloat = 11, compactMaxHeight: CGFloat = 380
+    package static var compactRow: CGFloat { 28 + LauncherTextSize.current.icon }
+    package static var compactFoot: CGFloat { 36 + LauncherTextSize.current.icon }
     package static func pinned(_ values: [String]) -> Bool { values.count > 1 && values.last?.hasPrefix("__") == true }
     package static func compactHeight(_ values: [String], headings: Int) -> CGFloat {
         let foot = pinned(values)
@@ -413,7 +415,7 @@ package struct LauncherDropdown: View {
 
     /// 一页下拉共用的宽度：照最长的选项（容许它缩小一点），最小 160、最大整栏宽，换选项或换页都不变宽窄
     package static func pageWidth(_ labels: [String]) -> CGFloat {
-        guard let face = Typography.manropeFont(size: 13, weight: .semibold) else { return LauncherTheme.Metrics.choiceMinWidth }
+        guard let face = Typography.manropeFont(size: LauncherTextSize.current.text(13), weight: .semibold) else { return LauncherTheme.Metrics.choiceMinWidth }
         let text = labels.map { CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: $0, attributes: [.font: face])), nil, nil, nil)) }.max() ?? 0
         return min(max(LauncherTheme.Metrics.choiceMinWidth, ceil(text * LauncherControl.minimumLabelScale) + 2 * LauncherTheme.Space.large + LauncherTheme.Space.small + 12), LauncherControl.width)
     }

@@ -138,6 +138,13 @@ struct EnvironmentView: View {
                     .controllerID("settings.language")
             }
             CardDivider()
+            // 启动器界面的文字大小：选了当场变，按钮和下拉跟着变高；游戏里的字不归它管
+            CardRow(loc.t("settings.textSize"), detail: loc.t("settings.textSize.detail")) {
+                LauncherDropdown(options: LauncherTextSize.allCases.map { ($0.rawValue, loc.t("settings.textSize." + $0.rawValue)) },
+                                 selection: LauncherTextSize.current.rawValue, label: loc.t("settings.textSize")) { LauncherTextSize.current = LauncherTextSize(rawValue: $0) ?? .standard }
+                    .controllerID("settings.textSize")
+            }
+            CardDivider()
             // 启动游戏时自动全屏（#575）：对所有游戏生效，单款在 env.txt 显式写过 S2A_FULLSCREEN 的照单款
             savedRow(loc.t("s2arm.env.fullscreen.title"), "s2arm.env.fullscreen.detail", failed: model.launchFullscreenError != nil,
                      accessory: tip(loc.t("s2arm.env.fullscreen.title"), "s2arm.env.fullscreen.info", "env.launchFullscreen.info")) {

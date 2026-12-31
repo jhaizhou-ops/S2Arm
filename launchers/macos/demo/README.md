@@ -26,6 +26,7 @@ bash launchers/macos/demo/run.sh --scene save-lost --lang fr --size 1200x720
 | `--scene` | 场景编号，`bash launchers/macos/demo/run.sh list` 列出全部 |
 | `--lang` | `zh`、`zh-Hant`、`en`、`ja`、`fr`、`es` |
 | `--size` | 宽x高，例如 `800x450` |
+| `--text` | 文字大小：`small`、`standard`、`large`、`xLarge` |
 
 左边的控制台可以换场景、语言、窗口大小和进度快慢，接上或拔掉假设备，模拟手柄。标「停住」的场景停在半路，按「继续跑」（⌘R）往下走。App 开着时不能重编，先结束它。
 

@@ -672,7 +672,7 @@ struct LauncherView: View {
     /// 下载中：箭头下面一条直的进度条，和别处的进度条同一个样子
     private func downloadIcon(_ fraction: Double?) -> some View {
         VStack(spacing: LauncherTheme.Space.xSmall) {
-            Image(systemName: "arrow.down").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
+            Image(systemName: "arrow.down").font(.system(size: LauncherTheme.IconSize.toolbar, weight: .semibold))
             LauncherProgressBar(value: fraction).frame(width: LauncherTheme.IconSize.row)
         }
     }

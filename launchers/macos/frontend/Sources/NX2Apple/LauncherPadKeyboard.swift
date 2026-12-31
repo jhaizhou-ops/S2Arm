@@ -103,7 +103,7 @@ private struct LauncherPadKeyboardView: View {
                     Text(keyboard.hint).font(LauncherTheme.TypeStyle.body).foregroundStyle(LauncherTheme.Colors.tertiary).lineLimit(1).padding(.leading, 4)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading).padding(12)
+            .frame(maxWidth: .infinity, minHeight: LauncherTextSize.current.box(24), maxHeight: LauncherTextSize.current.box(24), alignment: .leading).padding(12)
             .background(LauncherTheme.Colors.control, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.control)).accessibilityHidden(true)
             VStack(spacing: 8) {
                 ForEach(rows, id: \.self) { row in

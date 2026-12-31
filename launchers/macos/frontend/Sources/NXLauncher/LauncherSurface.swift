@@ -486,7 +486,7 @@ package extension View {
     /// 列表里的一行：文字、分隔线和标题共用同一条左右缘，只有指到时的底色往两侧伸出去。放在 `launcherList()` 里；行与行之间放 `CardDivider()`。
     ///   选中由行里的勾选框 / 圆点表示，不垫底色：底色比分隔线宽，看起来就是没对齐
     ///   `interactive`：整行就是一个按钮（展开、勾选）时才给；右边有按钮、下拉、开关的行不给，亮框在那个控件上
-    func launcherRow(interactive: Bool = false, vertical: CGFloat = LauncherTheme.Space.medium) -> some View {
+    func launcherRow(interactive: Bool = false, vertical: CGFloat = LauncherTheme.Metrics.rowPadding) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, vertical)
             .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius, edge: false))
@@ -588,6 +588,8 @@ package struct LauncherTabs: View {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
         self.counts = counts; self.alerts = alerts; self.compact = compact; self.choose = choose
     }
+    /// 一格里字的高度：选中框照它圈
+    private static var line: CGFloat { 20 + LauncherTextSize.current.control / 2 }
     package var body: some View {
         HStack(spacing: compact ? LauncherTheme.Space.xLarge : LauncherTheme.Space.section) {
             ForEach(options, id: \.value) { o in
@@ -612,7 +614,7 @@ package struct LauncherTabs: View {
                     .frame(minWidth: compact ? 24 : nil)
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                     .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
-                    .frame(height: 20)
+                    .frame(height: Self.line)
                     .background {   // 指到时后面亮起一块圆角底，收在底线上面；手柄的框圈同一个范围
                         RoundedRectangle(cornerRadius: LauncherTheme.Focus.plainRadius, style: .continuous)
                             .fill(hovered == o.value ? LauncherTheme.Colors.hover : .clear)
@@ -621,7 +623,7 @@ package struct LauncherTabs: View {
                     .contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.launcherSteady)
-                .controllerRingRadius(LauncherTheme.Focus.plainRadius).environment(\.padRingBox, PadRingBox(height: 20 + LauncherTheme.Focus.plainPaddingY * 2, leading: LauncherTheme.Focus.plainPaddingX, trailing: LauncherTheme.Focus.plainPaddingX))
+                .controllerRingRadius(LauncherTheme.Focus.plainRadius).environment(\.padRingBox, PadRingBox(height: Self.line + LauncherTheme.Focus.plainPaddingY * 2, leading: LauncherTheme.Focus.plainPaddingX, trailing: LauncherTheme.Focus.plainPaddingX))
                 .padding(.top, 6).frame(height: LauncherControl.height, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
@@ -641,7 +643,7 @@ package struct LauncherCount: View {
     package init(_ count: Int) { self.count = count }
     package var body: some View {
         Text("\(count)").font(LauncherTheme.TypeStyle.badge).monospacedDigit().foregroundStyle(LauncherTheme.Colors.text)
-            .padding(.horizontal, 6).frame(minWidth: 20).frame(height: 18)
+            .padding(.horizontal, 6).frame(minWidth: 20).frame(height: 18 + LauncherTextSize.current.icon)
             .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
     }
 }
@@ -698,7 +700,7 @@ package struct LauncherPickField: View {
                     Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold))
                 }.foregroundStyle(.secondary).fixedSize()
             }
-            .padding(.horizontal, LauncherTheme.Space.large).frame(height: 56).frame(maxWidth: .infinity)
+            .padding(.horizontal, LauncherTheme.Space.large).frame(height: LauncherTextSize.current.box(56, lines: 2)).frame(maxWidth: .infinity)
             .launcherControlHover().background(LauncherTheme.Colors.control, in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.border))
             .opacity(enabled ? 1 : 0.55)
         }
@@ -718,7 +720,7 @@ package struct LauncherStateTag: View {
             Text(text).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
         }
         .foregroundStyle(warning ? LauncherPalette.warning : LauncherTheme.Colors.text)
-        .padding(.horizontal, LauncherTheme.Space.medium).frame(height: 26)
+        .padding(.horizontal, LauncherTheme.Space.medium).frame(height: LauncherTextSize.current.box(26))
         .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
         .launcherTooltip(text).accessibilityElement(children: .combine)
     }

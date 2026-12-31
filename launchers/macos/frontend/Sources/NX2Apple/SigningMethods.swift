@@ -92,7 +92,8 @@ struct SigningMethods: View {
         .launcherInset()
     }
 
-    private static let rowHeight: CGFloat = 52, labelMinWidth: CGFloat = 40
+    private static var rowHeight: CGFloat { LauncherTextSize.current.box(52, lines: 2) }
+    private static let labelMinWidth: CGFloat = 40
 
     private func row<Value: View, Action: View>(_ label: String, button: String, @ViewBuilder value: () -> Value, @ViewBuilder trailing: () -> Action) -> some View {
         HStack(spacing: LauncherTheme.Space.small) {

@@ -38,7 +38,7 @@ struct LocalPlayersPanel: View {
     @ObservedObject var loc: Localizer
     let close: () -> Void
     let changed: () -> Void
-    private static let rowHeight: CGFloat = 48
+    private static var rowHeight: CGFloat { LauncherTextSize.current.box(48, lines: 2) }
     @State private var players: [LocalPlayer]   // 打开前就取好：第一次量到的高度就是对的
     @State private var current: String
     @State var editing: Editing = .none

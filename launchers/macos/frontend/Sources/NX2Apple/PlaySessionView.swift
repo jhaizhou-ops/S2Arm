@@ -170,7 +170,7 @@ struct PlaySessionView: View {
         return HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 0) {
                 Group {
-                    if done { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16).foregroundStyle(LauncherPalette.ready) }
+                    if done { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark).foregroundStyle(LauncherPalette.ready) }
                     else if running { LauncherSpinner() }
                     else { Circle().strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1.5).frame(width: 16, height: 16) }
                 }

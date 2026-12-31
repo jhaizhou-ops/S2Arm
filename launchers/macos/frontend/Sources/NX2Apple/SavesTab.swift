@@ -103,7 +103,7 @@ struct SavesTab: View {
                 SaveRowIcon(symbol: "gearshape", title: loc.t("save.cloud.settings"), id: "saves.cloud.settings", action: openSettings).padding(.leading, LauncherTheme.Space.small)
             }
         }
-        .padding(.horizontal, LauncherTheme.Space.page).frame(height: 48)
+        .padding(.horizontal, LauncherTheme.Space.page).frame(height: LauncherTextSize.current.box(48))
     }
 
     private var syncing: Bool { model.cloudSyncing }
@@ -139,7 +139,7 @@ struct SavesTab: View {
             Image(systemName: "person.crop.circle").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
             Text(name).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
         }
-        .foregroundStyle(LauncherTheme.Colors.text).frame(height: 26).launcherTooltip(note)
+        .foregroundStyle(LauncherTheme.Colors.text).frame(height: LauncherTextSize.current.box(26)).launcherTooltip(note)
         .accessibilityElement(children: .ignore).accessibilityLabel(note).accessibilityIdentifier("saves.player")
     }
 
@@ -157,7 +157,7 @@ struct SavesTab: View {
             Spacer(minLength: 0)
             player
         }
-        .padding(.horizontal, LauncherTheme.Space.page).frame(height: 48)
+        .padding(.horizontal, LauncherTheme.Space.page).frame(height: LauncherTextSize.current.box(48))
     }
 
     private var devices: [SaveDevice] { desk.places }
@@ -337,7 +337,7 @@ struct SavesTab: View {
                 Text(loc.t("save.restore.title")).font(LauncherTheme.TypeStyle.card).lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
                 LauncherInfoTip(text: loc.t("save.restore.info"), id: "saves.restore.info")
             }
-            .frame(width: 120, height: 36, alignment: .leading)
+            .frame(width: LauncherTextSize.current.column(120), height: LauncherControl.height, alignment: .leading)
             VStack(spacing: LauncherTheme.Space.small) {
                 line("save.restore.pick") { sourceMenu }
                 line("save.restore.to") { targetMenu }
@@ -348,7 +348,7 @@ struct SavesTab: View {
                     Button(loc.t("save.do.restore"), icon: "clock.arrow.circlepath") { desk.start(from: title(desk.source), to: name(desk.target)) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).fixedSize().disabled(!canRestore).controllerID("saves.restore")
                 }
-                .frame(height: 36)
+                .frame(height: LauncherControl.height)
             }
         }
         .padding(.horizontal, LauncherTheme.Space.page).padding(.vertical, LauncherTheme.Space.medium)
@@ -358,9 +358,9 @@ struct SavesTab: View {
     private func line<Menu: View>(_ key: String, @ViewBuilder _ menu: () -> Menu) -> some View {
         HStack(spacing: LauncherTheme.Space.small) {
             Text(loc.t(key)).font(LauncherTheme.TypeStyle.section).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, alignment: .leading)
-            menu().frame(width: 280)
+            menu().frame(width: 280 + LauncherTextSize.current.control * 3)
         }
-        .frame(height: 36)
+        .frame(height: LauncherControl.height)
     }
 
     private var canRestore: Bool {

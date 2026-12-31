@@ -588,7 +588,7 @@ private struct WaitingRow: View {
     var selected: Bool = false
     var body: some View {
         HStack(spacing: 8) {
-            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(selected ? .primary : .secondary).frame(width: 20, alignment: .leading)
+            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(selected ? .primary : .secondary).frame(width: LauncherTextSize.current.column(20), alignment: .leading)
             HStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -647,7 +647,7 @@ private struct PlayerRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(.secondary).frame(width: 20, alignment: .leading)
+            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(.secondary).frame(width: LauncherTextSize.current.column(20), alignment: .leading)
             HStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 2, style: .continuous).fill(playerLights(number)[i] ? Self.ledOn : Self.ledOff).frame(width: 8, height: 8)

@@ -43,7 +43,7 @@ struct AppleLoginSheet: View {
                     } else if let prompt = model.appleLoginPrompt { codeForm(prompt) } else { signInForm }
                 }
             }
-            LauncherSheetFooter {
+            LauncherSheetFooter(lead: {
                 if working {
                     LauncherSpinner()
                     Text(lx(loc, "working")).font(LauncherTheme.TypeStyle.detail).launcherProcessing()
@@ -52,6 +52,7 @@ struct AppleLoginSheet: View {
                         CopyReportButton(model: model, gameID: nil, operations: ["appleLogin"], fallback: failure?.text ?? "").launcherTooltip(loc.reportHint)
                     } else { LauncherSheetNote(lx(loc, "privacy")) }
                 }
+            }) {
                 Spacer()
                 if isDone {   // 登录成功页发现登错了号：就地回到输入页换一个，不用先关掉再去设置里找
                     Button(loc.t("login.switch"), icon: "arrow.left.arrow.right") { model.switchAppleLogin() }

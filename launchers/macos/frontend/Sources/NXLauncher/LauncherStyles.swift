@@ -75,7 +75,7 @@ package enum LauncherControl {
     /// What the label of a button may take.
     package static let buttonLabelWidth: CGFloat = width - 2 * LauncherTheme.Space.large
     /// Buttons, dropdowns and input fields share one height, independent of label or language.
-    package static let height: CGFloat = LauncherTheme.Metrics.controlHeight
+    package static var height: CGFloat { LauncherTheme.Metrics.controlHeight }
     /// A label that is a little too long shrinks to this share of its size before it is cut.
     package static let minimumLabelScale: CGFloat = 0.85
     /// The room a dropdown's choice has beside its chevron and the gap to it.
@@ -284,7 +284,7 @@ package struct LauncherRadioRow<Label: View>: View {
     @State private var hovered = false
     /// 圆圈占的宽，加上和标题之间的空：说明从这里开始，和标题对齐
     package static var indent: CGFloat { side + LauncherTheme.Space.small }
-    private static var side: CGFloat { 16 }
+    private static var side: CGFloat { LauncherTheme.IconSize.mark }
     package init(selected: Bool, note: String = "", noteColor: Color? = nil, tooltip: String = "", tooltipShown: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
         self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary; self.tooltip = tooltip; self.tooltipShown = tooltipShown
     }

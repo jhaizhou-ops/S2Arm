@@ -62,7 +62,7 @@ extension EnvironmentValues {
     }
 }
 
-/// 组名：全站同一级（16 Bold）
+/// 组名：全站同一级（`TypeStyle.card`）
 package struct LauncherGroupTitle: View {
     let text: String
     let accessory: AnyView?
@@ -71,7 +71,7 @@ package struct LauncherGroupTitle: View {
 
     /// 左栏里最长的一个词放不下时缩小字号，不把一个词从中间拆开（西文的长词）
     private var font: Font {
-        guard let column, let face = Typography.manropeFont(size: 16, weight: .bold) else { return LauncherTheme.TypeStyle.card }
+        guard let column, let face = Typography.manropeFont(size: LauncherTextSize.current.text(16), weight: .bold) else { return LauncherTheme.TypeStyle.card }
         let room = column - (accessory == nil ? 0 : LauncherTheme.Space.section) - 1
         let longest = text.split(whereSeparator: { $0.isWhitespace }).filter { $0.allSatisfy { $0.isASCII || $0.isLetter && $0.utf8.count < 3 } }.map { word -> CGFloat in
             CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: String(word), attributes: [.font: face])), nil, nil, nil))

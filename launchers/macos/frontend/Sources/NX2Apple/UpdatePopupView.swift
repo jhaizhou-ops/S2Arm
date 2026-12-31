@@ -112,8 +112,9 @@ struct UpdatePopupView: View {
             Image(nsImage: BrandArt.mark).resizable().interpolation(.high).scaledToFit().frame(width: Self.iconSide, height: Self.iconSide).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: LauncherTheme.Space.medium) {
-                    Text(title).font(LauncherTheme.TypeStyle.panelTitle).launcherWrap().accessibilityAddTraits(.isHeader)
-                    mark()
+                    Group { if link { Text(title).fixedSize() } else { Text(title).launcherWrap() } }   // 有完整日志链接时标题只是名字和版本号，不折行
+                        .font(LauncherTheme.TypeStyle.panelTitle).accessibilityAddTraits(.isHeader)
+                    mark().fixedSize()
                     Spacer(minLength: 0)
                     if link { fullLogLink.fixedSize() }
                 }

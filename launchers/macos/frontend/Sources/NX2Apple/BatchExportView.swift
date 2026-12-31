@@ -236,6 +236,8 @@ struct BatchExportView: View {
         /// 一般大小的窗口收窄，留给游戏名和状态
         init(_ width: CGFloat) {
             if width < BatchExportView.twoColumns + 240 { platforms = [.ios: 96, .tvos: 96, .android: 96, .mac: 60] }
+            let wider = LauncherTextSize.current.control * 2   // 字大了，平台名不贴到下一栏的勾选框
+            platforms = platforms.mapValues { $0 + wider }
         }
     }
 
@@ -311,7 +313,7 @@ struct BatchExportView: View {
         .frame(minHeight: Self.rowHeight)
     }
 
-    static let rowHeight: CGFloat = 72
+    static var rowHeight: CGFloat { LauncherTextSize.current.box(72, lines: 2) }
 
     private func gameRow(_ row: BatchRow, _ cells: Cells, _ columns: Columns) -> some View {
         let locked = model.batchLocked(row.id), note = status(row, cells), missing = originals(row, cells), away = note.text == missing?.text ? missing : nil

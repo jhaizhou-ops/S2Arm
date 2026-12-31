@@ -202,7 +202,7 @@ struct InstallLayoutRow: View {
             // 由上到下：选哪种 → 是什么 → 适合谁 → 推荐理由；只有名字是大字
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {   // 名字折成两行时，圆点和标签都对着第一行
-                    Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16).foregroundStyle(on ? LauncherPalette.cream : .secondary)
+                    Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark).foregroundStyle(on ? LauncherPalette.cream : .secondary)
                     ViewThatFits(in: .horizontal) {   // 名字长的语言：推荐标签换到名字下面，不把名字挤成两行
                         HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) { cardTitle(title, value, recommended, m) }
                         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) { cardTitle(title, value, recommended, m) }

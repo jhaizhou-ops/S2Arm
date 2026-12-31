@@ -357,7 +357,7 @@ struct WelcomeView: View {
         return picked.prefix(3).map(\.name).joined(separator: loc.t("s2arm.punct.list")) + (gameCount > 3 ? "…" : "")
     }
 
-    private static let gameRow: CGFloat = 59
+    private static var gameRow: CGFloat { LauncherTextSize.current.box(59, lines: 2) }
     /// 最多露出 5 款，其余在清单里滚
     private var gameList: some View {
         let list = LazyVStack(spacing: 0) {

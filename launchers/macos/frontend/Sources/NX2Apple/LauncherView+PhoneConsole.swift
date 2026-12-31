@@ -412,7 +412,7 @@ extension LauncherView {
         let choosing = model.consoleChoosing == c.bundleId
         return Button { model.runConsoleAction(.chooseApp, device: phone.device, bundleId: c.bundleId, language: loc.lang.sharedCode) } label: {
             HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
-                Image(systemName: choosing ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: choosing ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark)
                     .foregroundStyle(choosing ? LauncherPalette.cream : .secondary)
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     Text(loc.t("console.choose." + c.source.rawValue)).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap()

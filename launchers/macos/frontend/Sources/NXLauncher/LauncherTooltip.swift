@@ -316,7 +316,7 @@ public final class LauncherTooltipBubble: NSView {
         let parts = note ? [text] : text.split(separator: "\n", maxSplits: 1).map(String.init)
         func style(_ size: CGFloat, _ weight: NSFont.Weight, _ color: Color, _ alignment: NSTextAlignment) -> [NSAttributedString.Key: Any] {
             let lines = NSMutableParagraphStyle(); lines.lineSpacing = 3; lines.paragraphSpacing = 4; lines.alignment = alignment
-            return [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: NSColor(color), .paragraphStyle: lines]
+            return [.font: NSFont.systemFont(ofSize: LauncherTextSize.current.text(size), weight: weight), .foregroundColor: NSColor(color), .paragraphStyle: lines]
         }
         func styled(_ alignment: NSTextAlignment) -> NSAttributedString {
             let whole = NSMutableAttributedString(string: parts.first ?? "", attributes: note ? style(12, .regular, LauncherTheme.Colors.text, alignment)

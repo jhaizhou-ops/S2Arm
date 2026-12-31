@@ -168,7 +168,7 @@ package struct CardRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {   // 名称折成两行时，状态点和 ⓘ 对着第一行
                     if let dot, let symbol {
-                        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(dot).frame(width: 16).accessibilityHidden(true)
+                        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(dot).frame(width: LauncherTheme.IconSize.mark).accessibilityHidden(true)
                     } else if let dot { Circle().fill(dot).frame(width: Self.dotSize, height: Self.dotSize).alignmentGuide(.firstTextBaseline) { $0.height / 2 + LauncherTheme.Space.xSmall + 1 }.accessibilityHidden(true) }
                     Text(title).font(plain ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).launcherWrap()
                     accessory.frame(height: LauncherTheme.IconSize.button).alignmentGuide(.firstTextBaseline) { $0.height / 2 + LauncherTheme.Space.xSmall + 1 }.padding(.leading, -LauncherTheme.Space.xSmall)
@@ -188,7 +188,7 @@ package struct CardRow<Trailing: View>: View {
                     if let path { ShortPath(path) }
                     if !detail2.isEmpty {
                         if detail2.hasPrefix("/") || detail2.hasPrefix("~") { PathLink(detail2) }
-                        else { Text(detail2).font(.mono(12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(detail2) }
+                        else { Text(detail2).font(LauncherTheme.TypeStyle.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(detail2) }
                     }
                     if !ready.isEmpty { note(ready, "checkmark", LauncherPalette.ready) }
                     if !warning.isEmpty { note(warning, "exclamationmark.triangle", LauncherPalette.warning) }
@@ -235,7 +235,7 @@ package struct PathLink: View {
     package var body: some View {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-        let text = Text(path).font(.mono(12)).lineLimit(1).truncationMode(.middle)
+        let text = Text(path).font(LauncherTheme.TypeStyle.path).lineLimit(1).truncationMode(.middle)
         if exists {
             Button {
                 if isDir.boolValue { NSWorkspace.shared.open(url) } else { NSWorkspace.shared.activateFileViewerSelecting([url]) }

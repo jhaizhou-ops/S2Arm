@@ -318,7 +318,7 @@ struct MoreMenu: View {
     private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
 
     var body: some View {
-        LauncherFadingScroll { list }.frame(width: 260).frame(maxHeight: room)
+        LauncherFadingScroll { list }.frame(width: 260 + LauncherTextSize.current.control * 5).frame(maxHeight: room)
             .font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark)
     }
 

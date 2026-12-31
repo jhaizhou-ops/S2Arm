@@ -318,7 +318,7 @@ private struct CertFileStyle: ButtonStyle, PadRingShaped {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous), hot = hovered && enabled
         configuration.label
             .padding(.horizontal, LauncherTheme.Space.large)
-            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52)
+            .frame(maxWidth: .infinity, minHeight: LauncherTextSize.current.box(52, lines: 2), maxHeight: LauncherTextSize.current.box(52, lines: 2))
             .background(targeted || configuration.isPressed ? LauncherTheme.Colors.active : hot ? LauncherTheme.Colors.hover : LauncherTheme.Colors.card, in: shape)
             .overlay(shape.strokeBorder(targeted ? LauncherTheme.Colors.focus : empty ? LauncherTheme.Colors.borderStrong : LauncherTheme.Colors.border,
                                         style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: empty ? [7, 5] : [])))
@@ -419,7 +419,7 @@ private struct DevCertChoiceRow: View {
         let id = "export.sign.choose.row." + entry.entry
         Button(action: select) {
             HStack(spacing: 12) {
-                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark)
                     .foregroundStyle(on ? LauncherPalette.cream : .secondary)
                     .launcherTooltip(entry.bundleId, placement: .above, shown: focused && !entry.bundleId.isEmpty, delay: 0.5)
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {

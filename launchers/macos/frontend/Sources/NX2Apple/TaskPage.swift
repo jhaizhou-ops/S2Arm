@@ -382,18 +382,22 @@ private struct TaskRow: View {
         .onHover { over = $0 }
     }
 
-    /// 出包：各平台一颗胶囊；装置：图标和名称。后面接整件的状态，放不下时省略的是装置名称
+    /// 出包：各平台一颗胶囊；装置：图标和名称。后面接整件的状态，放不下时省略的是装置名称；只剩一两个字宽就整个不放，留图标
     private var status: some View {
+        ViewThatFits(in: .horizontal) { statusRow(named: true); statusRow(named: false) }.font(LauncherTheme.TypeStyle.caption)
+    }
+    private func statusRow(named: Bool) -> some View {
         HStack(spacing: 6) {
             if let d = task.device {
                 PlatformMark(symbol: task.state.lostDevice ? "iphone.slash" : d.symbol)
-                Text(text.deviceName(d)).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail)
-                Text("·").foregroundStyle(LauncherTheme.Colors.secondary)
+                if named {
+                    Text(text.deviceName(d)).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail).frame(idealWidth: 40, alignment: .leading)
+                    Text("·").foregroundStyle(LauncherTheme.Colors.secondary)
+                }
             } else { ForEach(task.platforms, id: \.self) { PlatformPill(platform: $0, state: task.state(of: $0)) } }
             if task.state == .running, task.fraction == nil { LauncherSpinner(size: 10) }
             Text(text.status(task)).monospacedDigit().lineLimit(1).launcherProcessing(task.moving, idle: text.color(task)).layoutPriority(1)
         }
-        .font(LauncherTheme.TypeStyle.caption)
     }
 
     /// 逐个平台念名称和状态

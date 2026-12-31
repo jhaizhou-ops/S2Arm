@@ -43,6 +43,22 @@
 
 游戏封面、手柄示意图、品牌徽标和首页的主操作保留各自的内容比例，不套用普通设置控件的尺寸。 封面边框：没选中 1 pt 14% 白（指到 45%），选中 1 pt 淡奶油色，手柄或键盘焦点停在上面时 3 pt 的 `LauncherFocusRing`（`Focus.cardWidth`）。
 
+### 文字大小（设置 → 通用 → 显示）
+
+上面的数都是「标准」一档。玩家可以选小、标准、大、特大，规则只写在 `LauncherTextSize.swift`；页面照样用 `TypeStyle`、`Metrics`、`IconSize`，换档当场重画，不关弹窗。游戏里的面板不跟着变。
+
+| | 小 | 标准 | 大 | 特大 |
+|---|---|---|---|---|
+| 28 以下的字 | −1，最小 11 | 0 | +2 | +4 |
+| 28 以上的大标题 | 不变 | 不变 | 不变 | 不变 |
+| 按钮、下拉、输入框、菜单一行的高 | 不变 | 不变 | +4 | +8 |
+| 跟着文字的图标 | 不变 | 不变 | +2 | +4 |
+| 封面角标的字 | 11 | 11 | 13 | 13 |
+
+- 顶栏和首页工具栏只有图标的按钮、开关不变；特大时分组名那一栏 160、设置行上下留 8
+- 定死高度、里面有字的一格用 `box(_:lines:)`，定死宽度的一栏字用 `column(_:)`
+- 弹窗底栏左边有说明或按钮时用 `LauncherSheetFooter(lead:)`：大、特大一排放不下就移到按钮上面，不缩按钮上的字
+
 ### 导航流光与焦点框原型（唯一入口）
 
 业务页不手工拼装 `PadRingBox`、`LauncherFocusRing`、`launcherHoverEdge` 或 `.controllerButtonStyle(.launcherSteady).controllerRingRadius(...)`，全部按交互原型选用 `Sources/NXLauncher/LauncherFocusPrimitives.swift` 里的共用入口（`LauncherStyleTests.testFocusRingsUseSharedPrimitives` 扫描源码把关）：

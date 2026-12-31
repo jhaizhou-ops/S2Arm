@@ -211,7 +211,7 @@ struct ImportSheet: View {
     }
 
     private var footer: some View {
-        LauncherSheetFooter {
+        LauncherSheetFooter(lead: {
             if let notice {   // 整个弹窗的提醒放左下角，按钮在右边
                 Text(notice.text).font(LauncherTheme.TypeStyle.detail).foregroundStyle(notice.failed ? LauncherPalette.danger : LauncherPalette.warning).lineLimit(3).launcherWrap()
                     .accessibilityIdentifier("import.notice")
@@ -221,6 +221,7 @@ struct ImportSheet: View {
                         .launcherHandCursor().controllerID("import.show")
                 }
             }
+        }) {
             Spacer(minLength: 0)
             if let notice, notice.failed {
                 CopyReportButton(model: model, gameID: nil, operations: ["import", "keys", "setup"], fallback: notice.text).fixedSize().launcherTooltip(loc.reportHint)

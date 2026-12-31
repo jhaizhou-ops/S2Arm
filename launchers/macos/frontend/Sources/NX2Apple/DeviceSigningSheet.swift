@@ -195,7 +195,7 @@ struct DeviceSigningSheet: View {
             } else {
                 ForEach(steps("sign.import.step"), id: \.0) { name, how in
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Text(name).fontWeight(.semibold).foregroundStyle(LauncherTheme.Colors.text).frame(width: 84, alignment: .leading)
+                        Text(name).fontWeight(.semibold).foregroundStyle(LauncherTheme.Colors.text).frame(width: LauncherTextSize.current.column(84), alignment: .leading)
                         Text(how).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
                     }
                     .font(LauncherTheme.TypeStyle.caption)
@@ -329,7 +329,7 @@ enum IdentityFailure: String {
 }
 
 /// 签署管理上面的小窗都一样高：换步骤、出错误时按钮不跳
-private let signingStepHeight: CGFloat = 268
+@MainActor private var signingStepHeight: CGFloat { LauncherTextSize.current.box(268, lines: 6) }
 
 /// 选团队；几张证书时选用哪一张。选完只回到上一页，还没生效
 struct SigningPickSheet: View {

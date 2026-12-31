@@ -106,7 +106,7 @@ struct GameInfoPanel: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            Text(value).font(mono ? .mono(11) : LauncherTheme.TypeStyle.detailStrong).monospacedDigit().lineLimit(1).truncationMode(.middle)
+            Text(value).font(mono ? LauncherTheme.TypeStyle.pathSmall : LauncherTheme.TypeStyle.detailStrong).monospacedDigit().lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(value == "-" ? LauncherTheme.Colors.tertiary : LauncherTheme.Colors.text)
         }
         .padding(.vertical, 6)

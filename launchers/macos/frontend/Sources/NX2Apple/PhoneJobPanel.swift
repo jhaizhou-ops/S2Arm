@@ -476,7 +476,7 @@ struct PhoneJobPanel: View {
 private struct NumberMark: View {
     let n: Int
     init(_ n: Int) { self.n = n }
-    var body: some View { Text("\(n)").font(LauncherTheme.TypeStyle.badge).frame(width: 22, height: 22).background(LauncherTheme.Colors.control, in: Circle()) }
+    var body: some View { Text("\(n)").font(LauncherTheme.TypeStyle.badge).frame(width: 22 + LauncherTextSize.current.icon, height: 22 + LauncherTextSize.current.icon).background(LauncherTheme.Colors.control, in: Circle()) }
 }
 
 /// 失败 / 取消的标记：和成功的 SuccessSeal 同尺寸，线条圆圈 + 符号，不垫底色

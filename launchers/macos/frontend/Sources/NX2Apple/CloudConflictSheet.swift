@@ -82,7 +82,7 @@ struct CloudConflictSheet: View {
         let c = conflict.choices[i], on = i == picked
         return Button { picked = i } label: {
             HStack(spacing: 12) {
-                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark)
                     .foregroundStyle(on ? LauncherPalette.cream : .secondary)
                 Image(systemName: c.isLocal || c.platform == "mac" ? "laptopcomputer" : c.platform == "ipad" ? "ipad" : "iphone")
                     .font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).frame(width: 24).accessibilityHidden(true)

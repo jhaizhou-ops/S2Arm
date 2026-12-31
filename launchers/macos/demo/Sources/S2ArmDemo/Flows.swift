@@ -30,6 +30,12 @@ extension Stage {
         guard let hit = model.gamepad.targets(in: top).first(where: { $0.id.hasPrefix(prefix) }) else { throw Wrong(description: "没有 \(prefix) 开头的按钮") }
         return hit.id
     }
+    /// 画面上这个控件现在多高
+    func height(_ id: String) throws -> CGFloat {
+        var top = window!; while let s = top.attachedSheet { top = s }
+        guard let hit = model.gamepad.targets(in: top).first(where: { $0.id == id }) else { throw Wrong(description: "没有 \(id)") }
+        return hit.frame.height
+    }
     func idle() async throws { try await until("任务都做完", seconds: 60) { !model.tasks.isEmpty && !model.tasks.contains { $0.state.live } }; try await pause(300) }
     func select(_ id: String) async throws { model.selectedID = id; try await pause(350) }
     /// 下拉菜单：打开，选一项
@@ -206,6 +212,18 @@ extension Stage {
             try await s.press("hero.more"); try await s.press("more.freeSpace"); try await s.opened()
             for id in ["space.mode.overview", "space.mode.saves", "space.mode.game"] { try await s.press(id); try await s.pause(400) }
             try await s.press("space.close"); try await s.shut()
+        },
+        Flow(id: "text-size", title: "文字大小：四档当场换，设置页不关，按钮跟着变高，关掉以后首页也变了") { s in
+            defer { LauncherTextSize.current = .standard }
+            LauncherTextSize.current = .standard; try await s.pause(300); let hero = try s.height("hero.more")
+            s.model.showEnvironment = true; try await s.opened(); let button = try s.height("settings.done")
+            for size in [LauncherTextSize.xLarge, .small, .large, .standard, .xLarge] {
+                try await s.choose("settings.textSize", "dropdown." + size.rawValue); try await s.pause(500)
+                try s.expect("设置页还开着", s.sheets == 1); try s.expect("记住了 \(size.rawValue)", LauncherTextSize.stored() == size)
+                let now = try s.height("settings.done"); try s.expect("\(size.rawValue)：关闭按钮高 \(now)", abs(now - button - size.control) < 1)
+            }
+            try await s.press("settings.done"); try await s.shut()
+            let now = try s.height("hero.more"); try s.expect("首页按钮高 \(hero) → \(now)", abs(now - hero - 8) < 1)
         },
         Flow(id: "pad", title: "手柄：X 开搜索、停在游戏上按确认开始") { s in
             s.pad(.playstation); let nav = s.model.gamepad; nav.handle(.search); try await s.pause(500)
