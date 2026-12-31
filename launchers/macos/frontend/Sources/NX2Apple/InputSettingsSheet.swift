@@ -868,7 +868,7 @@ struct InputControllerMap: View {
                     .font(active ? LauncherTheme.TypeStyle.badge : LauncherTheme.TypeStyle.micro)
                     .foregroundStyle(conflict ? LauncherPalette.danger : .secondary)
                     .lineLimit(1).minimumScaleFactor(0.7).launcherTooltipIfCut(recording == target ? "" : names.short(config, target), scale: 0.7).frame(width: JoyConGeometry.shoulder.width, height: LauncherTheme.Space.large).padding(.top, LauncherTheme.Space.xSmall)   // 键名缩小时键帽也不移位
-                    .contentShape(Rectangle()).onTapGesture { pick(target) }.launcherHandCursor().accessibilityHidden(true)
+                    .contentShape(Rectangle()).onTapGesture { pick(target) }.onHover { if $0 { hoveredKey = target } else if hoveredKey == target { hoveredKey = nil } }.launcherHandCursor().accessibilityHidden(true)
             }
         }
         .launcherTooltip(wide ? "" : names.target(target) + " · " + names.short(config, target))   // 肩键的键名和绑定都写在旁边

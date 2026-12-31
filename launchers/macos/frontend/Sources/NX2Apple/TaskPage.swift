@@ -245,7 +245,7 @@ struct TaskPage: View {
         HStack(spacing: LauncherTheme.Space.small) {
             if t?.state == .failed { ContactLinks() }
             Spacer(minLength: LauncherTheme.Space.medium)
-            Button { model.closeTasks() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
+            Button { model.closeTasks() } label: { Label(loc.t("s2arm.play.back"), systemImage: LauncherIcon.library) }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).keyboardShortcut(.cancelAction)
                 .controllerID("tasks.library").controllerShortcut(.back, focused: opened)
             if let t { actions(t) }

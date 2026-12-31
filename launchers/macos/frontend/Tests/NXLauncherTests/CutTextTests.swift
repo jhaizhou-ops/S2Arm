@@ -52,12 +52,13 @@ import TestPixels
         for (options, details) in [(short, [:]), (short + [("c", long)], [:]), (short + [("c", long)], ["a": "说明", "b": "说明", "c": long])] as [([(value: String, label: String)], [String: String])] {
             let width = LauncherDropdownLayout.width(labels: options.map(\.label) + details.values, button: 0)
             let height = LauncherDropdownLayout.contentHeight(rows: options.count, tall: !details.isEmpty, extra: LauncherDropdownLayout.wrapped(options, details: details, width: width))
-            let list = LauncherDropdownList(options: options, selection: "a", label: "", details: details, choose: { _ in }, close: {}).frame(width: width, height: height)
-            let window = open(list.background(Color(white: 0.15)), CGSize(width: width, height: height))
+            let list = LauncherDropdownList(options: options, selection: "a", label: "", details: details, choose: { _ in }, close: {})
+            let natural = NSHostingView(rootView: list.frame(width: width)).fittingSize.height
+            let window = open(list.frame(width: width, height: height).background(Color(white: 0.15)), CGSize(width: width, height: height))
             defer { window.close() }
-            let scroll = try XCTUnwrap(find(NSScrollView.self, in: window.contentView).first), document = try XCTUnwrap(scroll.documentView)
-            XCTAssertLessThanOrEqual(document.frame.height, height + 1, "单子要够高，折行的那项不用滚动")
-            XCTAssertGreaterThan(document.frame.height, height - 24, "也不留一大块空白")
+            XCTAssertTrue(find(NSScrollView.self, in: window.contentView).isEmpty)
+            XCTAssertLessThanOrEqual(natural, height + 1, "单子要够高，折行的那项不用滚动")
+            XCTAssertGreaterThan(natural, height - 24, "也不留一大块空白")
             if let to = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"] {
                 try TestPixels.render(try XCTUnwrap(window.contentView))?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: to).appendingPathComponent("dropdown-\(options.count)-\(details.count).png"))
             }

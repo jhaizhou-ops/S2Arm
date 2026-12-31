@@ -199,7 +199,7 @@ struct WelcomeView: View {
                 .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
             Spacer(minLength: LauncherTheme.Space.section)
             // 每个状态都在：没放密钥、还没有游戏也能先进去看；三步都做完时让「一键出包」当主按钮
-            let library = Button { model.openLibrary() } label: { Label(loc.t("library.enter"), systemImage: "square.grid.2x2") }
+            let library = Button { model.openLibrary() } label: { Label(loc.t("library.enter"), systemImage: LauncherIcon.library) }
             Group {
                 if export { library.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
                 else { library.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction) }

@@ -216,7 +216,7 @@ struct BatchExportView: View {
 
     private func tabs(_ cells: [String: Cells]) -> some View {
         LauncherTabs(options: Tab.allCases.map { ($0.rawValue, $0 == .updates ? loc.t("home.hint.update") : t("tab." + $0.rawValue)) }, selection: tab.rawValue, idPrefix: "batch.tab.",
-                     symbols: ["all": "square.grid.2x2", "unpacked": LauncherIcon.pack, "packed": LauncherIcon.done, "updates": "arrow.clockwise"],
+                     symbols: ["all": LauncherIcon.library, "unpacked": LauncherIcon.pack, "packed": LauncherIcon.readyToPlay, "updates": LauncherIcon.update],
                      counts: Dictionary(uniqueKeysWithValues: Tab.allCases.map { tab in (tab.rawValue, model.batchDraft.filter { matches(tab, cells[$0.id]) }.count) })) { tab = Tab(rawValue: $0) ?? .all }
             .fixedSize()
     }
@@ -428,7 +428,7 @@ struct BatchExportView: View {
                 BatchLocationButton(model: model, language: uiLanguage, sum: sum).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: LauncherTheme.Space.small) {
-                Button { model.leaveBatch() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
+                Button { model.leaveBatch() } label: { Label(loc.t("s2arm.play.back"), systemImage: LauncherIcon.library) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).controllerID("batch.library").controllerShortcut(.back)
                 Button { model.startBatch() } label: {
                     Label(work.isEmpty ? t("go.none") : t(work.count == 1 ? "go.one" : "go", "\(work.count)"), systemImage: "shippingbox.fill")
@@ -472,7 +472,7 @@ private struct BatchBox<Title: View>: View {
             }
             .frame(minWidth: 32, minHeight: 32, alignment: .leading).contentShape(Rectangle())
         }
-        .controllerButtonStyle(LauncherSteadyButtonStyle(disabledOpacity: 1)).controllerRingOnCheckmark()
+        .controllerButtonStyle(LauncherSteadyButtonStyle(disabledOpacity: 1)).controllerRingOnCheckmark(line: nil)
         .disabled(disabled).opacity(!disabled || steady || (why != nil && look == .installed) ? 1 : why != nil ? 0.35 : 0.225)   // 已安装的绿勾是现状，不变淡
         .onHover { hovered = $0 }
         .launcherTooltip(tip, placement: .above, shown: focused && (!tip.isEmpty || why != nil), content: why, delay: 0.5)

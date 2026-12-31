@@ -112,7 +112,8 @@ private struct LauncherPadKeyboardView: View {
                             let value = keyboard.uppercase ? String(char).uppercased() : String(char)
                             Button { keyboard.value.append(value) } label: {
                                 Text(value).font(LauncherTheme.TypeStyle.section).frame(width: 50, height: 33).contentShape(Rectangle())
-                                    .background(LauncherTheme.Colors.hover, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
+                                    .background(LauncherTheme.Colors.control, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
+                                    .modifier(LauncherHighlight(selected: false, interactive: true, radius: LauncherTheme.Radius.small, edge: false))
                             }.controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).controllerID("pad.key." + String(char))
                         }
                     }.frame(maxWidth: .infinity)

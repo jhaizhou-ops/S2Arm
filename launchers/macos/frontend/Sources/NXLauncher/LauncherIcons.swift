@@ -18,6 +18,7 @@ package enum LauncherIcon {
 
     // 2. 核心动作（一个动作一个语义）
     package static let play = "play.fill"
+    package static let readyToPlay = "play.circle"
     package static let stop = "stop.fill"
     package static let pack = "shippingbox.fill"
     package static let importFile = "square.and.arrow.down"

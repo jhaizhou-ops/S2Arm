@@ -461,16 +461,19 @@ extension EnvironmentValues {
 }
 
 /// 一行（或一个选项块）：平时没有框，指到时浮出渐层亮边加一层淡底；选中的选项块底色一直留着，不靠框来分
-private struct LauncherHighlight: ViewModifier {
-    let selected: Bool
-    let interactive: Bool
-    let radius: CGFloat
-    var rest: Color = .clear
-    var edge: Bool = true
+package struct LauncherHighlight: ViewModifier {
+    package let selected: Bool
+    package let interactive: Bool
+    package let radius: CGFloat
+    package var rest: Color = .clear
+    package var edge: Bool = true
+    package init(selected: Bool, interactive: Bool, radius: CGFloat, rest: Color = .clear, edge: Bool = true) {
+        self.selected = selected; self.interactive = interactive; self.radius = radius; self.rest = rest; self.edge = edge
+    }
     @Environment(\.isEnabled) private var enabled
     @Environment(\.launcherPressed) private var pressed
     @State private var hovered = false
-    func body(content: Content) -> some View {
+    package func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let hot = hovered && interactive && enabled
         content

@@ -15,7 +15,7 @@ final class LauncherIconTests: XCTestCase {
         ("library", LauncherIcon.library), ("close", LauncherIcon.close), ("back", LauncherIcon.back),
         ("forward", LauncherIcon.forward), ("expand", LauncherIcon.expand), ("picker", LauncherIcon.picker),
         ("more", LauncherIcon.more), ("search", LauncherIcon.search), ("clearSearch", LauncherIcon.clearSearch),
-        ("play", LauncherIcon.play), ("stop", LauncherIcon.stop), ("pack", LauncherIcon.pack),
+        ("play", LauncherIcon.play), ("readyToPlay", LauncherIcon.readyToPlay), ("stop", LauncherIcon.stop), ("pack", LauncherIcon.pack),
         ("importFile", LauncherIcon.importFile), ("exportFile", LauncherIcon.exportFile),
         ("sendToDevice", LauncherIcon.sendToDevice), ("download", LauncherIcon.download),
         ("upgrade", LauncherIcon.upgrade), ("update", LauncherIcon.update), ("retry", LauncherIcon.retry),

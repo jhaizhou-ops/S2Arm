@@ -3,6 +3,7 @@
 // 从首页开始，按画面上真的按钮，一路走完每条流程，并检查做完的结果。run.sh flows [流程…]
 // 后端是示例数据；检查的是画面接不接得起来、按钮按得到、做完状态对不对
 import AppKit
+@testable import InGameUI
 @testable import NXLauncher
 @testable import NXModel
 @testable import NX2AppleUI

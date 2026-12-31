@@ -56,6 +56,13 @@ struct LocalPlayersPanel: View {
     private var store: LocalPlayers { S2ArmLauncherModel.playerStore(firstDefault: loc.t("s2arm.players.first")) }
     private func name(_ p: LocalPlayer) -> String { p.displayName(firstDefault: loc.t("s2arm.players.first")) }
 
+    private var removingBinding: Binding<LocalPlayer?> {
+        Binding(
+            get: { if case .removing(let uid) = editing { return players.first { $0.uid == uid } }; return nil },
+            set: { if $0 == nil, case .removing = editing { finish() } }
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
@@ -85,6 +92,23 @@ struct LocalPlayersPanel: View {
         .preferredColorScheme(.dark)   // 弹出面板是独立窗口，不跟主窗口的深色；不写时系统控件按浅色画
         .controllerButtonStyle(LauncherSecondaryButtonStyle())
         .controllerBackAction("players.back") { if editing != .none { finish() } else { close() } }
+        .sheet(item: removingBinding) { player in
+            VStack(alignment: .leading, spacing: 0) {
+                LauncherSheetHeading(loc.t("s2arm.players.remove.title").replacingOccurrences(of: "{0}", with: name(player))).launcherSheetHeader()
+                Text(loc.t("s2arm.players.remove.body")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap().launcherSheetBody()
+                Spacer(minLength: 0)
+                LauncherSheetFooter {
+                    Spacer()
+                    Button(loc.t("s2arm.players.cancel"), icon: LauncherIcon.close) { finish() }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("players.cancel")
+                    Button(loc.t("s2arm.players.remove"), icon: LauncherIcon.delete) { store.remove(player.uid); finish(removed: true); reload(); changed() }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerShortcut(.rightTrigger, focused: true).controllerID("players.remove.confirm")
+                }
+            }
+            .launcherSheet(.small, height: 210)
+            .launcherClickOutsideCloses { finish() }
+            .preferredColorScheme(.dark)
+        }
     }
 
     /// 这个面板没有行内缩，线和标题一样宽
@@ -107,15 +131,6 @@ struct LocalPlayersPanel: View {
         switch editing {
         case .renaming(let uid) where uid == p.uid:
             field(loc.t("s2arm.players.rename.confirm"), prompt: name(p)) { commit { try store.rename(p.uid, to: text) } }
-        case .removing(let uid) where uid == p.uid:
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                    Text(loc.t("s2arm.players.remove.title").replacingOccurrences(of: "{0}", with: name(p))).font(LauncherTheme.TypeStyle.section).launcherWrap()
-                    Text(loc.t("s2arm.players.remove.body")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
-                }
-                actions(loc.t("s2arm.players.remove"), form: false) { store.remove(p.uid); finish(removed: true); reload(); changed() }
-            }
-            .padding(.vertical, LauncherTheme.Space.xSmall)
         default:
             let now = p.uid == current
             LauncherActionRow(height: Self.rowHeight, id: "players.row." + (p.isFirst ? "first" : p.uid), accessibilityLabel: name(p),

@@ -10,10 +10,10 @@ enum HomeGroup: String, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .all: return "square.grid.2x2"
-        case .ready: return LauncherIcon.done
-        case .recent: return "clock.arrow.circlepath"
-        case .favorites: return "heart"
+        case .all: return LauncherIcon.library
+        case .ready: return LauncherIcon.readyToPlay
+        case .recent: return LauncherIcon.restoreSave
+        case .favorites: return LauncherIcon.favoriteOff
         }
     }
 }
