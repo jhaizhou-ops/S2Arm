@@ -45,6 +45,13 @@ static class Program
         Operand v = c.IAdd(c.IAdd(c.IMultiply(tx, Const(7)), c.IMultiply(ty, Const(1000))), Const(3));
         Operand lane = c.Load(StorageKind.Input, IoVariable.SubgroupLaneId);
         Operand p = c.ICompareEqual(c.BitwiseAnd(c.ShiftRightU32(v, Const(1)), Const(1)), Const(0));
+        Operand signedV = c.ISubtract(v, Const(2500));
+        Operand Reduce(Instruction op, Operand src)
+        {
+            Operand dst = Local();
+            c.Add(new Operation(Instruction.SubgroupReduce, (int)op, dst, src));
+            return dst;
+        }
         var outs = new Dictionary<string, Operand>
         {
             ["lane"] = lane,
@@ -57,6 +64,14 @@ static class Program
             ["alleq_p"] = c.VoteAllEqual(p),
             ["lt"] = c.Load(StorageKind.Input, IoVariable.SubgroupLtMask, null, Const(0)),
             ["ge"] = c.Load(StorageKind.Input, IoVariable.SubgroupGeMask, null, Const(0)),
+            ["reduce_add"] = Reduce(Instruction.Add, v),
+            ["reduce_and"] = Reduce(Instruction.BitwiseAnd, v),
+            ["reduce_or"] = Reduce(Instruction.BitwiseOr, v),
+            ["reduce_xor"] = Reduce(Instruction.BitwiseExclusiveOr, v),
+            ["reduce_umin"] = Reduce(Instruction.MinimumU32, v),
+            ["reduce_umax"] = Reduce(Instruction.MaximumU32, v),
+            ["reduce_smin"] = Reduce(Instruction.Minimum, signedV),
+            ["reduce_smax"] = Reduce(Instruction.Maximum, signedV),
         };
         c.SubgroupBarrier();
         outs["shfl_after_barrier"] = c.Shuffle(v, c.ISubtract(Const(31), lane));
@@ -133,6 +148,10 @@ static class Program
                     case Instruction.CompareEqual: value = x0 == x1 ? uint.MaxValue : 0; break;
                     case Instruction.CompareNotEqual: value = x0 != x1 ? uint.MaxValue : 0; break;
                     case Instruction.CompareGreaterOrEqual: value = (int)x0 >= (int)x1 ? uint.MaxValue : 0; break;
+                    case Instruction.Minimum: value = (uint)Math.Min((int)x0, (int)x1); break;
+                    case Instruction.Maximum: value = (uint)Math.Max((int)x0, (int)x1); break;
+                    case Instruction.MinimumU32: value = Math.Min(x0, x1); break;
+                    case Instruction.MaximumU32: value = Math.Max(x0, x1); break;
                     case Instruction.LogicalOr: value = (x0 | x1) != 0 ? uint.MaxValue : 0; break;
                     case Instruction.ConditionalSelect: value = x0 != 0 ? x1 : R(op.GetSource(2)); break;
                     default: throw new Exception("unsupported instruction left after rewrite: " + op.Inst + " " + op.StorageKind);
@@ -165,7 +184,19 @@ static class Program
         {
             int w = f >> 5, l = f & 31, b = w * 32, n = Math.Min(32, Threads - b);
             uint ballot = 0;
-            for (int i = 0; i < n; i++) ballot |= P(b + i) ? 1u << i : 0;
+            uint rAdd = 0, rAnd = uint.MaxValue, rOr = 0, rXor = 0, rUmin = uint.MaxValue, rUmax = 0;
+            int rSmin = int.MaxValue, rSmax = int.MinValue;
+            for (int i = 0; i < n; i++)
+            {
+                ballot |= P(b + i) ? 1u << i : 0;
+                uint vi = V(b + i);
+                int svi = unchecked((int)(vi - 2500u));
+                rAdd += vi; rAnd &= vi; rOr |= vi; rXor ^= vi;
+                if (vi < rUmin) rUmin = vi;
+                if (vi > rUmax) rUmax = vi;
+                if (svi < rSmin) rSmin = svi;
+                if (svi > rSmax) rSmax = svi;
+            }
             uint act = n == 32 ? uint.MaxValue : (1u << n) - 1;
             var e = new Dictionary<string, uint>
             {
@@ -177,6 +208,14 @@ static class Program
                 ["alleq_p"] = ballot == act || ballot == 0 ? uint.MaxValue : 0,
                 ["lt"] = (1u << l) - 1,
                 ["ge"] = ~((1u << l) - 1),
+                ["reduce_add"] = rAdd,
+                ["reduce_and"] = rAnd,
+                ["reduce_or"] = rOr,
+                ["reduce_xor"] = rXor,
+                ["reduce_umin"] = rUmin,
+                ["reduce_umax"] = rUmax,
+                ["reduce_smin"] = unchecked((uint)rSmin),
+                ["reduce_smax"] = unchecked((uint)rSmax),
             };
             if (5 < n) e["shfl5"] = V(b + 5);
             if ((l ^ 17) < n) e["shflxor17"] = V(b + (l ^ 17));

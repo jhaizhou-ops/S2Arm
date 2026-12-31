@@ -787,3 +787,4 @@
 20261227-1817-fs205-other-program-data.patch
 20261229-0345-android-direct-managed-gpu-declaration.patch
 20261228-1353-shader-subgroup-stages.patch
+20270101-0021-ampere-narrow-redux-match-all-reduce.patch

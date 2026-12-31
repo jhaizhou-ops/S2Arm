@@ -1825,17 +1825,23 @@ internal static unsafe class Program
                     Check(ok, $"REDUX / MATCH on a {lanes}-lane host: " + (warps == 1 ? "64 shuffles from constant lanes, ballot word 0 only (as before)" : $"only MATCH reads lane (host lane & ~31) | k, ballot words 0..{warps - 1}")
                         + $" (constant sources {r.constIdx}, total {r.total}, warp-based {r.based}, ballot words {string.Join(",", r.wordsTaken)})");
                 }
-                static byte[] CompileWarp(byte[] request, string name, int width, int inputWords)
+                static byte[] CompileWarp(byte[] request, string name, int width, int inputWords, bool narrowReduce = false)
                 {
                     byte[] result = DirectShaderCompiler.Compile(request);
                     using JsonDocument module = ParseResult(result);
                     byte[] spv = module.RootElement.GetProperty("content").GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64();
                     Check(SpirvVal(spv, name), $"{name} SPIR-V validation");
-                    if (width <= 32)
+                    if (width == 32 || (width == 16 && !narrowReduce))
                     {
                         // One width query for the active mask, one per shuffle, one for S2ANarrowWarp.
                         int queries = WidthQueries(result);
                         Check(queries == 2 + 32 * inputWords, $"{name} width queries={queries}, expected {2 + 32 * inputWords}");
+                    }
+                    else if (width == 16)
+                    {
+                        // Narrow SubgroupReduce path: one width query in ARedux/AMatch, one in S2ANarrowWarp.
+                        int queries = WidthQueries(result);
+                        Check(queries == 2, $"{name} width queries={queries}, expected 2");
                     }
                     if (width == 16)
                     {
@@ -1857,7 +1863,7 @@ internal static unsafe class Program
                         Ins(0x386, (24, 12), (32, 2), (40, 4), (73, 4), (76, 1)), exit), 5, csFacts);
                     byte[] req = Patch(RequestJson(ProfileJson(subgroupSize: width), "compute", 2, 1, $"redux-{width}-{op}-{signed}",
                         cs: cs, localSize: 64, sharedBytes: 0x100), (0, reduction.code, reduction.ctl, reduction.c1));
-                    byte[] spv = CompileWarp(req, $"redux-{width}-{op}-{signed}", width, 1);
+                    byte[] spv = CompileWarp(req, $"redux-{width}-{op}-{signed}", width, 1, narrowReduce: true);
                     if (width == 16) continue;
                     uint[] words = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
                     int shuffles = 0;
@@ -1891,7 +1897,7 @@ internal static unsafe class Program
                     });
                     byte[] req = Patch(RequestJson(ProfileJson(subgroupSize: width), "compute", 2, 1, name,
                         cs: cs, localSize: threads, sharedBytes: 0x100), (0, match.code, match.ctl, match.c1));
-                    byte[] spv = CompileWarp(req, name, width, u64 ? 2 : 1);
+                    byte[] spv = CompileWarp(req, name, width, u64 ? 2 : 1, narrowReduce: !any);
                     if (width == 16) continue;
                     uint[] words = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
                     int shuffles = 0, mins = 0, maxes = 0, ballots = 0;
@@ -1935,6 +1941,55 @@ internal static unsafe class Program
                     var f = WarpFacts(DirectShaderCompiler.Compile(WarpReq(16)));
                     Check(f.native == 0 && f.scopes.Contains(2) && !f.scopes.Contains(3),
                         $"REDUX / MATCH on a 16-lane host: no native subgroup op or lane input left, workgroup barriers only (native {f.native}, barrier scopes {string.Join(",", f.scopes)})");
+                }
+                // Divergent REDUX and MATCH.ALL on a 16-lane host (e.g. Mali-G1-Ultra): S2ANarrowWarp cannot
+                // place workgroup barriers in divergent control flow, so they lower cleanly to native Vulkan 1.1
+                // subgroup reductions with zero out-of-bounds shuffles; divergent MATCH.ANY still fails by name.
+                {
+                    static UInt128 Pred0(UInt128 op) => (op & ~((UInt128)0xfu << 12)); // guard = P0 (instead of PT=7)
+                    UInt128 tidX = Ins(0x919, (16, 5), (72, 0x21));                   // S2R R5, SR_TID.X
+                    UInt128 setP0 = Ins(0x00c | 4u << 9, (24, 5), (32, 0), (76, 5), (81, 0), (84, 7), (87, 7)); // ISETP.NE P0, PT, R5, 0, PT
+                    var divRedux = Nvn2(null, A(
+                        MovC(0, 0, 4), tidX, setP0,
+                        Pred0(Ins(0x3c4, (16, 4), (24, 0), (78, 3))),                 // @P0 REDUX.SUM UR4, R0
+                        Pred0(Ins(0x3a1, (16, 1), (24, 0), (81, 2))),                 // @P0 MATCH.ALL P2, R1, R0
+                        Ins(0x002 | 6u << 9, (16, 2), (24, 255), (32, 4), (72, 0xf)), // MOV R2, UR4
+                        Ins(0xb82, (16, 12), (24, 255), (38, 0x10), (73, 5)),
+                        Ins(0x386, (24, 12), (32, 1), (73, 4), (76, 1)),
+                        Ins(0x386, (24, 12), (32, 2), (40, 4), (73, 4), (76, 1)), exit), 5, csFacts);
+                    byte[] divReduxReq = Patch(RequestJson(ProfileJson(subgroupSize: 16), "compute", 2, 1, "nvn2-div-redux-16",
+                        cs: cs, localSize: 64, sharedBytes: 0x100), (0, divRedux.code, divRedux.ctl, divRedux.c1));
+                    string divReduxErr = Fail(divReduxReq);
+                    Check(divReduxErr == null, "divergent REDUX + MATCH.ALL on 16-lane compute compiles natively: " + (divReduxErr ?? "ok"));
+                    if (divReduxErr == null)
+                    {
+                        using JsonDocument d = ParseResult(DirectShaderCompiler.Compile(divReduxReq));
+                        byte[] spv = d.RootElement.GetProperty("content").GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64();
+                        Check(SpirvVal(spv, "nvn2-div-redux-16"), "divergent REDUX + MATCH.ALL on 16-lane: spirv-val");
+                        uint[] words = MemoryMarshal.Cast<byte, uint>(spv).ToArray();
+                        int shuffles = 0, iadds = 0, umins = 0, umaxs = 0;
+                        for (int i = 5; i < words.Length; i += (int)(words[i] >> 16))
+                        {
+                            switch (words[i] & 0xffff)
+                            {
+                                case 345: shuffles++; break;
+                                case 349: iadds++; break;
+                                case 354: umins++; break;
+                                case 357: umaxs++; break;
+                            }
+                        }
+                        Check(shuffles == 0 && iadds == 1 && umins == 1 && umaxs == 1,
+                            $"divergent REDUX + MATCH.ALL on 16-lane uses native reductions with zero shuffles (shuffle={shuffles} iadd={iadds} umin={umins} umax={umaxs})");
+                    }
+                    var divMatchAny = Nvn2(null, A(
+                        MovC(0, 0, 4), tidX, setP0,
+                        Pred0(Ins(0x3a1, (16, 1), (24, 0), (79, 1))),                 // @P0 MATCH.ANY R1, R0
+                        Ins(0xb82, (16, 12), (24, 255), (38, 0x10), (73, 5)),
+                        Ins(0x386, (24, 12), (32, 1), (73, 4), (76, 1)), exit), 5, csFacts);
+                    string divAnyErr = Fail(Patch(RequestJson(ProfileJson(subgroupSize: 16), "compute", 2, 1, "nvn2-div-match-any-16",
+                        cs: cs, localSize: 64, sharedBytes: 0x100), (0, divMatchAny.code, divMatchAny.ctl, divMatchAny.c1)));
+                    Check(divAnyErr != null && divAnyErr.Contains("divergent control flow"),
+                        "divergent MATCH.ANY on 16-lane compute still fails by name: " + divAnyErr);
                 }
                 // Feed a pair of cx loads into the existing MATCH / REDUX test. S2ANarrowWarp
                 // may share its exchange buffer, but never the cache or the window return slots.

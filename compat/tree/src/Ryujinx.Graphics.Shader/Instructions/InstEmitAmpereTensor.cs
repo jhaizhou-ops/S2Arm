@@ -39,7 +39,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
 
             Operand src = AGpr(x.Ra);
-            int warps = AHostWarps(context);
+            if (ANarrowSubgroupReduce(context, out int warps))
+            {
+                if (x.Rd != RegisterConsts.UniformZeroIndex)
+                {
+                    (Instruction operation, _) = AReduxOp(op, signed);
+                    Operand reduced = Local();
+                    context.Add(new Operation(Instruction.SubgroupReduce, (int)operation, reduced, src));
+                    context.Copy(Register(x.Rd, RegisterType.Uniform), reduced);
+                }
+
+                return;
+            }
+
             if (warps > 1 && context.TranslatorContext.Options.TargetLanguage == TargetLanguage.Spirv)
             {
                 if (x.Rd != RegisterConsts.UniformZeroIndex)
@@ -85,7 +97,38 @@ namespace Ryujinx.Graphics.Shader.Instructions
             AmpereOp x = new(context.CurrOp);
             bool u64 = x.Bit(73), any = x.Bit(79);
             Operand lo = AGpr(x.Ra), hi = u64 ? AGpr(x.Ra + 1) : null;
-            int warps = AHostWarps(context);
+            int warps;
+            if (any)
+            {
+                warps = AHostWarps(context);
+            }
+            else if (ANarrowSubgroupReduce(context, out warps))
+            {
+                Operand Equal(Operand src)
+                {
+                    Operand min = Local();
+                    Operand max = Local();
+                    context.Add(new Operation(Instruction.SubgroupReduce, (int)Instruction.MinimumU32, min, src));
+                    context.Add(new Operation(Instruction.SubgroupReduce, (int)Instruction.MaximumU32, max, src));
+                    return context.ICompareEqual(min, max);
+                }
+
+                Operand unanimous = Equal(lo);
+                if (hi != null)
+                {
+                    unanimous = context.BitwiseAnd(unanimous, Equal(hi));
+                }
+
+                if (x.Rd < RegisterConsts.RegisterZeroIndex)
+                {
+                    Operand mask = context.ConditionalSelect(unanimous, AWarpActive(context, 1), Const(0));
+                    context.Copy(Register(x.Rd, RegisterType.Gpr), mask);
+                }
+
+                ASetPred(context, x.Bits(81, 84), unanimous);
+                return;
+            }
+
             if (!any && warps > 1 && context.TranslatorContext.Options.TargetLanguage == TargetLanguage.Spirv)
             {
                 Operand unanimous = AWideMatchAll(context, lo, hi, warps);
@@ -183,21 +226,44 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return context.Shuffle(value, context.BitwiseOr(warpBase, lane));
         }
 
+        private static bool ANarrowSubgroupReduce(EmitterContext context, out int warps)
+        {
+            int width = TranslatorContext.S2AWarpLanes(context.TranslatorContext.GpuAccessor, context.TranslatorContext.Definitions.Stage);
+
+            // On a narrow-subgroup compute host (e.g. 16-lane Mali), REDUX and MATCH.ALL lower to
+            // Instruction.SubgroupReduce instead of 32-lane shuffles (which would read out-of-bounds
+            // lanes 16..31 if S2ANarrowWarp cannot rewrite divergent control flow). Uniform shaders
+            // are still lowered to 32-lane shared-memory reductions by S2ANarrowWarp; divergent
+            // shaders fall back cleanly to native Vulkan 1.1 subgroup reductions without failing.
+            if (width < 32 && width > 0 && 32 % width == 0 &&
+                context.TranslatorContext.Definitions.Stage == ShaderStage.Compute &&
+                context.TranslatorContext.Options.TargetLanguage == TargetLanguage.Spirv)
+            {
+                warps = 1;
+                return true;
+            }
+
+            warps = AHostWarps(context, width);
+            return false;
+        }
+
+        private static (Instruction operation, int identity) AReduxOp(int op, bool signed) => op switch
+        {
+            0 => (Instruction.BitwiseAnd, -1),
+            1 => (Instruction.BitwiseOr, 0),
+            2 => (Instruction.BitwiseExclusiveOr, 0),
+            3 => (Instruction.Add, 0),
+            4 => signed ? (Instruction.Minimum, int.MaxValue) : (Instruction.MinimumU32, -1),
+            _ => signed ? (Instruction.Maximum, int.MinValue) : (Instruction.MaximumU32, 0),
+        };
+
         // Both wide paths assume a fixed runtime width of QueryHostSubgroupSize() with SPIR-V 1.3;
         // pin it with requiredSubgroupSize for SPIR-V 1.6 or variable subgroup sizes.
         // Reduce each guest warp independently without an indexed shuffle per lane. All invocations
         // participate in each subgroup reduction. Lanes from other warps contribute the identity.
         private static Operand AWideRedux(EmitterContext context, Operand src, int op, bool signed, int warps)
         {
-            (Instruction operation, int identity) = op switch
-            {
-                0 => (Instruction.BitwiseAnd, -1),
-                1 => (Instruction.BitwiseOr, 0),
-                2 => (Instruction.BitwiseExclusiveOr, 0),
-                3 => (Instruction.Add, 0),
-                4 => signed ? (Instruction.Minimum, int.MaxValue) : (Instruction.MinimumU32, -1),
-                _ => signed ? (Instruction.Maximum, int.MinValue) : (Instruction.MaximumU32, 0),
-            };
+            (Instruction operation, int identity) = AReduxOp(op, signed);
 
             Operand warp = context.ShiftRightU32(context.Load(StorageKind.Input, IoVariable.SubgroupLaneId), Const(5));
             Operand result = null;
