@@ -2998,5 +2998,9 @@
   "tvjob.free": "Con un Apple ID gratuito hay que reinstalar a los 7 días. Las partidas se conservan",
   "tvjob.failed.keep": "Lo ya enviado no se repite. La app y las partidas se conservan",
   "task.step.trustNamed": "Confiar en el desarrollador en el {1}\nAjustes → General → VPN y gestión de dispositivos → toca {0} → Confiar",
-  "task.afterBuild": "Siguiente: haz clic en Exportar y elige la firma y los dispositivos. Si no marcas ninguno, se exporta a una carpeta"
+  "task.afterBuild": "Siguiente: haz clic en Exportar y elige la firma y los dispositivos. Si no marcas ninguno, se exporta a una carpeta",
+  "s2arm.env.group.controller": "Control",
+  "s2arm.env.padHome.title": "Botón Home",
+  "s2arm.env.padHome.detail": "Desactiva el atajo del sistema para usar Home dentro del juego",
+  "s2arm.env.padHome.open": "Ajustes del Sistema"
 }

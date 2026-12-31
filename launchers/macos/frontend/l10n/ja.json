@@ -2998,5 +2998,9 @@
   "tvjob.free": "無料の Apple ID では 7 日後に再インストールが必要です。セーブデータは残ります",
   "tvjob.failed.keep": "転送済みの分は送り直しません。App とセーブデータは残ります",
   "task.step.trustNamed": "{1} でデベロッパを信頼\n設定 → 一般 → VPNとデバイス管理 → {0} → 信頼",
-  "task.afterBuild": "次へ：エクスポートを押し、署名の方法とデバイスを選びます。どれもチェックしなければフォルダにエクスポートします"
+  "task.afterBuild": "次へ：エクスポートを押し、署名の方法とデバイスを選びます。どれもチェックしなければフォルダにエクスポートします",
+  "s2arm.env.group.controller": "コントローラ",
+  "s2arm.env.padHome.title": "ホームボタン",
+  "s2arm.env.padHome.detail": "システムのショートカットをオフにするとゲーム内でホームが使えます",
+  "s2arm.env.padHome.open": "システム設定"
 }

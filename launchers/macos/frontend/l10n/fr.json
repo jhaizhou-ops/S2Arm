@@ -2998,5 +2998,9 @@
   "tvjob.free": "Avec un Apple ID gratuit, réinstallez après 7 jours. Les sauvegardes sont conservées",
   "tvjob.failed.keep": "Ce qui est déjà envoyé n’est pas renvoyé. L’app et les sauvegardes sont conservées",
   "task.step.trustNamed": "Faire confiance au développeur sur l’{1}\nRéglages → Général → VPN et gestion de l’appareil → touchez {0} → Faire confiance",
-  "task.afterBuild": "Ensuite : cliquez sur Exporter, puis choisissez la signature et les appareils. Sans rien cocher, l’export va dans un dossier"
+  "task.afterBuild": "Ensuite : cliquez sur Exporter, puis choisissez la signature et les appareils. Sans rien cocher, l’export va dans un dossier",
+  "s2arm.env.group.controller": "Manette",
+  "s2arm.env.padHome.title": "Bouton Home",
+  "s2arm.env.padHome.detail": "Désactivez le raccourci système pour utiliser Home en jeu",
+  "s2arm.env.padHome.open": "Réglages Système"
 }

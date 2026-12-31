@@ -2998,5 +2998,9 @@
   "tvjob.free": "With a free Apple ID, install again after 7 days. Saves are kept",
   "tvjob.failed.keep": "What was already sent stays there. The app and saves are kept",
   "task.step.trustNamed": "Trust the developer on your {1}\nSettings → General → VPN & Device Management → tap {0} → Trust",
-  "task.afterBuild": "Next: click Export, choose how to sign and which devices to use. With none checked, it exports to a folder"
+  "task.afterBuild": "Next: click Export, choose how to sign and which devices to use. With none checked, it exports to a folder",
+  "s2arm.env.group.controller": "Controller",
+  "s2arm.env.padHome.title": "Controller Home button",
+  "s2arm.env.padHome.detail": "Turn off the system shortcut so Home opens panels or exits in game",
+  "s2arm.env.padHome.open": "System Settings"
 }

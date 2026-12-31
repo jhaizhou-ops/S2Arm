@@ -3001,5 +3001,9 @@
   "tvjob.free": "免費 Apple ID 簽署的 7 天後要再裝一次，存檔會保留",
   "tvjob.failed.keep": "已經傳過去的部分不重傳，App 和存檔都保留",
   "task.step.trustNamed": "在 {1} 上信任開發者\n設定 → 一般 → VPN 與裝置管理 → 點 {0} → 信任",
-  "task.afterBuild": "下一步：點匯出，選簽署方式和裝置，都不勾就匯出到資料夾"
+  "task.afterBuild": "下一步：點匯出，選簽署方式和裝置，都不勾就匯出到資料夾",
+  "s2arm.env.group.controller": "手把",
+  "s2arm.env.padHome.title": "手把 Home 鍵",
+  "s2arm.env.padHome.detail": "關閉系統預設的開啟遊戲捷徑，遊戲中就能按 Home 開啟面板或退出",
+  "s2arm.env.padHome.open": "系統設定"
 }

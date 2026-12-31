@@ -155,6 +155,13 @@ struct EnvironmentView: View {
                     .controllerID("env.launchFullscreen")
             }
         }
+        CardGroup(loc.t("s2arm.env.group.controller")) {
+            CardRow(loc.t("s2arm.env.padHome.title"), detail: loc.t("s2arm.env.padHome.detail")) {
+                Button(loc.t("s2arm.env.padHome.open"), icon: LauncherIcon.externalLink) { SystemControllers.openControllerSettings() }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    .controllerID("env.padHome.open")
+            }
+        }
         // 存放位置（社区贡献者补丁 #10）：游戏库、iPhone 包、磁盘空间集中在这一处；单款游戏放在哪看出包页的「存放位置」
         CardGroup(s("settings.locations")) {
             let library = model.provider.client.environment.library
