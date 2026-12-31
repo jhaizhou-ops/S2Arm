@@ -182,6 +182,8 @@ struct LaunchSettingsSheet: View {
     /// S 级每类状态（作业层 sgradeState）；满屏 / 60 帧两行按它写状态句、没补丁时也照样出一行灰字说为什么（定稿表）
     @State private var sgrade: [String: SGradeCategoryState] = [:]
     @State private var failure: String?
+    @State private var refreshing = false
+    @State private var refreshFailed: String?
     /// 正在存的改动先照玩家选的画（键 opt.<id> / patch.<id> / cheat.<id> / mod.<id>），整队存完再按作业层回的状态画。
     /// 以前一改就整页置灰等作业层回话（11-23 维护者：切一个开关全部输入都不能点）；现在只排队、不锁别的控件。
     @State private var shown: [String: Any] = [:]
@@ -229,7 +231,25 @@ struct LaunchSettingsSheet: View {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 HStack(spacing: LauncherTheme.Space.medium) {
                     LauncherSheetHeading(t("display.title"), game: gameName)
-                    if loaded, let failure { LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status") }
+                    if loaded, let failure {
+                        LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status")
+                    } else if loaded && refreshing {
+                        HStack(spacing: LauncherTheme.Space.small) {
+                            LauncherSpinner()
+                            Text(loc.t("launch.refresh.loading")).font(LauncherTheme.TypeStyle.detail).lineLimit(1).launcherProcessing()
+                        }
+                        .fixedSize()
+                        .frame(height: LauncherTheme.IconSize.button)
+                        .accessibilityIdentifier("launch.refresh.loading")
+                    } else if loaded, let refreshFailed {
+                        HStack(spacing: LauncherTheme.Space.small) {
+                            LauncherSheetStatus(text: loc.t("launch.refresh.failed"), reason: refreshFailed, hint: loc.t("launch.refresh.cachedHint"), id: "launch.refresh.status")
+                            Button(loc.t("fail.retry"), icon: LauncherIcon.retry) { submit { await load(nil) } }
+                                .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
+                                .controllerID("launch.refresh.retry")
+                        }
+                        .fixedSize()
+                    }
                 }
                 LauncherTabs(options: LaunchTab.allCases.map { ($0.rawValue, loc.t($0.titleKey)) }, selection: tab.rawValue, idPrefix: "launch.tab.",
                              symbols: Dictionary(uniqueKeysWithValues: LaunchTab.allCases.map { ($0.rawValue, $0.symbol) })) {
@@ -533,8 +553,9 @@ struct LaunchSettingsSheet: View {
     /// 整队存完才清掉 shown、全按作业层回的画——中途回来的结果不会把还在排队的开关弹回去；存失败也是在这时退回原值（failure 那行写原因）。
     private var textUnsaved: Bool { savedText.contains { $1 != options[$0]?.value as? String ?? "" } }
     private func saveText(_ id: String) {
+        let value = options[id]?.value as? String ?? ""
         savedText[id] = nil
-        submit { await load([id: options[id]?.value as? String ?? ""]) }
+        submit { await load([id: value]) }
     }
     private func submit(_ show: [String: Any] = [:], _ work: @escaping @MainActor () async -> Void) {
         settingsWrites += 1
@@ -605,6 +626,8 @@ struct LaunchSettingsSheet: View {
 
     private func watchCheats(in directory: URL?) async {
         var seen = LaunchCheatFiles(in: directory)
+        await queue?.value
+        guard !Task.isCancelled else { return }
         await load(nil)
         guard let directory else { return }
         while !Task.isCancelled {
@@ -624,15 +647,32 @@ struct LaunchSettingsSheet: View {
 
     private func load(_ change: [String: Any]?, patches change2: [String: Bool]? = nil, cheats change3: [String: Bool]? = nil, cheatsImport: [String]? = nil, cheatsShare: Bool? = nil,
                       modsImport: [String]? = nil, modsRemove: [String]? = nil, modsEnable: [String: Bool]? = nil) async {
+        let readOnly = change == nil && change2 == nil && change3 == nil && cheatsImport == nil && cheatsShare == nil && modsImport == nil && modsRemove == nil && modsEnable == nil
+        let isRefresh = loaded && readOnly
+        let writes = settingsWrites
+        let library = model.provider.client.environment.library
+        // 缓存页可以在刷新中编辑；较早的读取不能覆盖随后提交的写入，也不能写进切换后的库。
+        func current() -> Bool {
+            library == model.provider.client.environment.library && (!readOnly || (!Task.isCancelled && settingsWrites == writes))
+        }
+        if isRefresh { refreshing = true; refreshFailed = nil }
+        defer { if isRefresh { refreshing = false } }
         do {
             if items.isEmpty { items = try GameSettingsSpec.macItems() }
-            (options, patches, cheats, cheatsReason, sgrade, mods) = try await model.launchSettingsFull(gameID, change: change, patches: change2, cheats: change3, cheatsImport: cheatsImport, cheatsShare: cheatsShare,
-                                                                                                       modsImport: modsImport, modsRemove: modsRemove, modsEnable: modsEnable)
-            LaunchSettingsCache.put(LaunchSettingsSnapshot(options: options, patches: patches, cheats: cheats, cheatsReason: cheatsReason, sgrade: sgrade, mods: mods),
-                                    library: model.provider.client.environment.library, gameID: gameID)
-            failure = nil; loaded = true
+            let result = try await model.launchSettingsFull(gameID, change: change, patches: change2, cheats: change3, cheatsImport: cheatsImport, cheatsShare: cheatsShare,
+                                                            modsImport: modsImport, modsRemove: modsRemove, modsEnable: modsEnable)
+            guard current() else { return }
+            let drafts = options.filter { savedText[$0.key] != nil }
+            LaunchSettingsCache.put(LaunchSettingsSnapshot(options: result.0, patches: result.1, cheats: result.2, cheatsReason: result.3, sgrade: result.4, mods: result.5),
+                                    library: library, gameID: gameID)
+            (options, patches, cheats, cheatsReason, sgrade, mods) = result
+            options.merge(drafts) { _, draft in draft }
+            if !isRefresh { failure = nil }
+            refreshFailed = nil; loaded = true
         } catch {
-            failure = model.explain(error)
+            guard current() else { return }
+            if isRefresh { refreshFailed = model.explain(error) }
+            else { failure = model.explain(error) }
         }
     }
 }

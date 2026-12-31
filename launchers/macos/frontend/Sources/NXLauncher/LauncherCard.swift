@@ -168,7 +168,7 @@ package struct CardRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {   // 名称折成两行时，状态点和 ⓘ 对着第一行
                     if let dot, let symbol {
-                        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(dot).frame(width: LauncherTheme.IconSize.mark).accessibilityHidden(true)
+                        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(dot).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.small).accessibilityHidden(true)
                     } else if let dot { Circle().fill(dot).frame(width: Self.dotSize, height: Self.dotSize).alignmentGuide(.firstTextBaseline) { $0.height / 2 + LauncherTheme.Space.xSmall + 1 }.accessibilityHidden(true) }
                     Text(title).font(plain ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).launcherWrap()
                     accessory.frame(height: LauncherTheme.IconSize.button).alignmentGuide(.firstTextBaseline) { $0.height / 2 + LauncherTheme.Space.xSmall + 1 }.padding(.leading, -LauncherTheme.Space.xSmall)
@@ -195,7 +195,7 @@ package struct CardRow<Trailing: View>: View {
                 }
                 .padding(.leading, dot == nil || symbol != nil ? 0 : Self.dotSize + 6)   // 说明和标题的字对齐，不对齐前面的状态点
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: plain ? nil : LauncherTheme.Metrics.cardRowMinHeight, alignment: plain ? .leading : .topLeading)
     }
 
     private var cut: some View {

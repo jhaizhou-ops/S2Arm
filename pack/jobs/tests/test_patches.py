@@ -276,6 +276,11 @@ class PatchesTests(unittest.TestCase):
         finally:
             patches._get = real
 
+    def test_local_only_sources_skip_cloud_manifest(self):
+        with patch.object(patches, "manifest", side_effect=AssertionError("本地读取不应联网")):
+            cloud, _, _ = patches.sources(self.c, local_only=True)
+        self.assertIsNone(cloud)
+
     def test_cloud_manifest_fetched_once_per_job(self):
         # 12-05 Windows 出包机：一次出包的 prepare 里云端清单取了 4 次（金手指、统一包、补丁记号 _has_fpsl、version_key），每次 4–10 秒。
         #   期望手写：同一下载站，sources 两次 + version_key 一次 → index.json 只取 1 次；换一个下载站地址另取 1 次

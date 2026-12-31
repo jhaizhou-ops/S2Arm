@@ -583,28 +583,31 @@ package struct LauncherTabs: View {
     let counts: [String: Int]
     let alerts: Set<String>
     let compact: Bool
+    let prominent: Bool
     let focused: String?
     let choose: (String) -> Void
     @State private var hovered: String?
-    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标
+    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标；`prominent`：首页大页签用 14pt，弹窗统一 13pt
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, focused: String? = nil, choose: @escaping (String) -> Void) {
+                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, prominent: Bool = false, focused: String? = nil, choose: @escaping (String) -> Void) {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
-        self.counts = counts; self.alerts = alerts; self.compact = compact; self.focused = focused; self.choose = choose
+        self.counts = counts; self.alerts = alerts; self.compact = compact; self.prominent = prominent; self.focused = focused; self.choose = choose
     }
     /// 一格里字的高度：选中框照它圈
     private static var line: CGFloat { 20 + LauncherTextSize.current.control / 2 }
     package var body: some View {
+        let onFont = prominent ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.detailStrong
+        let offFont = prominent ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.detail
         HStack(spacing: compact ? LauncherTheme.Space.xLarge : LauncherTheme.Space.section) {
             ForEach(options, id: \.value) { o in
                 let on = o.value == selection
                 Button { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } } label: {
                     HStack(spacing: 6) {
-                        if let symbol = symbols[o.value] { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).accessibilityHidden(true) }
+                        if let symbol = symbols[o.value] { Image(systemName: symbol).font(.system(size: prominent ? LauncherTheme.IconSize.button : LauncherTheme.IconSize.small, weight: .semibold)).accessibilityHidden(true) }
                         if !compact {
                             ZStack {   // 加重的字一直占着宽度，换页时旁边的不挪
-                                Text(o.label).font(LauncherTheme.TypeStyle.section).hidden()
-                                Text(o.label).font(on ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
+                                Text(o.label).font(onFont).hidden()
+                                Text(o.label).font(on ? onFont : offFont)
                             }
                             .lineLimit(1).minimumScaleFactor(0.85)
                             if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
@@ -629,7 +632,7 @@ package struct LauncherTabs: View {
                 }
                 .controllerButtonStyle(.launcherSteady)
                 .controllerRingRadius(LauncherTheme.Focus.plainRadius).environment(\.padRingBox, PadRingBox(height: Self.line + LauncherTheme.Focus.plainPaddingY * 2, leading: LauncherTheme.Focus.plainPaddingX, trailing: LauncherTheme.Focus.plainPaddingX))
-                .padding(.top, 6).frame(height: LauncherControl.height, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
+                .padding(.top, 6).frame(height: prominent ? LauncherControl.height : 32 + LauncherTextSize.current.control, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)

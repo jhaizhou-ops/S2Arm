@@ -51,12 +51,14 @@ struct ExportView: View {
         if let offer = game.downstream, let choice = offer.choice {
             let lang = loc.lang.sharedCode
             let current = choice.isEmpty ? (offer.text(lang)?.original ?? "") : offer.name
-            CardGroup(BackendText.launcherText("export.downstream.group", language: lang), footnote: BackendText.launcherText("export.downstream.note", language: lang)) {
-                CardRow(current) {
-                    Button(BackendText.launcherText("export.downstream.change", language: lang), icon: "pencil") { model.downstreamPromptFor = game.id }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy).controllerID("export.downstream.change")
+            LauncherGroups {
+                CardGroup(BackendText.launcherText("export.downstream.group", language: lang), footnote: BackendText.launcherText("export.downstream.note", language: lang)) {
+                    CardRow(current) {
+                        Button(BackendText.launcherText("export.downstream.change", language: lang), icon: "pencil") { model.downstreamPromptFor = game.id }
+                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy).controllerID("export.downstream.change")
+                    }
+                    .accessibilityIdentifier("export.downstream")
                 }
-                .accessibilityIdentifier("export.downstream")
             }
         }
     }

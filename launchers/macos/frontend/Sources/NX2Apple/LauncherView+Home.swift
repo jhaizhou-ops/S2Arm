@@ -266,7 +266,7 @@ extension LauncherView {
         LauncherTabs(options: HomeGroup.allCases.map { ($0.rawValue, loc.t("home.group." + $0.rawValue)) },
                      selection: home.group.rawValue, idPrefix: "home.group.",
                      symbols: Dictionary(uniqueKeysWithValues: HomeGroup.allCases.map { ($0.rawValue, $0.symbol) }),
-                     compact: compact) { raw in
+                     compact: compact, prominent: true) { raw in
             if let group = HomeGroup(rawValue: raw) { home.group = group }
         }
     }

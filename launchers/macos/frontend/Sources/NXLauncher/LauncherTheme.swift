@@ -69,8 +69,8 @@ package enum LauncherTheme {
         package static let tiny: CGFloat = 10
         /// 跟着 12~13 点说明文字；跟着文字大小变
         package static var small: CGFloat { 12 + LauncherTextSize.current.icon }
-        /// 按钮里、行名旁；跟着文字大小变
-        package static var button: CGFloat { 15 + LauncherTextSize.current.icon }
+        /// 按钮里、行名旁；与 13pt 按钮文字 1:1 对齐，跟着文字大小变
+        package static var button: CGFloat { 13 + LauncherTextSize.current.icon }
         /// 单选圈、步骤勾占的方格：后面的字对齐
         package static var mark: CGFloat { button + 2 }
         /// 顶栏、首页工具栏只有图标的圆钮：旁边没有字，不跟着变
@@ -120,6 +120,8 @@ package enum LauncherTheme {
         package static let controlRadius: CGFloat = Radius.control
         /// 三种控件高度都跟着文字大小变
         package static var controlHeight: CGFloat { 36 + LauncherTextSize.current.control }
+        /// 非 plain 设置行的最小内容高：单行无副标与双行带副标（如检查更新）保持一致，状态切换不跳动
+        package static var cardRowMinHeight: CGFloat { 40 + LauncherTextSize.current.control * 1.5 }
         package static var prominentControlHeight: CGFloat { 40 + LauncherTextSize.current.control }
         /// 首页游戏下面那一排（开始游戏、导出、圆钮）：全站最大的按钮
         package static var heroControlHeight: CGFloat { 48 + LauncherTextSize.current.control }
@@ -196,17 +198,17 @@ package enum LauncherTheme {
         switch size {
         case .compact:
             return ButtonSpec(height: 30 + step.control, horizontalPadding: Space.medium,
-                              font: TypeStyle.buttonSmall, iconSize: 14 + step.icon, iconSpacing: 6, minWidth: 0)
+                              font: TypeStyle.buttonSmall, iconSize: 12 + step.icon, iconSpacing: 6, minWidth: 0)
         case .regular:
             return ButtonSpec(height: Metrics.controlHeight, horizontalPadding: Space.large,
-                              font: TypeStyle.button, iconSize: 15 + step.icon, iconSpacing: 6, minWidth: Metrics.actionMinWidth)
+                              font: TypeStyle.button, iconSize: 13 + step.icon, iconSpacing: 6, minWidth: Metrics.actionMinWidth)
         case .prominent:
             return ButtonSpec(height: Metrics.prominentControlHeight, horizontalPadding: Space.large,
-                              font: TypeStyle.button, iconSize: 15 + step.icon, iconSpacing: 7, minWidth: Metrics.actionMinWidth)
+                              font: TypeStyle.button, iconSize: 13 + step.icon, iconSpacing: 6, minWidth: Metrics.actionMinWidth)
         case .hero:
             return ButtonSpec(height: Metrics.heroControlHeight, horizontalPadding: primary ? 22 : 18,
                               font: primary ? TypeStyle.card : TypeStyle.buttonLarge,
-                              iconSize: 17 + step.icon, iconSpacing: Space.small, minWidth: primary ? 92 : 0)
+                              iconSize: 16 + step.icon, iconSpacing: Space.small, minWidth: primary ? 92 : 0)
         }
     }
     /// 全站字体系统：按用途选，不按大小选。界面代码只能用这里的名字，不直接写字号（LauncherStyleTests 会查）。
@@ -583,7 +585,7 @@ package enum LauncherSheetHeaderKind {
     /// 只有一行标题；标题下还有一句说明；标题下还有切换条（两行之间用 `Space.xSmall`）
     case title, note, tabs
     var top: CGFloat { self == .note ? LauncherTheme.Space.medium : LauncherTheme.Space.large }
-    var bottom: CGFloat { self == .title ? LauncherTheme.Space.large : self == .note ? LauncherTheme.Space.medium : LauncherTheme.Space.small }
+    var bottom: CGFloat { self == .title ? LauncherTheme.Space.large : self == .note ? LauncherTheme.Space.medium : 0 }
 }
 
 package extension View {

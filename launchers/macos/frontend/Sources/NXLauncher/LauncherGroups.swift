@@ -73,20 +73,20 @@ package struct LauncherGroupTitle: View {
 
     /// 左栏里最长的一个词放不下时缩小字号，不把一个词从中间拆开（西文的长词）
     private var font: Font {
-        let largest = tint == nil ? LauncherTheme.TypeStyle.card : LauncherTheme.TypeStyle.panelTitle
-        let size = LauncherTextSize.current, card = size.text(16)
-        guard let column, let face = Typography.manropeFont(size: card, weight: .bold) else { return largest }
+        let largest = tint == nil ? LauncherTheme.TypeStyle.detailStrong : LauncherTheme.TypeStyle.panelTitle
+        let size = LauncherTextSize.current, base = size.text(tint == nil ? 13 : 18)
+        guard let column, let face = Typography.manropeFont(size: base, weight: tint == nil ? .semibold : .bold) else { return largest }
         let room = column - (accessory == nil ? 0 : LauncherTheme.Space.section) - 1
         let longest = text.split(whereSeparator: { $0.isWhitespace }).filter { $0.allSatisfy { $0.isASCII || $0.isLetter && $0.utf8.count < 3 } }.map { word -> CGFloat in
             CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: String(word), attributes: [.font: face])), nil, nil, nil))
         }.max() ?? 0
-        if tint != nil, longest * size.text(18) / card <= room { return largest }
-        return longest <= room ? LauncherTheme.TypeStyle.card : longest * 14 / 16 <= room ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.captionStrong
+        if tint != nil { return longest <= room ? largest : longest * 16 / 18 <= room ? LauncherTheme.TypeStyle.card : LauncherTheme.TypeStyle.section }
+        return longest <= room ? LauncherTheme.TypeStyle.detailStrong : LauncherTheme.TypeStyle.captionStrong
     }
 
     package var body: some View {
         HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.info) {
-            Text(text).font(font).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(LauncherTheme.Colors.text))
+            Text(text).font(font).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(LauncherTheme.Colors.text.opacity(0.78)))
                 .launcherWrap(least: text.contains(" ") ? 160 : 0)   // 日文没有空格，哪里都能断：平均分行，不剩一个字
                 .accessibilityAddTraits(.isHeader).launcherGroupLine()
             accessory

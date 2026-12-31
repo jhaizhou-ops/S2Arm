@@ -47,20 +47,22 @@ struct InstallView: View {
                         }
                     }
                     if let pending = model.installReadiness?.items.filter({ !$0.ok }), !pending.isEmpty {   // 都准备好了就不占地方，只列还差的
-                        CardGroup(loc.t("s2arm.install.checklist")) {
-                            ForEach(pending) { item in
-                                CardRow(loc.backend(item.title), detail: loc.backend(item.detail), dot: dot(item)) {
-                                    // 按钮只按作业层给的动作 / 官方网页画（落点表 install_landing），点了走同一个派发（控制口 /install-action 也走它）；
-                                    //   只是去出包页 / 登录 / 看说明 / 开网页，别的作业在跑也不置灰
-                                    if let action = item.action, S2ArmLauncherModel.installActions.contains(action) {
-                                        Button(actionTitle(action), icon: LauncherIcon.forward) { model.performInstallAction(action, gameId: gameID) }
-                                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.action." + item.id)
-                                    } else if let url = item.url.flatMap(URL.init(string:)) {
-                                        Button(text("action.open_official"), icon: LauncherIcon.externalLink) { NSWorkspace.shared.open(url) }
-                                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.url." + item.id)
+                        LauncherGroups {
+                            CardGroup(loc.t("s2arm.install.checklist")) {
+                                ForEach(pending) { item in
+                                    CardRow(loc.backend(item.title), detail: loc.backend(item.detail), dot: dot(item)) {
+                                        // 按钮只按作业层给的动作 / 官方网页画（落点表 install_landing），点了走同一个派发（控制口 /install-action 也走它）；
+                                        //   只是去出包页 / 登录 / 看说明 / 开网页，别的作业在跑也不置灰
+                                        if let action = item.action, S2ArmLauncherModel.installActions.contains(action) {
+                                            Button(actionTitle(action), icon: LauncherIcon.forward) { model.performInstallAction(action, gameId: gameID) }
+                                                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.action." + item.id)
+                                        } else if let url = item.url.flatMap(URL.init(string:)) {
+                                            Button(text("action.open_official"), icon: LauncherIcon.externalLink) { NSWorkspace.shared.open(url) }
+                                                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.url." + item.id)
+                                        }
                                     }
+                                    if item.id != pending.last?.id { CardDivider() }
                                 }
-                                if item.id != pending.last?.id { CardDivider() }
                             }
                         }
                     }
