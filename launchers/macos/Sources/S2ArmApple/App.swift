@@ -93,17 +93,19 @@ struct S2ArmAppleApp: App {
     var body: some Scene {
         WindowGroup(Brand.name, id: "launcher") {
             S2ArmAppleRootView(model: model, brand: Brand.name).onAppear { model.watchPhones() }
+                .background(LauncherWindowFrameKeeper())
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         // 启动时一定开主窗口，不按上次退出时的窗口状态恢复：AppKit 的窗口状态恢复按签名身份记，记着「上次没有窗口」时（这份状态怎么留下的没复现出来），
         //   下次启动 WindowGroup 不建主窗口、激活也不补；控制口挂在窗口出现后的 startup() 上，control.json 就一直不出
-        //   （11-28 发版冷跑验收卡住，v0.6.10 同样；只对这个 bundle id 设 ApplePersistenceIgnoreState 后两次都出窗口）。窗口大小位置照旧（NSWindow Frame）
+        //   （11-28 发版冷跑验收卡住，v0.6.10 同样；只对这个 bundle id 设 ApplePersistenceIgnoreState 后两次都出窗口）。关掉恢复后系统也不再记窗口大小和位置，由 LauncherWindowFrame 自己记
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.presented)
         .defaultWindowPlacement { _, context in
-            WindowPlacement(size: AppSetup.defaultWindowSize(displaySize: context.defaultDisplay.bounds.size,
-                                                             visibleSize: context.defaultDisplay.visibleRect.size))
+            LauncherWindowFrame.restored()
+                ?? WindowPlacement(size: AppSetup.defaultWindowSize(displaySize: context.defaultDisplay.bounds.size,
+                                                                    visibleSize: context.defaultDisplay.visibleRect.size))
         }
         .commands {
             CommandGroup(replacing: .appInfo) {
