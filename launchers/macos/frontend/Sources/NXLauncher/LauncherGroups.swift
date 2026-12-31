@@ -39,7 +39,7 @@ private enum LauncherGroupLineID: AlignmentID {
     }
 }
 
-extension VerticalAlignment { static let launcherGroupLine = VerticalAlignment(LauncherGroupLineID.self) }
+package extension VerticalAlignment { static let launcherGroupLine = VerticalAlignment(LauncherGroupLineID.self) }
 
 package extension View {
     /// 右栏第一行不是 CardRow 时，标在它的标题上：左栏的组名和它同一条中线
@@ -66,22 +66,27 @@ extension EnvironmentValues {
 package struct LauncherGroupTitle: View {
     let text: String
     let accessory: AnyView?
-    package init(_ text: String, accessory: AnyView? = nil) { self.text = text; self.accessory = accessory }
+    /// 有颜色的组名（金卡）：比一般组名大一号
+    let tint: LinearGradient?
+    package init(_ text: String, accessory: AnyView? = nil, tint: LinearGradient? = nil) { self.text = text; self.accessory = accessory; self.tint = tint }
     @Environment(\.launcherGroupLabelWidth) private var column
 
     /// 左栏里最长的一个词放不下时缩小字号，不把一个词从中间拆开（西文的长词）
     private var font: Font {
-        guard let column, let face = Typography.manropeFont(size: LauncherTextSize.current.text(16), weight: .bold) else { return LauncherTheme.TypeStyle.card }
+        let largest = tint == nil ? LauncherTheme.TypeStyle.card : LauncherTheme.TypeStyle.panelTitle
+        let size = LauncherTextSize.current, card = size.text(16)
+        guard let column, let face = Typography.manropeFont(size: card, weight: .bold) else { return largest }
         let room = column - (accessory == nil ? 0 : LauncherTheme.Space.section) - 1
         let longest = text.split(whereSeparator: { $0.isWhitespace }).filter { $0.allSatisfy { $0.isASCII || $0.isLetter && $0.utf8.count < 3 } }.map { word -> CGFloat in
             CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: String(word), attributes: [.font: face])), nil, nil, nil))
         }.max() ?? 0
+        if tint != nil, longest * size.text(18) / card <= room { return largest }
         return longest <= room ? LauncherTheme.TypeStyle.card : longest * 14 / 16 <= room ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.captionStrong
     }
 
     package var body: some View {
         HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.info) {
-            Text(text).font(font).foregroundStyle(LauncherTheme.Colors.text)
+            Text(text).font(font).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(LauncherTheme.Colors.text))
                 .launcherWrap(least: text.contains(" ") ? 160 : 0)   // 日文没有空格，哪里都能断：平均分行，不剩一个字
                 .accessibilityAddTraits(.isHeader).launcherGroupLine()
             accessory

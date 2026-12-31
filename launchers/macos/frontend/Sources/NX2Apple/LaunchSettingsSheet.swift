@@ -180,8 +180,9 @@ struct LaunchSettingsSheet: View {
     @State private var layer: LaunchLayer?
     @State private var importingMods = false
     @State private var savedText: [String: String] = [:]   // 正在改的文字框原来的内容；保存后清掉
-    init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil) {
-        self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer)
+    @State private var tab: LaunchTab
+    init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil, tab: LaunchTab = .picture) {
+        self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer); _tab = State(initialValue: tab)
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 待确认的那条会写游戏内存（memw）：提示换成「会往游戏内存写数据」那一句
@@ -197,11 +198,17 @@ struct LaunchSettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: LauncherTheme.Space.medium) {
-                LauncherSheetHeading(t("display.title"), game: gameName)
-                if loaded, let failure { LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status") }
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                HStack(spacing: LauncherTheme.Space.medium) {
+                    LauncherSheetHeading(t("display.title"), game: gameName)
+                    if loaded, let failure { LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status") }
+                }
+                LauncherTabs(options: LaunchTab.allCases.map { ($0.rawValue, loc.t($0.titleKey)) }, selection: tab.rawValue, idPrefix: "launch.tab.",
+                             symbols: Dictionary(uniqueKeysWithValues: LaunchTab.allCases.map { ($0.rawValue, $0.symbol) })) {
+                    if let next = LaunchTab(rawValue: $0) { tab = next }
+                }
             }
-            .launcherSheetHeader()
+            .launcherSheetHeader(.tabs)
             if !loaded {
                 Group {
                     if let failure {   // 一项都没读到：下面本来就是空的，原因直接写在中间
@@ -212,12 +219,12 @@ struct LaunchSettingsSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 LauncherSheetScroll {
-                    VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-                        // 最上面是 S 级优化（金色卡），下面的分组和次序在 LaunchLayout
-                        let top = items.filter { LaunchLayout.sgrade.contains($0.id) && visible($0) }
+                    VStack(alignment: .leading, spacing: LauncherTheme.Space.xLarge) {
+                        // 画面那一页最上面是 S 级优化（金色卡），各页的分组和次序在 LaunchTab、LaunchLayout
+                        let top = tab == .picture ? items.filter { LaunchLayout.sgrade.contains($0.id) && visible($0) } : []
                         if !top.isEmpty { SGradeGroupCard(t("display.group.sgrade"), note: t("launch.sgrade.note")) { sgradeRows(top) } }
                         LauncherGroups {
-                            ForEach(LaunchLayout.groups.map(\.id).filter { !rows($0).isEmpty }, id: \.self) { group in
+                            ForEach(tab.groups.filter { !rows($0).isEmpty }, id: \.self) { group in
                                 CardGroup(loc.t("launch.group." + group)) {
                                     ForEach(Array(rows(group).enumerated()), id: \.element) { i, id in
                                         if i > 0 { CardDivider() }
@@ -227,6 +234,7 @@ struct LaunchSettingsSheet: View {
                             }
                         }
                     }
+                    .id(tab)   // 换页从最上面看起
                     .environment(\.launcherChoiceWidth, LauncherDropdown.pageWidth(items.flatMap { $0.options.map { $0.text(lang) } }))
                 }
             }
@@ -409,7 +417,7 @@ struct LaunchSettingsSheet: View {
             }
         case "text":
             let option = options[item.id]
-            CardRow(title, detail: detail(item)) {
+            CardRow(title, detail: detail(item), accessory: accessory(item)) {
                 LauncherRowActions {
                     TextField("", text: Binding(get: { option?.value as? String ?? "" }, set: { value in
                         if savedText[item.id] == nil { savedText[item.id] = option?.value as? String ?? "" }

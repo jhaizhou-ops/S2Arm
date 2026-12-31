@@ -13,6 +13,20 @@ final class LaunchLayoutTests: XCTestCase {
         XCTAssertTrue(LaunchLayout.rows("advanced", all: all).contains("addedLater"))
     }
 
+    /// 每一组刚好在一个分页里，不会漏掉或重复
+    func testEveryGroupHasOneTab() {
+        XCTAssertEqual(LaunchTab.allCases.flatMap(\.groups).sorted(), LaunchLayout.groups.map(\.id).sorted())
+    }
+
+    /// 存在 App 级（scope=app）的行都要标「所有游戏共用」；padFace 的说明里已经写明
+    func testSharedRowsAreMarked() throws {
+        let table = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../shared/game_settings.v1.json").standardized
+        let rows = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(contentsOf: table)) as? [String: Any])?["items"] as? [[String: Any]])
+        let mac = Set(try GameSettingsSpec.macItems().map(\.id))
+        let app = Set(rows.filter { $0["scope"] as? String == "app" }.compactMap { $0["id"] as? String }).intersection(mac)
+        XCTAssertEqual(app.subtracting(["padFace"]), LaunchLayout.shared)
+    }
+
     func testSurroundFollowsTheOutputDevice() {
         XCTAssertEqual(LaunchLayout.surround(device: "headphones"), "vsHeadphones")
         XCTAssertEqual(LaunchLayout.surround(device: "builtin"), "vsSpeakers")

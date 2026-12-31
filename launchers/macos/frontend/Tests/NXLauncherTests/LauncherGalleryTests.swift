@@ -2218,14 +2218,14 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         try await panel("R11-08-settings", act: { _ in fixture.navigation.focus("controller.settings"); fixture.navigation.handle(.confirm) }) { connect($0, 4, [left, right]) }
     }
 
-    /// 启动设置：全部项目从头滚到底，再加联机、声音的几种状态
+    /// 启动设置：三个分页各看最上和最下，再加联机、声音的几种状态
     func testLaunchSettingsRowsFitInEveryLanguage() async throws {
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         let m = fixture.model
         try await library(fixture, [Self.game("fixture", "示例冒险")])
         fixture.runner.previousTrouble = ""
-        func launch(_ name: String, _ values: [String: Any] = [:], to part: CGFloat) async throws {
+        func launch(_ name: String, _ tab: LaunchTab, _ values: [String: Any] = [:], to part: CGFloat) async throws {
             var options: [String: Any] = [:]
             for item in try GameSettingsSpec.macItems() {
                 let blank: Any = item.type == "choice" ? item.options.first?.value ?? "" : item.type == "text" ? "" as Any : false as Any
@@ -2234,12 +2234,14 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
             }
             fixture.runner.overrides["community"] = ["mac": options, "cheats": ["items": []], "graphics": [["id": "ws", "label": "全螢幕", "enabled": true]],
                                                      "mods": [["name": "Texture Pack", "enabled": true, "files": 12, "bytes": 48_000_000]]]
-            try await show(name, fixture, act: { Self.scroll($0, to: part) }) { AnyView(LaunchSettingsSheet(model: m, gameID: "fixture")) }
+            try await show(name, fixture, act: { Self.scroll($0, to: part) }) { AnyView(LaunchSettingsSheet(model: m, gameID: "fixture", tab: tab)) }
         }
-        for (i, part) in [0, 0.25, 0.5, 0.75, 1].enumerated() { try await launch("R06-X30-rows-\(i)", to: part) }
-        try await launch("R06-X31-headphones", ["audioDevice": "headphones", "vsHeadphones": true], to: 0.33)
-        try await launch("R06-X32-relay", ["ldnMode": "manual"], to: 0.9)
-        try await launch("R06-X33-relay-host", ["ldnMode": "manual", "ldnHost": true], to: 0.9)
+        for tab in LaunchTab.allCases {
+            for part in [0, 1] as [CGFloat] { try await launch("R06-X30-\(tab.rawValue)-\(Int(part))", tab, to: part) }
+        }
+        try await launch("R06-X31-headphones", .play, ["audioDevice": "headphones", "vsHeadphones": true], to: 0)
+        try await launch("R06-X32-relay", .general, ["ldnMode": "manual"], to: 1)
+        try await launch("R06-X33-relay-host", .general, ["ldnMode": "manual", "ldnHost": true], to: 1)
     }
 
     /// App 设置里平常看不到的状态：更新的每一步、每种缺项、自己选的 Xcode、诊断码的结果、没存成

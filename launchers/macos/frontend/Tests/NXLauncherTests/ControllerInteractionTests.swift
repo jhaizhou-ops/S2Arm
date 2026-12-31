@@ -361,6 +361,31 @@ import TestPixels
         XCTAssertNil(primary.image, "解绑时恢复原生按钮，不留下测试状态")
     }
 
+    /// 没接手柄也一样：提示框一出现，每颗按钮都换成手指游标，关掉后换回箭头
+    func testNativeAlertButtonsShowTheHandCursor() throws {
+        _ = NSApplication.shared
+        let alert = NSAlert()
+        let buttons = ["Discard", "Keep editing"].map(alert.addButton(withTitle:))
+        alert.layout()
+        let window = alert.window, navigation = LauncherPadNavigation()
+        window.isReleasedWhenClosed = false
+        navigation.source.controllers = { [] }
+        navigation.attach(window)
+        defer { navigation.detach(); window.close(); NSCursor.arrow.set() }
+        for _ in 0..<2 { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window) }
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        for button in buttons {
+            let areas = button.subviews.filter { String(describing: type(of: $0)) == "Host" }
+            XCTAssertEqual(areas.count, 1, "重复通知也只加一次")
+            NSCursor.arrow.set()
+            areas[0].mouseMoved(with: event)
+            XCTAssertEqual(NSCursor.current, .pointingHand)
+            areas[0].mouseExited(with: event)
+            XCTAssertEqual(NSCursor.current, .arrow)
+        }
+    }
+
     /// 三颗以上会竖着排，每颗都标着键，按哪个键就是哪颗
     func testEveryAlertButtonHasItsOwnControllerButton() async throws {
         _ = NSApplication.shared

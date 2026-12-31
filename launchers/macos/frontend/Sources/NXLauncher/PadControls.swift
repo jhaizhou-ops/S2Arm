@@ -391,6 +391,16 @@ private struct CursorArea: NSViewRepresentable {
     func makeNSView(context: Context) -> Host { let host = Host(); host.cursor = cursor; return host }
     func updateNSView(_ view: Host, context: Context) { view.cursor = cursor }
 }
+package extension NSButton {
+    /// 系统提示框的按钮不经过 SwiftUI，鼠标移上去也换成手指；加过的不再加
+    func addHandCursor() {
+        guard !subviews.contains(where: { $0 is CursorArea.Host }) else { return }
+        let area = CursorArea.Host(frame: bounds)
+        area.cursor = .pointingHand
+        area.autoresizingMask = [.width, .height]
+        addSubview(area)
+    }
+}
 private struct PadControlFrame: NSViewRepresentable {
     let registry: (any PadControlRegistry)?
     let id: String

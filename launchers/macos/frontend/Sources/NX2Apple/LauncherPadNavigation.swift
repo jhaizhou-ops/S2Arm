@@ -282,6 +282,12 @@ enum LauncherPadSpatial {
                     MainActor.assumeIsolated { self?.requestGeometryRefresh() }
                 })
             }
+            notifications.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let opened = note.object as? NSWindow, !self.known.contains(where: { $0.view.window === opened }) else { return }
+                    self.nativeButtons.addHandCursors(in: opened)
+                }
+            })
             notifications.append(center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.trackingMenu = true; self?.clearRings() }
             })

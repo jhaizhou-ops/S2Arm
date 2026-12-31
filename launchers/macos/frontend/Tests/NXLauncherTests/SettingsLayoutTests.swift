@@ -2461,7 +2461,7 @@ import S2ArmAppleAdapter
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         for language in [Lang.zh, .en] {
-            let (host, window) = try await render(AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture")),
+            let (host, window) = try await render(AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture", tab: .play)),
                                                 fixture: fixture, language: language)
             defer { window.close() }
             let targets = fixture.navigation.controlTargets(in: window)
@@ -2650,6 +2650,8 @@ import S2ArmAppleAdapter
             let pages: [(String, AnyView)] = [
                 ("settings", AnyView(EnvironmentView(model: fixture.model))),
                 ("launch-settings", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture"))),
+                ("launch-settings-general", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture", tab: .general))),
+                ("launch-settings-play", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture", tab: .play))),
                 ("input-settings", AnyView(InputSettingsSheet(model: fixture.model, gameID: "fixture"))),
                 ("downstream", AnyView(DownstreamConfirmSheet(model: fixture.model, gameID: "fixture", zh: language == .zh))),
                 ("storage", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture"))),

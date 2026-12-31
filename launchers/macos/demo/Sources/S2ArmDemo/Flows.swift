@@ -233,6 +233,13 @@ extension Stage {
             try await s.press("settings.done"); try await s.shut()
             let now = try s.height("hero.more"); try s.expect("首页按钮高 \(hero) → \(now)", abs(now - hero - 8) < 1)
         },
+        Flow(id: "launch-tabs", title: "启动设置：三个分页来回切，改过的设置还在") { s in
+            s.model.displayRequest = "fixture"; try await s.opened()
+            for id in ["general", "play", "picture", "play"] { try await s.press("launch.tab." + id); try await s.pause(400) }
+            try await s.press("launch.rumble"); try await s.press("launch.tab.picture"); try await s.pause(400)
+            try s.expect("震动已关", s.runner.scene.settings["fixture"]?["rumble"] as? Bool == false)
+            try await s.press("launch.done"); try await s.shut()
+        },
         Flow(id: "pad", title: "手柄：X 开搜索、停在游戏上按确认开始") { s in
             s.pad(.playstation); let nav = s.model.gamepad; nav.handle(.search); try await s.pause(500)
             try s.expect("搜索打开", nav.focusedID?.hasPrefix("home.search") == true || s.sheets > 0 || s.window?.childWindows?.isEmpty == false); nav.handle(.back); try await s.pause(500)

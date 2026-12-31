@@ -610,7 +610,12 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
             s.model.openAppleLogin(host: "settings"); try await s.until("登录弹窗") { s.window?.attachedSheet?.attachedSheet != nil }
             s.model.checkForUpdatesManually(); try await s.until("查到新版") { s.model.updatePopup != nil }; s.tick()
         },
-        Scenario(id: "launch", title: "启动设置", figma: "R06-02") { $0.model.displayRequest = "fixture" },
+        Scenario(id: "launch", title: "启动设置", figma: "N87-1") { $0.model.displayRequest = "fixture" },
+        Scenario(id: "launch-general", title: "启动设置：通用与联机", figma: "N87-2") { s in s.model.displayRequest = "fixture"; try await s.press("launch.tab.general") },
+        Scenario(id: "launch-relay", title: "启动设置：指定 IP，中继两行标「所有游戏共用」", data: { $0.settings["fixture", default: [:]]["ldnMode"] = "manual" }) { s in
+            s.model.displayRequest = "fixture"; try await s.press("launch.tab.general")
+        },
+        Scenario(id: "launch-play", title: "启动设置：声音与手柄", figma: "N87-3") { s in s.model.displayRequest = "fixture"; try await s.press("launch.tab.play") },
         Scenario(id: "panel-messages", title: "消息面板") { try await $0.press("top.messages"); try await $0.pause(500) },
         Scenario(id: "panel-players", title: "玩家面板") { try await $0.press("top.player"); try await $0.pause(500) },
         Scenario(id: "panel-home-more", title: "首页更多菜单") { try await $0.press("home.more"); try await $0.pause(500) },

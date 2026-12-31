@@ -1314,7 +1314,7 @@
   "export.sgrade.mod.import": "匯入…",
   "export.sgrade.hit.version": "以上修補檔對應你這份遊戲的版本 {0}，打入前逐處核對原位元組，對不上的那條不打入。",
   "export.sgrade.hit.note": "修補檔讓遊戲當機時，下次啟動會自動關掉它",
-  "launch.sgrade.note": "修補檔導致閃退或卡死時會自動關閉，可在這裡重新開啟",
+  "launch.sgrade.note": "閃退或卡死時會自動關閉，可重新開啟",
   "export.sgrade.toggle": "出包時打入",
   "export.sgrade.off": "這次出包不帶社群修補檔和金手指，遊戲按原生畫面與幀率執行。重新勾上，下次出包再打入。",
   "sgrade.result.title": "修補檔套用結果",

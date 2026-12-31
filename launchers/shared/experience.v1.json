@@ -2327,7 +2327,7 @@
       {"id": "export.sgrade.mod.import", "zh-Hans": "导入…", "en": "Import…"},
       {"id": "export.sgrade.hit.version", "zh-Hans": "以上补丁对应你这份游戏的版本 {0}，打入前逐处核对原字节，对不上的那条不打入。", "en": "These patches match your game version {0}. Each one is checked byte by byte before it is added; any that don't match are left out."},
       {"id": "export.sgrade.hit.note", "zh-Hans": "补丁导致闪退或卡死时会自动关闭，可在启动设置里重新打开。", "en": "Patches that crash or freeze the game are turned off automatically. You can turn them back on in Launch settings."},
-      {"id": "launch.sgrade.note", "zh-Hans": "补丁导致闪退或卡死时会自动关闭，可在这里重新打开", "en": "Patches that crash or freeze the game are turned off automatically. You can turn them back on here"},
+      {"id": "launch.sgrade.note", "zh-Hans": "闪退或卡死时会自动关闭，可重新打开", "en": "Turned off after a crash or freeze. You can turn them back on"},
       {"id": "export.sgrade.toggle", "zh-Hans": "出包时打入", "en": "Include in export"},
       {"id": "export.sgrade.off", "zh-Hans": "本次不打入社区补丁与金手指，按游戏原生画面和帧率运行", "en": "Exports without community patches or cheats, using the game’s original graphics and frame rate"},
       {"id": "sgrade.result.title", "zh-Hans": "补丁应用结果", "en": "Patch results"},

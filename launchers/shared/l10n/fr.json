@@ -1221,7 +1221,7 @@
   "export.sgrade.mod.import": "Importer…",
   "export.sgrade.hit.version": "Ces correctifs correspondent à la version {0} de votre jeu. Chaque octet est vérifié avant l'ajout ; ceux qui ne correspondent pas sont ignorés.",
   "export.sgrade.hit.note": "Les correctifs qui font planter ou figer le jeu sont désactivés automatiquement. Réactivez-les dans les réglages de lancement.",
-  "launch.sgrade.note": "Les correctifs qui font planter ou figer le jeu sont désactivés automatiquement. Réactivez-les ici",
+  "launch.sgrade.note": "Désactivés automatiquement si le jeu plante ou se fige. Vous pouvez les réactiver",
   "export.sgrade.toggle": "Ajouter à la compilation",
   "export.sgrade.off": "Cette compilation n'inclut pas les correctifs de la communauté ni les codes de triche ; le jeu tourne à sa résolution et sa fréquence d'images natives. Recochez cette option pour les inclure à la prochaine compilation.",
   "sgrade.result.title": "Résultats des correctifs",

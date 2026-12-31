@@ -1221,7 +1221,7 @@
   "export.sgrade.mod.import": "Importar…",
   "export.sgrade.hit.version": "Estos parches coinciden con la versión {0} de tu juego. Cada uno se verifica byte a byte antes de añadirse; los que no coinciden se omiten.",
   "export.sgrade.hit.note": "Los parches que bloquean o cierran el juego se desactivan solos. Puedes reactivarlos en los ajustes de inicio.",
-  "launch.sgrade.note": "Los parches que bloquean o cierran el juego se desactivan solos. Puedes reactivarlos aquí",
+  "launch.sgrade.note": "Se desactivan solos si el juego se cierra o se bloquea. Puedes reactivarlos",
   "export.sgrade.toggle": "Añadir al compilar",
   "export.sgrade.off": "Esta compilación no incluirá parches de la comunidad ni trucos; el juego se ejecutará con su resolución y velocidad de fotogramas nativas. Márcalo de nuevo para añadirlos la próxima vez.",
   "sgrade.result.title": "Resultado de los parches",
