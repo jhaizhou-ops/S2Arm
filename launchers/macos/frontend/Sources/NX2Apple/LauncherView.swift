@@ -89,34 +89,94 @@ struct LauncherView: View {
             .toggleStyle(PadToggleStyle(SwitchToggleStyle()))
     }
 
-    private var presentedContent: some View {
-        VStack(spacing: 0) {
-            topBar
-            if !showingHome { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
-            if let play = model.playSession, !model.playHidden {   // 一局：盖在别的页上面，收起或关掉后露出下面那页
-                PlaySessionView(model: model, covers: covers, session: play, uiLanguage: uiLanguage)
-            } else if model.tasksOpen {
-                TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if model.batchShown {
-                BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
-            } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
-                ExportView(model: model, covers: covers, game: game)
-            } else {
-                libraryPage
-                    .overlay {
-                        if dropTargeted {
-                            RoundedRectangle(cornerRadius: LauncherTheme.Radius.large).strokeBorder(LauncherTheme.Colors.focus, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                                .padding(16).allowsHitTesting(false)
-                        }
-                    }
-                    .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-                        Self.fileURLs(providers) { urls in
-                            // 拖进来的是 prod.keys 就当密钥放，别当游戏报错
-                            if urls.count == 1, urls[0].pathExtension.lowercased() == "keys" { model.importKeys(urls[0]) } else { model.importGames(urls, partialResults: true) }
-                        }
-                        return true
-                    }
+    private enum PageRoute: Equatable {
+        case play(String)
+        case tasks
+        case batch
+        case export(String)
+        case loading
+        case welcome
+        case home
+    }
+
+    private var activeRoute: PageRoute {
+        if let play = model.playSession, !model.playHidden { return .play(play.gameID ?? play.name) }
+        if model.tasksOpen { return .tasks }
+        if model.batchShown { return .batch }
+        if let id = model.exportFor, model.games.contains(where: { $0.id == id }) { return .export(id) }
+        if model.games.isEmpty && !model.libraryLoaded { return .loading }
+        if model.showsWelcome { return .welcome }
+        return .home
+    }
+
+    private var pageMotionStill: Bool { reduceMotion || LauncherMotion.still }
+    private var pageAnimation: Animation? { pageMotionStill ? nil : .easeInOut(duration: 0.28) }
+    private var pageTransition: AnyTransition {
+        pageMotionStill ? .identity : .opacity.combined(with: .scale(scale: 0.988, anchor: .center))
+    }
+
+    private func libraryDrop<Content: View>(_ content: Content) -> some View {
+        content
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: LauncherTheme.Radius.large).strokeBorder(LauncherTheme.Colors.focus, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        .padding(16).allowsHitTesting(false)
+                }
             }
+            .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
+                Self.fileURLs(providers) { urls in
+                    // 拖进来的是 prod.keys 就当密钥放，别当游戏报错
+                    if urls.count == 1, urls[0].pathExtension.lowercased() == "keys" { model.importKeys(urls[0]) } else { model.importGames(urls, partialResults: true) }
+                }
+                return true
+            }
+    }
+
+    private var presentedContent: some View {
+        let route = activeRoute
+        return VStack(spacing: 0) {
+            topBar
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(LauncherTheme.Colors.border)
+                        .frame(height: 1)
+                        .opacity(showingHome ? 0 : 1)
+                        .animation(pageAnimation, value: showingHome)
+                        .allowsHitTesting(false)
+                }
+            ZStack {
+                if let play = model.playSession, !model.playHidden {   // 一局：盖在别的页上面，收起或关掉后露出下面那页
+                    PlaySessionView(model: model, covers: covers, session: play, uiLanguage: uiLanguage)
+                        .transition(pageTransition)
+                        .zIndex(2)
+                } else if model.tasksOpen {
+                    TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if model.batchShown {
+                    BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
+                    ExportView(model: model, covers: covers, game: game)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if model.games.isEmpty && !model.libraryLoaded {
+                    loadingLibrary
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if model.showsWelcome {
+                    libraryDrop(emptyLibrary)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else {
+                    libraryDrop(GeometryReader { geometry in homeLibrary(size: geometry.size) })
+                        .transition(pageTransition)
+                        .zIndex(0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(pageAnimation, value: route)
         }
         .overlay(alignment: .topTrailing) { toasts }
         .animation(.easeOut(duration: 0.2), value: model.updateState)
@@ -127,11 +187,8 @@ struct LauncherView: View {
         .launcherDropdownHost()
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            if showingHome {   // 清晰的封面只给首页；别的整页（手机作业也是）用柔光，字才看得清
-                HomeBackdrop(game: homeSelected, covers: covers, fetching: model.fetchingArtwork).ignoresSafeArea()
-            } else {
-                LauncherWindowMaterial(); DriftingGlow.quiet.ignoresSafeArea()
-            }
+            // 整窗常驻同一套背景栈：首页清晰封面与非首页柔光/光尘平滑互溶，不再整棵卸载重建导致一闪直切
+            HomeBackdrop(game: homeSelected, covers: covers, fetching: model.fetchingArtwork, softened: !showingHome).ignoresSafeArea()
         }
         .background(LauncherWindowChrome())
         .background(LauncherPadHost(navigation: navigation, update: configurePadNavigation))
