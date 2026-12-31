@@ -150,6 +150,22 @@ struct LaunchCheatFiles: Equatable {
     }
 }
 
+struct LaunchSettingsSnapshot {
+    let options: [String: LaunchOption]
+    let patches: [LaunchPatch]
+    let cheats: [LaunchCheat]
+    let cheatsReason: String
+    let sgrade: [String: SGradeCategoryState]
+    let mods: LaunchMods
+}
+
+/// 同一会话里按「游戏库 + 游戏号」记住上次读到的启动设置：重开设置页时先秒开、后台静默刷新，不再卡转圈
+@MainActor enum LaunchSettingsCache {
+    private static var entries: [String: LaunchSettingsSnapshot] = [:]
+    static func get(library: String, gameID: String) -> LaunchSettingsSnapshot? { entries[library + "\n" + gameID] }
+    static func put(_ snapshot: LaunchSettingsSnapshot, library: String, gameID: String) { entries[library + "\n" + gameID] = snapshot }
+}
+
 struct LaunchSettingsSheet: View {
     @EnvironmentObject private var loc: Localizer
     @Environment(\.dismiss) private var dismiss
@@ -183,6 +199,18 @@ struct LaunchSettingsSheet: View {
     @State private var tab: LaunchTab
     init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil, tab: LaunchTab = .picture) {
         self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer); _tab = State(initialValue: tab)
+        let lib = model.provider.client.environment.library
+        if let cached = LaunchSettingsCache.get(library: lib, gameID: gameID),
+           let spec = try? GameSettingsSpec.macItems() {
+            _items = State(initialValue: spec)
+            _options = State(initialValue: cached.options)
+            _patches = State(initialValue: cached.patches)
+            _cheats = State(initialValue: cached.cheats)
+            _cheatsReason = State(initialValue: cached.cheatsReason)
+            _sgrade = State(initialValue: cached.sgrade)
+            _mods = State(initialValue: cached.mods)
+            _loaded = State(initialValue: true)
+        }
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 待确认的那条会写游戏内存（memw）：提示换成「会往游戏内存写数据」那一句
@@ -577,7 +605,7 @@ struct LaunchSettingsSheet: View {
 
     private func watchCheats(in directory: URL?) async {
         var seen = LaunchCheatFiles(in: directory)
-        if !loaded { await load(nil) }
+        await load(nil)
         guard let directory else { return }
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -600,6 +628,8 @@ struct LaunchSettingsSheet: View {
             if items.isEmpty { items = try GameSettingsSpec.macItems() }
             (options, patches, cheats, cheatsReason, sgrade, mods) = try await model.launchSettingsFull(gameID, change: change, patches: change2, cheats: change3, cheatsImport: cheatsImport, cheatsShare: cheatsShare,
                                                                                                        modsImport: modsImport, modsRemove: modsRemove, modsEnable: modsEnable)
+            LaunchSettingsCache.put(LaunchSettingsSnapshot(options: options, patches: patches, cheats: cheats, cheatsReason: cheatsReason, sgrade: sgrade, mods: mods),
+                                    library: model.provider.client.environment.library, gameID: gameID)
             failure = nil; loaded = true
         } catch {
             failure = model.explain(error)
