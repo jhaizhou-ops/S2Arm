@@ -70,7 +70,7 @@ package enum LauncherTheme {
         /// 跟着 12~13 点说明文字；跟着文字大小变
         package static var small: CGFloat { 12 + LauncherTextSize.current.icon }
         /// 按钮里、行名旁；跟着文字大小变
-        package static var button: CGFloat { 14 + LauncherTextSize.current.icon }
+        package static var button: CGFloat { 15 + LauncherTextSize.current.icon }
         /// 单选圈、步骤勾占的方格：后面的字对齐
         package static var mark: CGFloat { button + 2 }
         /// 顶栏、首页工具栏只有图标的圆钮：旁边没有字，不跟着变
@@ -196,17 +196,17 @@ package enum LauncherTheme {
         switch size {
         case .compact:
             return ButtonSpec(height: 30 + step.control, horizontalPadding: Space.medium,
-                              font: TypeStyle.buttonSmall, iconSize: 13 + step.icon, iconSpacing: 6, minWidth: 0)
+                              font: TypeStyle.buttonSmall, iconSize: 14 + step.icon, iconSpacing: 6, minWidth: 0)
         case .regular:
             return ButtonSpec(height: Metrics.controlHeight, horizontalPadding: Space.large,
-                              font: TypeStyle.button, iconSize: 14 + step.icon, iconSpacing: Space.small, minWidth: Metrics.actionMinWidth)
+                              font: TypeStyle.button, iconSize: 15 + step.icon, iconSpacing: 6, minWidth: Metrics.actionMinWidth)
         case .prominent:
             return ButtonSpec(height: Metrics.prominentControlHeight, horizontalPadding: Space.large,
-                              font: TypeStyle.button, iconSize: 14 + step.icon, iconSpacing: Space.small, minWidth: Metrics.actionMinWidth)
+                              font: TypeStyle.button, iconSize: 15 + step.icon, iconSpacing: 7, minWidth: Metrics.actionMinWidth)
         case .hero:
             return ButtonSpec(height: Metrics.heroControlHeight, horizontalPadding: primary ? 22 : 18,
                               font: primary ? TypeStyle.card : TypeStyle.buttonLarge,
-                              iconSize: 16 + step.icon, iconSpacing: Space.small, minWidth: primary ? 92 : 0)
+                              iconSize: 17 + step.icon, iconSpacing: Space.small, minWidth: primary ? 92 : 0)
         }
     }
     /// 全站字体系统：按用途选，不按大小选。界面代码只能用这里的名字，不直接写字号（LauncherStyleTests 会查）。
@@ -855,13 +855,13 @@ package struct LauncherRowActions<Content: View>: View {
 
 /// Symbols of different intrinsic widths occupy an equal slot and share the text's visual centre.
 package struct LauncherLabelStyle: LabelStyle {
-    package var iconSize: CGFloat = 14
+    package var iconSize: CGFloat = 15
     package var spacing: CGFloat = LauncherTheme.Space.small
     /// 会折行的说明：图标对着第一行，不落在两行中间
     package var firstLine = false
     /// 图标占多宽按图形本身算：锁头这种窄图标，左边贴齐、离字的距离也和别的图标一样
     package var hugsIcon = false
-    package init(iconSize: CGFloat = 14, spacing: CGFloat = LauncherTheme.Space.small, firstLine: Bool = false, hugsIcon: Bool = false) {
+    package init(iconSize: CGFloat = 15, spacing: CGFloat = LauncherTheme.Space.small, firstLine: Bool = false, hugsIcon: Bool = false) {
         self.iconSize = iconSize; self.spacing = spacing; self.firstLine = firstLine; self.hugsIcon = hugsIcon
     }
     package func makeBody(configuration: Configuration) -> some View {
