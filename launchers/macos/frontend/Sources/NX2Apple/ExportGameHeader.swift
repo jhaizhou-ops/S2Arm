@@ -93,7 +93,7 @@ struct ExportGameHeader: View {
 
     private var editBadge: some View {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous)
-        return Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).foregroundStyle(LauncherPalette.cream)
+        return Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).foregroundStyle(LauncherTheme.Colors.text)
             .frame(width: 28, height: 28).launcherGlass(in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.borderStrong))
     }
 

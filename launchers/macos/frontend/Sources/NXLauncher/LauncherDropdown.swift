@@ -318,7 +318,7 @@ package struct LauncherDropdownList: View {
                     }
                 }
                 Spacer(minLength: 16)
-                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.cream)
+                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold))   // 跟字同色
                     .opacity(selected ? 1 : 0)
             }
             .foregroundStyle(LauncherTheme.Colors.text)

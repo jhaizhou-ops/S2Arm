@@ -41,7 +41,7 @@ struct ExportNameControl: View {
                 }
             Button { focused = true } label: {
                 Image(systemName: "pencil").font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).frame(width: 28, height: 28).contentShape(Rectangle())
-                    .foregroundStyle(focused || hovered ? LauncherPalette.cream : .secondary)
+                    .foregroundStyle(focused || hovered ? LauncherTheme.Colors.text : .secondary)
             }.buttonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small)).launcherKeyboardFocus(radius: LauncherTheme.Radius.small).launcherHandCursor().accessibilityLabel(loc.t("s2arm.custom.name.help"))
         }
         .onHover { hovered = $0 }

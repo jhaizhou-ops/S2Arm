@@ -17,8 +17,6 @@ struct TopPill: Identifiable {
     let tip: String
     /// 进行中的胶囊画图标、不画转圈（手机整页作业）
     var steady = false
-    /// 图标用奶油色（收起的一局）
-    var lit = false
     var identifier: String?
     let action: () -> Void
     var moving: Bool { if case .running = look { return true }; return false }
@@ -92,7 +90,7 @@ struct TopPillButton: View {
             }
         case .done: icon.modifier(StatusDot(on: true, color: LauncherPalette.ready))
         case .failed: icon.modifier(StatusDot(on: true, color: LauncherPalette.danger))
-        case .plain: icon.foregroundStyle(pill.lit ? LauncherPalette.cream : LauncherTheme.Colors.text)
+        case .plain: icon.foregroundStyle(LauncherTheme.Colors.text)
         }
     }
 }

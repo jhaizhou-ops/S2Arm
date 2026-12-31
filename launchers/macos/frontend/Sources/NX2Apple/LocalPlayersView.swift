@@ -120,7 +120,7 @@ struct LocalPlayersPanel: View {
             let now = p.uid == current
             LauncherActionRow(height: Self.rowHeight, id: "players.row." + (p.isFirst ? "first" : p.uid), accessibilityLabel: name(p),
                               accessibilityValue: now ? loc.t("s2arm.players.now") : "", action: { store.select(p.uid); reload(); changed() }) {   // 选了不关面板：点外面或按返回才关
-                line(now ? "checkmark.circle.fill" : "circle", now ? LauncherPalette.cream : LauncherTheme.Colors.secondary, name(p), note: now ? loc.t("s2arm.players.now") : "")
+                line(now ? "checkmark.circle.fill" : "circle", now ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary, name(p), note: now ? loc.t("s2arm.players.now") : "")
                     .allowsHitTesting(false).accessibilityHidden(true)
             } actions: {
                 HStack(spacing: LauncherTheme.Space.xSmall) {
