@@ -30,7 +30,7 @@ struct ControllerFaceMappingEditor: View {
                                  selection: layoutSelection, label: t("title"), fill: true, artwork: nil) { value in
                     if let preset = presets.first(where: { $0.value == value }) { store.set(preset.mapping, for: family) }
                 }
-                .frame(width: Self.choiceWidth).controllerID("controller.face.layout")
+                .frame(width: Self.choiceWidth).launcherTooltipsOff().controllerID("controller.face.layout")   // 选单上就写着当前这一项，不再出提示
             }
             VStack(spacing: 0) {
                 divider
@@ -61,7 +61,7 @@ struct ControllerFaceMappingEditor: View {
                 artwork: { value in AnyView(ControllerFaceButton(family: .nintendo, source: Int(value) ?? 0, size: 28)
                     .overlay(Circle().strokeBorder(LauncherTheme.Colors.borderStrong))) }) { target in
                 if let target = Int(target) { store.set(mapping.assigning(source: source, to: target), for: family) }
-            }.frame(width: Self.choiceWidth).controllerID("controller.face.\(source)")
+            }.frame(width: Self.choiceWidth).launcherTooltipsOff().controllerID("controller.face.\(source)")
         }
         .padding(.vertical, LauncherTheme.Space.xSmall)
     }

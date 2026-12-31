@@ -57,8 +57,8 @@ package struct LauncherWindowMaterial: View {
         } else {
             GeometryReader { g in
                 let r = max(g.size.width, g.size.height)
-                RadialGradient(colors: [Color(red: 0.13, green: 0.21, blue: 0.38), .clear], center: .init(x: 0.85, y: 0), startRadius: 0, endRadius: r * 0.9)
-                RadialGradient(colors: [Color(red: 0.08, green: 0.13, blue: 0.26), .clear], center: .init(x: 0, y: 1), startRadius: 0, endRadius: r * 0.8)
+                RadialGradient(colors: [LauncherPalette.ambientGlowTop, .clear], center: .init(x: 0.85, y: 0), startRadius: 0, endRadius: r * 0.9)
+                RadialGradient(colors: [LauncherPalette.ambientGlowBottom, .clear], center: .init(x: 0, y: 1), startRadius: 0, endRadius: r * 0.8)
             }
             .background(LauncherPalette.background)
         }
@@ -461,16 +461,19 @@ extension EnvironmentValues {
 }
 
 /// 一行（或一个选项块）：平时没有框，指到时浮出渐层亮边加一层淡底；选中的选项块底色一直留着，不靠框来分
-private struct LauncherHighlight: ViewModifier {
-    let selected: Bool
-    let interactive: Bool
-    let radius: CGFloat
-    var rest: Color = .clear
-    var edge: Bool = true
+package struct LauncherHighlight: ViewModifier {
+    package let selected: Bool
+    package let interactive: Bool
+    package let radius: CGFloat
+    package var rest: Color = .clear
+    package var edge: Bool = true
+    package init(selected: Bool, interactive: Bool, radius: CGFloat, rest: Color = .clear, edge: Bool = true) {
+        self.selected = selected; self.interactive = interactive; self.radius = radius; self.rest = rest; self.edge = edge
+    }
     @Environment(\.isEnabled) private var enabled
     @Environment(\.launcherPressed) private var pressed
     @State private var hovered = false
-    func body(content: Content) -> some View {
+    package func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let hot = hovered && interactive && enabled
         content
@@ -486,7 +489,7 @@ package extension View {
     /// 列表里的一行：文字、分隔线和标题共用同一条左右缘，只有指到时的底色往两侧伸出去。放在 `launcherList()` 里；行与行之间放 `CardDivider()`。
     ///   选中由行里的勾选框 / 圆点表示，不垫底色：底色比分隔线宽，看起来就是没对齐
     ///   `interactive`：整行就是一个按钮（展开、勾选）时才给；右边有按钮、下拉、开关的行不给，亮框在那个控件上
-    func launcherRow(interactive: Bool = false, vertical: CGFloat = LauncherTheme.Space.medium) -> some View {
+    func launcherRow(interactive: Bool = false, vertical: CGFloat = LauncherTheme.Metrics.rowPadding) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, vertical)
             .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius, edge: false))
@@ -509,9 +512,9 @@ package extension View {
         modifier(LauncherHighlight(selected: selected, interactive: interactive, radius: LauncherTheme.Metrics.cardRadius, rest: LauncherTheme.Colors.card))
     }
 
-    /// 整页里唯一的一块面板（欢迎页的步骤）：淡底加一圈细边。内容自己留白 24（在面板里滚动时，留白要跟着内容走）
-    func launcherPanel() -> some View {
-        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.large)
+    /// 整页里唯一的一块面板（欢迎页的步骤、游戏中 amiibo 面板最上面那张卡）：淡底加一圈细边。内容自己留白 24（在面板里滚动时，留白要跟着内容走）
+    func launcherPanel(radius: CGFloat = LauncherTheme.Radius.large) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
         return background(shape.fill(LauncherTheme.Colors.card))
             .overlay(shape.strokeBorder(LauncherTheme.Colors.border, lineWidth: 1))
     }
@@ -580,25 +583,31 @@ package struct LauncherTabs: View {
     let counts: [String: Int]
     let alerts: Set<String>
     let compact: Bool
+    let prominent: Bool
+    let focused: String?
     let choose: (String) -> Void
     @State private var hovered: String?
-    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标
+    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标；`prominent`：首页大页签用 14pt，弹窗统一 13pt
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, choose: @escaping (String) -> Void) {
+                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, prominent: Bool = false, focused: String? = nil, choose: @escaping (String) -> Void) {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
-        self.counts = counts; self.alerts = alerts; self.compact = compact; self.choose = choose
+        self.counts = counts; self.alerts = alerts; self.compact = compact; self.prominent = prominent; self.focused = focused; self.choose = choose
     }
+    /// 一格里字的高度：选中框照它圈
+    private static var line: CGFloat { 20 + LauncherTextSize.current.control / 2 }
     package var body: some View {
+        let onFont = prominent ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.detailStrong
+        let offFont = prominent ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.detail
         HStack(spacing: compact ? LauncherTheme.Space.xLarge : LauncherTheme.Space.section) {
             ForEach(options, id: \.value) { o in
                 let on = o.value == selection
                 Button { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } } label: {
                     HStack(spacing: 6) {
-                        if let symbol = symbols[o.value] { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).accessibilityHidden(true) }
+                        if let symbol = symbols[o.value] { Image(systemName: symbol).font(.system(size: prominent ? LauncherTheme.IconSize.button : LauncherTheme.IconSize.small, weight: .semibold)).accessibilityHidden(true) }
                         if !compact {
                             ZStack {   // 加重的字一直占着宽度，换页时旁边的不挪
-                                Text(o.label).font(LauncherTheme.TypeStyle.section).hidden()
-                                Text(o.label).font(on ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
+                                Text(o.label).font(onFont).hidden()
+                                Text(o.label).font(on ? onFont : offFont)
                             }
                             .lineLimit(1).minimumScaleFactor(0.85)
                             if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
@@ -612,17 +621,18 @@ package struct LauncherTabs: View {
                     .frame(minWidth: compact ? 24 : nil)
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                     .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
-                    .frame(height: 20)
+                    .frame(height: Self.line)
                     .background {   // 指到时后面亮起一块圆角底，收在底线上面；手柄的框圈同一个范围
                         RoundedRectangle(cornerRadius: LauncherTheme.Focus.plainRadius, style: .continuous)
-                            .fill(hovered == o.value ? LauncherTheme.Colors.hover : .clear)
+                            .fill(hovered == o.value && focused == nil ? LauncherTheme.Colors.hover : .clear)
+                            .launcherFocusRing(focused == o.value, radius: LauncherTheme.Focus.plainRadius)   // 游戏中面板自己管焦点；启动器由手柄导航画框
                             .padding(.horizontal, -LauncherTheme.Focus.plainPaddingX).padding(.vertical, -LauncherTheme.Focus.plainPaddingY)
                     }
                     .contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.launcherSteady)
-                .controllerRingRadius(LauncherTheme.Focus.plainRadius).environment(\.padRingBox, PadRingBox(height: 20 + LauncherTheme.Focus.plainPaddingY * 2, leading: LauncherTheme.Focus.plainPaddingX, trailing: LauncherTheme.Focus.plainPaddingX))
-                .padding(.top, 6).frame(height: LauncherControl.height, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
+                .controllerRingRadius(LauncherTheme.Focus.plainRadius).environment(\.padRingBox, PadRingBox(height: Self.line + LauncherTheme.Focus.plainPaddingY * 2, leading: LauncherTheme.Focus.plainPaddingX, trailing: LauncherTheme.Focus.plainPaddingX))
+                .padding(.top, 6).frame(height: prominent ? LauncherControl.height : 32 + LauncherTextSize.current.control, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)
@@ -641,7 +651,7 @@ package struct LauncherCount: View {
     package init(_ count: Int) { self.count = count }
     package var body: some View {
         Text("\(count)").font(LauncherTheme.TypeStyle.badge).monospacedDigit().foregroundStyle(LauncherTheme.Colors.text)
-            .padding(.horizontal, 6).frame(minWidth: 20).frame(height: 18)
+            .padding(.horizontal, 6).frame(minWidth: 20).frame(height: 18 + LauncherTextSize.current.icon)
             .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
     }
 }
@@ -690,7 +700,7 @@ package struct LauncherPickField: View {
                 Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.row)).foregroundStyle(.secondary).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(LauncherTheme.TypeStyle.sheetNote).foregroundStyle(.secondary).lineLimit(1)
-                    Text(value).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).truncationMode(.middle)
+                    Text(value).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(full.isEmpty ? value : "")
                 }
                 Spacer(minLength: LauncherTheme.Space.small)
                 HStack(spacing: 6) {
@@ -698,12 +708,12 @@ package struct LauncherPickField: View {
                     Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold))
                 }.foregroundStyle(.secondary).fixedSize()
             }
-            .padding(.horizontal, LauncherTheme.Space.large).frame(height: 56).frame(maxWidth: .infinity)
+            .padding(.horizontal, LauncherTheme.Space.large).frame(height: LauncherTextSize.current.box(56, lines: 2)).frame(maxWidth: .infinity)
             .launcherControlHover().background(LauncherTheme.Colors.control, in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.border))
             .opacity(enabled ? 1 : 0.55)
         }
         .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.controlRadius).controllerID(id)
-        .launcherTooltip(full.isEmpty ? value : full)
+        .launcherTooltip(full == value ? "" : full)
         .accessibilityLabel([title, value, action].joined(separator: ", ")).accessibilityIdentifier(id)
     }
 }
@@ -715,12 +725,12 @@ package struct LauncherStateTag: View {
     package var body: some View {
         HStack(spacing: 6) {
             if let symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
-            Text(text).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
+            Text(text).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(text)
         }
         .foregroundStyle(warning ? LauncherPalette.warning : LauncherTheme.Colors.text)
-        .padding(.horizontal, LauncherTheme.Space.medium).frame(height: 26)
+        .padding(.horizontal, LauncherTheme.Space.medium).frame(height: LauncherTextSize.current.box(26))
         .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
-        .launcherTooltip(text).accessibilityElement(children: .combine)
+        .accessibilityElement(children: .combine)
     }
 }
 

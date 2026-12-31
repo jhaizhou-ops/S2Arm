@@ -190,7 +190,7 @@ struct TaskPage: View {
             Image(systemName: "square.stack.3d.up").font(.system(size: LauncherTheme.IconSize.large, weight: .light)).foregroundStyle(LauncherTheme.Colors.secondary).accessibilityHidden(true)
             Text(loc.t("task.empty")).font(LauncherTheme.TypeStyle.panelTitle)
             Text(loc.t("task.empty.note")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { model.openBatchSetup() } label: { Label(loc.t("task.batch"), systemImage: "shippingbox") }
+            Button { model.openBatchSetup() } label: { Label(loc.t("task.batch"), systemImage: LauncherIcon.pack) }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(model.games.isEmpty)
                 .controllerID("tasks.batch").padding(.top, LauncherTheme.Space.small)
         }
@@ -206,7 +206,7 @@ struct TaskPage: View {
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             if pages.count > 1 {
                 LauncherTabs(options: pages.map { ($0.rawValue, loc.t("task.tab." + $0.rawValue)) }, selection: page.rawValue, idPrefix: "tasks.tab.",
-                             symbols: ["pack": "shippingbox", "device": "iphone"],
+                             symbols: ["pack": LauncherIcon.pack, "device": "iphone"],
                              counts: Dictionary(uniqueKeysWithValues: pages.map { p in (p.rawValue, all.filter { $0.page == p }.count) }),
                              alerts: Set(pages.filter { p in all.contains { $0.page == p && $0.state == .failed } }.map(\.rawValue))) { model.showTaskPage(LauncherTask.Page(rawValue: $0) ?? .pack) }
             }
@@ -245,7 +245,7 @@ struct TaskPage: View {
         HStack(spacing: LauncherTheme.Space.small) {
             if t?.state == .failed { ContactLinks() }
             Spacer(minLength: LauncherTheme.Space.medium)
-            Button { model.closeTasks() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
+            Button { model.closeTasks() } label: { Label(loc.t("s2arm.play.back"), systemImage: LauncherIcon.library) }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).keyboardShortcut(.cancelAction)
                 .controllerID("tasks.library").controllerShortcut(.back, focused: opened)
             if let t { actions(t) }
@@ -287,7 +287,7 @@ struct TaskPage: View {
                 .modifier(MainButton(main == .tvos)).controllerID("result.tvos.install")
         }
         if done.contains(.ios), let id = t.gameID {
-            Button { install(id) } label: { Label(loc.t("task.exportButton"), systemImage: "iphone") }
+            Button { install(id) } label: { Label(loc.t("task.exportButton"), systemImage: LauncherIcon.sendToDevice) }
                 .modifier(MainButton(main == .ios)).controllerID("result.ios.install")
         }
     }
@@ -382,18 +382,22 @@ private struct TaskRow: View {
         .onHover { over = $0 }
     }
 
-    /// 出包：各平台一颗胶囊；装置：图标和名称。后面接整件的状态，放不下时省略的是装置名称
+    /// 出包：各平台一颗胶囊；装置：图标和名称。后面接整件的状态，放不下时省略的是装置名称；只剩一两个字宽就整个不放，留图标
     private var status: some View {
+        ViewThatFits(in: .horizontal) { statusRow(named: true); statusRow(named: false) }.font(LauncherTheme.TypeStyle.caption)
+    }
+    private func statusRow(named: Bool) -> some View {
         HStack(spacing: 6) {
             if let d = task.device {
                 PlatformMark(symbol: task.state.lostDevice ? "iphone.slash" : d.symbol)
-                Text(text.deviceName(d)).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail)
-                Text("·").foregroundStyle(LauncherTheme.Colors.secondary)
+                if named {
+                    Text(text.deviceName(d)).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.tail).frame(idealWidth: 40, alignment: .leading)
+                    Text("·").foregroundStyle(LauncherTheme.Colors.secondary)
+                }
             } else { ForEach(task.platforms, id: \.self) { PlatformPill(platform: $0, state: task.state(of: $0)) } }
             if task.state == .running, task.fraction == nil { LauncherSpinner(size: 10) }
             Text(text.status(task)).monospacedDigit().lineLimit(1).launcherProcessing(task.moving, idle: text.color(task)).layoutPriority(1)
         }
-        .font(LauncherTheme.TypeStyle.caption)
     }
 
     /// 逐个平台念名称和状态
@@ -538,7 +542,7 @@ struct TaskToolbarButton: View {
         .launcherTooltip(title, placement: .below).accessibilityLabel(title).accessibilityValue(live > 0 ? "\(live)" : "").controllerID("top.tasks")
     }
     private var icon: some View {
-        Image(systemName: model.taskDone ? "checkmark.circle" : "square.stack.3d.up").modifier(StatusDot(on: model.taskAlert, color: LauncherPalette.danger))
+        Image(systemName: model.taskDone ? LauncherIcon.done : LauncherIcon.tasks).modifier(StatusDot(on: model.taskAlert, color: LauncherPalette.danger))
     }
 
     private struct TaskToolbarStyle: ViewModifier {

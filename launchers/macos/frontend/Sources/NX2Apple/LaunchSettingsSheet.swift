@@ -150,6 +150,22 @@ struct LaunchCheatFiles: Equatable {
     }
 }
 
+struct LaunchSettingsSnapshot {
+    let options: [String: LaunchOption]
+    let patches: [LaunchPatch]
+    let cheats: [LaunchCheat]
+    let cheatsReason: String
+    let sgrade: [String: SGradeCategoryState]
+    let mods: LaunchMods
+}
+
+/// 同一会话里按「游戏库 + 游戏号」记住上次读到的启动设置：重开设置页时先秒开、后台静默刷新，不再卡转圈
+@MainActor enum LaunchSettingsCache {
+    private static var entries: [String: LaunchSettingsSnapshot] = [:]
+    static func get(library: String, gameID: String) -> LaunchSettingsSnapshot? { entries[library + "\n" + gameID] }
+    static func put(_ snapshot: LaunchSettingsSnapshot, library: String, gameID: String) { entries[library + "\n" + gameID] = snapshot }
+}
+
 struct LaunchSettingsSheet: View {
     @EnvironmentObject private var loc: Localizer
     @Environment(\.dismiss) private var dismiss
@@ -166,6 +182,8 @@ struct LaunchSettingsSheet: View {
     /// S 级每类状态（作业层 sgradeState）；满屏 / 60 帧两行按它写状态句、没补丁时也照样出一行灰字说为什么（定稿表）
     @State private var sgrade: [String: SGradeCategoryState] = [:]
     @State private var failure: String?
+    @State private var refreshing = false
+    @State private var refreshFailed: String?
     /// 正在存的改动先照玩家选的画（键 opt.<id> / patch.<id> / cheat.<id> / mod.<id>），整队存完再按作业层回的状态画。
     /// 以前一改就整页置灰等作业层回话（11-23 维护者：切一个开关全部输入都不能点）；现在只排队、不锁别的控件。
     @State private var shown: [String: Any] = [:]
@@ -178,8 +196,23 @@ struct LaunchSettingsSheet: View {
     @State private var hasPrevious = false
     /// 开在这一页上面的子弹窗（金手指 / 社区补丁）
     @State private var layer: LaunchLayer?
-    init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil) {
-        self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer)
+    @State private var importingMods = false
+    @State private var savedText: [String: String] = [:]   // 正在改的文字框原来的内容；保存后清掉
+    @State private var tab: LaunchTab
+    init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil, tab: LaunchTab = .picture) {
+        self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer); _tab = State(initialValue: tab)
+        let lib = model.provider.client.environment.library
+        if let cached = LaunchSettingsCache.get(library: lib, gameID: gameID),
+           let spec = try? GameSettingsSpec.macItems() {
+            _items = State(initialValue: spec)
+            _options = State(initialValue: cached.options)
+            _patches = State(initialValue: cached.patches)
+            _cheats = State(initialValue: cached.cheats)
+            _cheatsReason = State(initialValue: cached.cheatsReason)
+            _sgrade = State(initialValue: cached.sgrade)
+            _mods = State(initialValue: cached.mods)
+            _loaded = State(initialValue: true)
+        }
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 待确认的那条会写游戏内存（memw）：提示换成「会往游戏内存写数据」那一句
@@ -195,11 +228,35 @@ struct LaunchSettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: LauncherTheme.Space.medium) {
-                LauncherSheetHeading(t("display.title"), game: gameName)
-                if loaded, let failure { LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status") }
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                HStack(spacing: LauncherTheme.Space.medium) {
+                    LauncherSheetHeading(t("display.title"), game: gameName)
+                    if loaded, let failure {
+                        LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status")
+                    } else if loaded && refreshing {
+                        HStack(spacing: LauncherTheme.Space.small) {
+                            LauncherSpinner()
+                            Text(loc.t("launch.refresh.loading")).font(LauncherTheme.TypeStyle.detail).lineLimit(1).launcherProcessing()
+                        }
+                        .fixedSize()
+                        .frame(height: LauncherTheme.IconSize.button)
+                        .accessibilityIdentifier("launch.refresh.loading")
+                    } else if loaded, let refreshFailed {
+                        HStack(spacing: LauncherTheme.Space.small) {
+                            LauncherSheetStatus(text: loc.t("launch.refresh.failed"), reason: refreshFailed, hint: loc.t("launch.refresh.cachedHint"), id: "launch.refresh.status")
+                            Button(loc.t("fail.retry"), icon: LauncherIcon.retry) { submit { await load(nil) } }
+                                .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
+                                .controllerID("launch.refresh.retry")
+                        }
+                        .fixedSize()
+                    }
+                }
+                LauncherTabs(options: LaunchTab.allCases.map { ($0.rawValue, loc.t($0.titleKey)) }, selection: tab.rawValue, idPrefix: "launch.tab.",
+                             symbols: Dictionary(uniqueKeysWithValues: LaunchTab.allCases.map { ($0.rawValue, $0.symbol) })) {
+                    if let next = LaunchTab(rawValue: $0) { tab = next }
+                }
             }
-            .launcherSheetHeader()
+            .launcherSheetHeader(.tabs)
             if !loaded {
                 Group {
                     if let failure {   // 一项都没读到：下面本来就是空的，原因直接写在中间
@@ -210,12 +267,12 @@ struct LaunchSettingsSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 LauncherSheetScroll {
-                    VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-                        // 最上面是 S 级优化（金色卡），下面的分组和次序在 LaunchLayout
-                        let top = items.filter { LaunchLayout.sgrade.contains($0.id) && visible($0) }
+                    VStack(alignment: .leading, spacing: LauncherTheme.Space.xLarge) {
+                        // 画面那一页最上面是 S 级优化（金色卡），各页的分组和次序在 LaunchTab、LaunchLayout
+                        let top = tab == .picture ? items.filter { LaunchLayout.sgrade.contains($0.id) && visible($0) } : []
                         if !top.isEmpty { SGradeGroupCard(t("display.group.sgrade"), note: t("launch.sgrade.note")) { sgradeRows(top) } }
                         LauncherGroups {
-                            ForEach(LaunchLayout.groups.map(\.id).filter { !rows($0).isEmpty }, id: \.self) { group in
+                            ForEach(tab.groups.filter { !rows($0).isEmpty }, id: \.self) { group in
                                 CardGroup(loc.t("launch.group." + group)) {
                                     ForEach(Array(rows(group).enumerated()), id: \.element) { i, id in
                                         if i > 0 { CardDivider() }
@@ -225,6 +282,7 @@ struct LaunchSettingsSheet: View {
                             }
                         }
                     }
+                    .id(tab)   // 换页从最上面看起
                     .environment(\.launcherChoiceWidth, LauncherDropdown.pageWidth(items.flatMap { $0.options.map { $0.text(lang) } }))
                 }
             }
@@ -236,6 +294,9 @@ struct LaunchSettingsSheet: View {
             }
         }
         .overlay { layerView }
+        .launcherClickOutsideCloses {
+            if layer != nil { open(nil) } else if !textUnsaved, !importingMods { dismiss() }   // 打了字还没按「保存」、Mod 还在导入：点外面不关
+        }
         .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .alert(t(pendingMemw ? "display.cheats.memw.warn.title" : "display.cheats.shared.warn.title"),
                isPresented: Binding(get: { pendingSharedCheat != nil }, set: { if !$0 { pendingSharedCheat = nil } })) {
@@ -404,18 +465,19 @@ struct LaunchSettingsSheet: View {
             }
         case "text":
             let option = options[item.id]
-            CardRow(title, detail: detail(item)) {
+            CardRow(title, detail: detail(item), accessory: accessory(item)) {
                 LauncherRowActions {
                     TextField("", text: Binding(get: { option?.value as? String ?? "" }, set: { value in
+                        if savedText[item.id] == nil { savedText[item.id] = option?.value as? String ?? "" }
                         options[item.id] = LaunchOption(["available": true, "value": value])
                     }))
                     .launcherPrompt("192.168.1.20", shown: (option?.value as? String ?? "").isEmpty)
                     .textFieldStyle(LauncherTextFieldStyle()).frame(width: LauncherTheme.Metrics.choiceMinWidth).accessibilityLabel(title)
                     .controllerID("launch." + item.id)
-                    .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }
+                    .onSubmit { saveText(item.id) }
                     .disabled(held)
                     Button(t("input.save"), icon: "checkmark") {
-                        submit { await load([item.id: options[item.id]?.value as? String ?? ""]) }
+                        saveText(item.id)
                     }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch." + item.id + ".save").disabled(held)
                 }
             }
@@ -489,6 +551,12 @@ struct LaunchSettingsSheet: View {
 
     /// 一次改动：画面先照改（shown），作业层按点的顺序一件件存（同一份设置文件，不并发写）；别的控件照常能点。
     /// 整队存完才清掉 shown、全按作业层回的画——中途回来的结果不会把还在排队的开关弹回去；存失败也是在这时退回原值（failure 那行写原因）。
+    private var textUnsaved: Bool { savedText.contains { $1 != options[$0]?.value as? String ?? "" } }
+    private func saveText(_ id: String) {
+        let value = options[id]?.value as? String ?? ""
+        savedText[id] = nil
+        submit { await load([id: value]) }
+    }
     private func submit(_ show: [String: Any] = [:], _ work: @escaping @MainActor () async -> Void) {
         settingsWrites += 1
         shown.merge(show) { $1 }
@@ -532,7 +600,8 @@ struct LaunchSettingsSheet: View {
         panel.allowedContentTypes = [.zip, .folder]
         guard LauncherWindowPresenter.current.runPanel(panel) == .OK, !panel.urls.isEmpty else { return }
         let paths = panel.urls.map(\.path)
-        submit { await load(nil, modsImport: paths) }
+        importingMods = true
+        submit { await load(nil, modsImport: paths); importingMods = false }
     }
 
     /// 缺省勾不勾「分享给其他玩家」（维护者定，改这一行；同 pack/jobs/cheats.py SHARE_DEFAULT、iOS kS2ACheatsShareDefault）。玩家上次的选择记在 App 级
@@ -557,7 +626,9 @@ struct LaunchSettingsSheet: View {
 
     private func watchCheats(in directory: URL?) async {
         var seen = LaunchCheatFiles(in: directory)
-        if !loaded { await load(nil) }
+        await queue?.value
+        guard !Task.isCancelled else { return }
+        await load(nil)
         guard let directory else { return }
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -576,13 +647,32 @@ struct LaunchSettingsSheet: View {
 
     private func load(_ change: [String: Any]?, patches change2: [String: Bool]? = nil, cheats change3: [String: Bool]? = nil, cheatsImport: [String]? = nil, cheatsShare: Bool? = nil,
                       modsImport: [String]? = nil, modsRemove: [String]? = nil, modsEnable: [String: Bool]? = nil) async {
+        let readOnly = change == nil && change2 == nil && change3 == nil && cheatsImport == nil && cheatsShare == nil && modsImport == nil && modsRemove == nil && modsEnable == nil
+        let isRefresh = loaded && readOnly
+        let writes = settingsWrites
+        let library = model.provider.client.environment.library
+        // 缓存页可以在刷新中编辑；较早的读取不能覆盖随后提交的写入，也不能写进切换后的库。
+        func current() -> Bool {
+            library == model.provider.client.environment.library && (!readOnly || (!Task.isCancelled && settingsWrites == writes))
+        }
+        if isRefresh { refreshing = true; refreshFailed = nil }
+        defer { if isRefresh { refreshing = false } }
         do {
             if items.isEmpty { items = try GameSettingsSpec.macItems() }
-            (options, patches, cheats, cheatsReason, sgrade, mods) = try await model.launchSettingsFull(gameID, change: change, patches: change2, cheats: change3, cheatsImport: cheatsImport, cheatsShare: cheatsShare,
-                                                                                                       modsImport: modsImport, modsRemove: modsRemove, modsEnable: modsEnable)
-            failure = nil; loaded = true
+            let result = try await model.launchSettingsFull(gameID, change: change, patches: change2, cheats: change3, cheatsImport: cheatsImport, cheatsShare: cheatsShare,
+                                                            modsImport: modsImport, modsRemove: modsRemove, modsEnable: modsEnable)
+            guard current() else { return }
+            let drafts = options.filter { savedText[$0.key] != nil }
+            LaunchSettingsCache.put(LaunchSettingsSnapshot(options: result.0, patches: result.1, cheats: result.2, cheatsReason: result.3, sgrade: result.4, mods: result.5),
+                                    library: library, gameID: gameID)
+            (options, patches, cheats, cheatsReason, sgrade, mods) = result
+            options.merge(drafts) { _, draft in draft }
+            if !isRefresh { failure = nil }
+            refreshFailed = nil; loaded = true
         } catch {
-            failure = model.explain(error)
+            guard current() else { return }
+            if isRefresh { refreshFailed = model.explain(error) }
+            else { failure = model.explain(error) }
         }
     }
 }

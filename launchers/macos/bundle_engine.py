@@ -40,6 +40,8 @@ INPUTS = ["runtime", "ios", "graphics", "translator", "services", "compat", "pac
           "launchers/macos/Branding/AppIcon-1024.png",
           # 同一处编图标用的配方：make_icns.sh（AppIcon-1024.png → S2ArmGame.icns；宿主单测也跑它）
           "launchers/macos/make_icns.sh",
+          # 游戏中面板库（make host 编 libs2a_ingame.dylib）
+          "launchers/macos/ingame_ui.sh",
           # 根 .gitignore（11-02 beta.3 走查）：出包会在快照副本里编出 bin/ obj/，没有忽略规则时 pack/ipa.sh「构建相关目录有未提交改动」
           #   把这些编译产物当成改动、拒绝出包——玩家导出 iPhone 版必死在最后一步
           ".gitignore",

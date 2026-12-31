@@ -3,6 +3,7 @@
 // 从首页开始，按画面上真的按钮，一路走完每条流程，并检查做完的结果。run.sh flows [流程…]
 // 后端是示例数据；检查的是画面接不接得起来、按钮按得到、做完状态对不对
 import AppKit
+@testable import InGameUI
 @testable import NXLauncher
 @testable import NXModel
 @testable import NX2AppleUI
@@ -29,6 +30,12 @@ extension Stage {
         var top = window!; while let s = top.attachedSheet { top = s }
         guard let hit = model.gamepad.targets(in: top).first(where: { $0.id.hasPrefix(prefix) }) else { throw Wrong(description: "没有 \(prefix) 开头的按钮") }
         return hit.id
+    }
+    /// 画面上这个控件现在多高
+    func height(_ id: String) throws -> CGFloat {
+        var top = window!; while let s = top.attachedSheet { top = s }
+        guard let hit = model.gamepad.targets(in: top).first(where: { $0.id == id }) else { throw Wrong(description: "没有 \(id)") }
+        return hit.frame.height
     }
     func idle() async throws { try await until("任务都做完", seconds: 60) { !model.tasks.isEmpty && !model.tasks.contains { $0.state.live } }; try await pause(300) }
     func select(_ id: String) async throws { model.selectedID = id; try await pause(350) }
@@ -114,6 +121,14 @@ extension Stage {
             s.runner.scene.fail = [:]; if s.model.tasks.first(where: { $0.state == .failed }) != nil { s.model.openTasks(s.model.tasks.first { $0.state == .failed }!.id) }
             try await s.pause(300); try await s.press("tasks.retry"); try await s.until("重试开始") { !s.model.tasks.contains { $0.state == .failed } }; try await s.idle()
             try s.expect("两台都好了", s.model.tasks.contains { $0.state == .completed && $0.device?.id == "D1" })
+        },
+        Flow(id: "sheet-refresh", title: "导出弹窗：没连接的那台接上后按重新整理，就能勾", data: { ready(&$0); $0.phones[1]["online"] = NSNull() }) { s in
+            try await s.press("hero.exportSheet"); try await s.opened(); try await s.press("exportsheet.device.D1")
+            @MainActor func pad() -> Bool { s.model.exportPhones?.first { $0.device == "D2" }.map { ($0.online ?? nil) != nil } ?? false }
+            try await s.press("exportsheet.refresh.D2"); try await s.pause(600); try s.expect("没接上，照样写没连接", !pad())
+            s.runner.scene.phones[1]["online"] = "usb"; try await s.press("exportsheet.refresh.D2"); try await s.until("读到 iPad") { pad() }
+            try await s.press("exportsheet.device.D2"); try await s.press("exportsheet.start"); try await s.until("任务出现") { !s.model.tasks.isEmpty }; try await s.idle()
+            try s.expect("两台都装了", Set(s.model.tasks.compactMap { $0.state == .completed ? $0.device?.id : nil }).isSuperset(of: ["D1", "D2"]))
         },
         Flow(id: "login", title: "Apple 登录：验证码打错留在原页，再打一次成功", data: out) { s in
             try await s.press("top.settings"); try await s.opened(); try await s.press("settings.done"); try await s.shut()
@@ -207,15 +222,62 @@ extension Stage {
             for id in ["space.mode.overview", "space.mode.saves", "space.mode.game"] { try await s.press(id); try await s.pause(400) }
             try await s.press("space.close"); try await s.shut()
         },
+        Flow(id: "text-size", title: "文字大小：四档当场换，设置页不关，按钮跟着变高，关掉以后首页也变了") { s in
+            defer { LauncherTextSize.current = .standard }
+            LauncherTextSize.current = .standard; try await s.pause(300); let hero = try s.height("hero.more")
+            s.model.showEnvironment = true; try await s.opened(); let button = try s.height("settings.done")
+            for size in [LauncherTextSize.xLarge, .small, .large, .standard, .xLarge] {
+                try await s.choose("settings.textSize", "dropdown." + size.rawValue); try await s.pause(500)
+                try s.expect("设置页还开着", s.sheets == 1); try s.expect("记住了 \(size.rawValue)", LauncherTextSize.stored() == size)
+                let now = try s.height("settings.done"); try s.expect("\(size.rawValue)：关闭按钮高 \(now)", abs(now - button - size.control) < 1)
+            }
+            try await s.press("settings.done"); try await s.shut()
+            let now = try s.height("hero.more"); try s.expect("首页按钮高 \(hero) → \(now)", abs(now - hero - 8) < 1)
+        },
+        Flow(id: "launch-tabs", title: "启动设置：三个分页来回切，改过的设置还在") { s in
+            s.model.displayRequest = "fixture"; try await s.opened()
+            for id in ["general", "play", "picture", "play"] { try await s.press("launch.tab." + id); try await s.pause(400) }
+            try await s.press("launch.rumble"); try await s.press("launch.tab.picture"); try await s.pause(400)
+            try s.expect("震动已关", s.runner.scene.settings["fixture"]?["rumble"] as? Bool == false)
+            try await s.press("launch.done"); try await s.shut()
+        },
         Flow(id: "pad", title: "手柄：X 开搜索、停在游戏上按确认开始") { s in
             s.pad(.playstation); let nav = s.model.gamepad; nav.handle(.search); try await s.pause(500)
             try s.expect("搜索打开", nav.focusedID?.hasPrefix("home.search") == true || s.sheets > 0 || s.window?.childWindows?.isEmpty == false); nav.handle(.back); try await s.pause(500)
             try await s.until("停在游戏上") { nav.focus("card.fixture"); return nav.focusedID == "card.fixture" }; nav.handle(.confirm)
             try await s.until("开始游戏") { s.model.playSession != nil }; s.model.stop()
         },
+        Flow(id: "pad-rest", title: "手柄：弹窗打开时没有框，走动才出现；删除不会被 A 直接按到", data: cloud("fine")) { s in
+            s.pad(.playstation); let nav = s.model.gamepad; try await saves(s); let n = s.runner.scene.saves.mac.count
+            nav.handle(.down); nav.handle(.up); try await s.pause(300); try s.expect("走动后有框", nav.visible)
+            nav.focus("saves.row.mac.m1.trash"); nav.activateFocused(); try await s.opened(2); try s.expect("确认窗没有框", !nav.visible)
+            nav.handle(.confirm); try await s.pause(300); try s.expect("按 A 只出框，停在取消", nav.visible && nav.focusedID == "saves.delete.cancel" && s.sheets == 2 && s.runner.scene.saves.mac.count == n)
+            nav.handle(.confirm); try await s.shut(1); try await s.until("回到垃圾桶") { nav.visible && nav.focusedID == "saves.row.mac.m1.trash" }
+        },
         Flow(id: "credits", title: "致谢名单：顶栏打开、点名字没有动作、免责声明、关闭") { s in
             try await s.press("top.credits"); try await s.opened(); try await s.press(try s.shown("credits.person.")); try await s.pause(300); try s.expect("点名字没有动作", s.sheets == 1)
             try await s.press("credits.disclaimer"); try await s.opened(2); try await s.press("disclaimer.close"); try await s.shut(1); try await s.press("credits.close"); try await s.shut()
+        },
+        Flow(id: "ingame-cheats", title: "游戏中金手指：切换开关、切到已开启分页、关闭") { s in
+            InGameDemo.shared.openCheats(in: s); try await s.pause(300)
+            guard let m = InGameDemo.shared.cheatsModel else { s.note("金手指面板没打开"); return }
+            let before = m.count(.on)
+            if let off = m.lines.first(where: { !$0.header && !$0.on }) { m.toggle(off) }
+            try await s.pause(200)
+            try s.expect("开启数 +1", m.count(.on) == before + 1)
+            m.choose(.on); try await s.pause(200)
+            try s.expect("已开启分页只列开着的", m.lines.filter { !$0.header }.count == m.count(.on))
+            InGameDemo.shared.dismiss()
+        },
+        Flow(id: "ingame-amiibo", title: "游戏中 amiibo：随机选一个、扫描、进入已扫描状态") { s in
+            InGameDemo.shared.openAmiibo(in: s, waiting: true); try await s.pause(300)
+            guard let m = InGameDemo.shared.amiiboModel else { s.note("amiibo 面板没打开"); return }
+            m.random(); try await s.pause(200)
+            try s.expect("随机选中一个型号", m.selected != nil)
+            m.scan()
+            try await s.until("扫描完成") { m.phase == .done }
+            try s.expect("送出扫描型号", InGameDemo.shared.lastScan?.isEmpty == false)
+            InGameDemo.shared.dismiss()
         },
     ]
 

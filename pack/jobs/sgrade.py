@@ -28,13 +28,19 @@ def saved_program(c, gid):
     return d if (d / "main").is_file() and (d / "main.npdm").is_file() else None
 
 
+def _read_slice(path, off, size):
+    with open(path, "rb") as f:
+        f.seek(off)
+        return f.read(size)
+
+
 def save_program(c, gid, exefs):
     """原始程序存进游戏程序常驻（.programs/<号>/exefs.tar.zst，pack/jobs/programs.py；已存且主程序相同就不动）→ 解开的那份（缓存）；源目录不完整 → None"""
     exefs = Path(exefs)
     if not ((exefs / "main").is_file() and (exefs / "main.npdm").is_file()):
         return None
     dest = layout.program_exefs(c, gid)
-    if (dest / "main").is_file() and (dest / "main").read_bytes()[0x40:0x60] == (exefs / "main").read_bytes()[0x40:0x60]:
+    if (dest / "main").is_file() and _read_slice(dest / "main", 0x40, 0x20) == _read_slice(exefs / "main", 0x40, 0x20):
         return dest
     tmp = Path(tempfile.mkdtemp(prefix=".exefs-"))
     try:
@@ -107,7 +113,7 @@ def scan(c):
         if not (iphone or mac):
             continue   # 没出过包：没有可升级的东西（出包时就会带上 S 级优化）
         where, exefs = find_program(c, g)
-        bid = (exefs / "main").read_bytes()[0x40:0x48].hex().upper() if exefs else ""
+        bid = _read_slice(exefs / "main", 0x40, 8).hex().upper() if exefs else ""
         oth = {}
         pats = local_patches(c, gid, bid, oth) if bid else {}
         import patches as _p   # 维护者 11-15「两者合成一套」：没社区满屏补丁、这一版在宽屏已验证名单 → 满屏算我方通用满屏
@@ -432,13 +438,13 @@ def _auto_off(c, gid):
     return {tuple(x) for x in ao.get("off", [])}, ao.get("meta") or {}
 
 
-def _match(c, gid):
-    """补丁库按版本的对照（patches.match）：要 c.r 里是这款；取不到（没解过包 / 单测没补丁库）给空"""
+def _match(c, gid, local_only=False):
+    """补丁库按版本的对照（patches.match）：要 c.r 里是这款；取不到（没解过包 / 单测没补丁库）给空。Mac 状态只读展示可走本地快照，不阻塞联网"""
     import patches
     keep = getattr(c, "r", None)
     try:
         c.r = dict(keep or {}, gameId=gid)
-        return patches.match(c)
+        return patches.match(c, local_only=True) if local_only else patches.match(c)
     except Exception:   # noqa: BLE001 —— 状态只读展示，查不到版本对照不挡别的类
         return {}
     finally:
@@ -471,7 +477,7 @@ def state(c, game, match=None):
     st = community.patch_status(c, gid)
     off, meta = _auto_off(c, gid)
     opted = (layout.game_info(c, gid) or {}).get("sgradeOff") is True
-    m = match if match is not None else (_match(c, gid) if exported else {})
+    m = match if match is not None else (_match(c, gid, local_only=True) if exported else {})
     exact, others = m.get("exact") or {}, m.get("others") or []
     mine = m.get("version") or ""
 

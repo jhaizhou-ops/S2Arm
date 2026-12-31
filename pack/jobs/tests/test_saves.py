@@ -147,6 +147,84 @@ class SaveTests(unittest.TestCase):
             for name, content in (extra or {}).items():
                 z.writestr(name, content)
 
+    def player_delete_fixture(self):
+        uid = "1234567890abcdef1234567890abcdef"
+        player = dict(user=uid, name="Fixture two", folder="SaveData-Fixture two")
+        self.put("bis/user/save/0000000000000002/0/target.bin", b"target")
+        self.put("bis/user/save/0000000000000003/0/device.bin", b"device")
+        self.put(saves.SAVE_INDEX, synthetic_index([(1, GID, 1, USER), (2, GID, 1, uid), (3, GID, 3, "0" * 32)]))
+        working = saves.SAVE_INDEX.replace("/0/", "/1/")
+        # 工作副本尚未提交，甚至把另一玩家的编号写给了目标用户。
+        self.put(working, synthetic_index([(1, GID, 1, uid)]))
+        folder = self.root.parent / player["folder"]
+        (folder / "save").mkdir(parents=True)
+        (folder / "save/target.bin").write_bytes(b"portable target")
+        (folder / "user").write_text(uid)
+        (folder / "manual.s2asave").write_bytes(b"backup")
+        (folder / "save_device").mkdir()
+        (folder / "save_device/shared.bin").write_bytes(b"device copy")
+        self.put(f"savedata-state-{uid}.txt", b"state")
+        return player, folder, working
+
+    def test_delete_player_uses_committed_index_and_keeps_other_saves(self):
+        player, folder, working = self.player_delete_fixture()
+        result = saves.delete_player(self.context(operation="saveDeletePlayer", player=player))
+        self.assertEqual(result, dict(deletedGames=1, deletedSaves=1))
+        self.assertEqual((self.root / PROGRESS).read_bytes(), b"checkpoint-one")
+        self.assertEqual((self.root / "bis/user/save/0000000000000003/0/device.bin").read_bytes(), b"device")
+        self.assertFalse((self.root / "bis/user/save/0000000000000002").exists())
+        self.assertFalse((self.root / f"savedata-state-{player['user']}.txt").exists())
+        expected = synthetic_index([(1, GID, 1, USER), (3, GID, 3, "0" * 32)])
+        self.assertEqual((self.root / saves.SAVE_INDEX).read_bytes(), expected)
+        self.assertEqual((self.root / working).read_bytes(), expected)
+        self.assertFalse((folder / "save/target.bin").exists())
+        self.assertEqual((folder / "manual.s2asave").read_bytes(), b"backup")
+        self.assertEqual((folder / "save_device/shared.bin").read_bytes(), b"device copy")
+        self.assertEqual(saves.delete_player(self.context(operation="saveDeletePlayer", player=player)), dict(deletedGames=0, deletedSaves=0))
+
+    def test_delete_player_bad_committed_index_preserves_everything(self):
+        player, folder, working = self.player_delete_fixture()
+        self.put(saves.SAVE_INDEX, b"invalid")
+        before = saves.fingerprint(self.context(), self.root)
+        with self.assertRaises(Failure):
+            saves.delete_player(self.context(operation="saveDeletePlayer", player=player))
+        self.assertEqual(saves.fingerprint(self.context(), self.root), before)
+        self.assertEqual((folder / "save/target.bin").read_bytes(), b"portable target")
+
+    def test_delete_player_waits_for_execution_lock_and_rejects_default(self):
+        player, folder, working = self.player_delete_fixture()
+        c = self.context(operation="saveDeletePlayer", player=player)
+        c.lock_wait = 0
+        with self.context().lock("execution", shared=True), self.assertRaises(Failure):
+            saves.delete_player(c)
+        self.assertTrue((folder / "save/target.bin").exists())
+        with self.assertRaises(Failure):
+            saves.delete_player(self.context(operation="saveDeletePlayer", player=player | {"user": USER}))
+
+    def test_delete_player_preserves_imported_first_player_uid(self):
+        player, folder, _ = self.player_delete_fixture()
+        first = self.root.parent / "SaveData"
+        first.mkdir()
+        (first / "user").write_text(player["user"])
+        before = saves.fingerprint(self.context(), self.root)
+        with self.assertRaises(Failure):
+            saves.delete_player(self.context(operation="saveDeletePlayer", player=player))
+        self.assertEqual(saves.fingerprint(self.context(), self.root), before)
+        self.assertTrue((folder / "save/target.bin").exists())
+
+    def test_delete_player_failed_commit_recovers_original(self):
+        player, folder, working = self.player_delete_fixture()
+        before = saves.fingerprint(self.context(), self.root)
+        rename = os.rename
+        def fail_new(src, dst):
+            if Path(src).name == "new":
+                raise OSError("test interrupted commit")
+            return rename(src, dst)
+        with patch.object(saves.os, "rename", side_effect=fail_new), self.assertRaises(Failure):
+            saves.delete_player(self.context(operation="saveDeletePlayer", player=player))
+        self.assertEqual(saves.fingerprint(self.context(), self.root), before)
+        self.assertTrue((folder / "save/target.bin").exists())
+
     def test_round_trip_preserves_indices_profiles_empty_dirs_and_other_data(self):
         c = self.prepare_restore()
         self.put("system/prod.keys", b"unchanged-after-restore")

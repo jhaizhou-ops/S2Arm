@@ -147,6 +147,27 @@ import S2ArmAppleAdapter
         XCTAssertEqual(sheet.chosen.map(\.device), ["B"])
     }
 
+    /// 没连着的设备自己一行就能重新读：不能勾，读的时候只问这一台，读到了也不自动勾上
+    func testOfflineExportRowRefreshesOnlyThatDevice() async throws {
+        let found = try XCTUnwrap(PhoneOverview(result: ["phones": [
+            ["device": "A", "kind": "iPhone", "name": "Mine", "installed": true],
+            ["device": "B", "online": "usb", "name": "Other", "installed": true]
+        ]]))
+        model.exportPhones = found.phones
+        let sheet = ExportSheetView(model: model, request: .init(gameID: "fixture"), refreshOnAppear: false, sign: "appleId", picked: ["B"])
+        XCTAssertEqual(sheet.rows.first?.note, .offline)
+        XCTAssertFalse(sheet.rows[0].selectable)
+        let shown = try await screen(AnyView(sheet), size: CGSize(width: 820, height: 894))
+        XCTAssertTrue(shown.ids.contains("exportsheet.refresh.A"), shown.ids.sorted().joined(separator: ","))
+        XCTAssertFalse(shown.ids.contains("exportsheet.refresh.B"), "连着的不放这颗按钮")
+        XCTAssertTrue(has(shown, "Not connected"), shown.text)
+        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "A", "online": "usb", "installed": true]]]
+        await model.retryExportPhone("A")
+        XCTAssertEqual(fixture.runner.requests.last?["probeDevice"] as? String, "A")
+        XCTAssertTrue(sheet.rows[0].selectable)
+        XCTAssertEqual(sheet.chosen.map(\.device), ["B"], "读到了不替玩家勾")
+    }
+
     // a8024e2054：单独出好的 iPhone 版，结果里写下一步「点导出」；导出确认页要接着装的不写这句（接着做的那一单在任务里自己一件）
     func testIphoneBuildResultSaysWhatHappensNext() async throws {
         var built = exported(.ios) { $0.ipa = "/tmp/lib/S2Arm.ipa" }

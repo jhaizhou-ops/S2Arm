@@ -150,7 +150,7 @@ struct ImportSheet: View {
         HStack(spacing: LauncherTheme.Space.medium) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(loc.t(nothingChecked ? "s2arm.import.unchecked" : "s2arm.import.checked")).font(LauncherTheme.TypeStyle.section)
-                Text(resultSummary).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(resultSummary)
+                Text(resultSummary).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(resultSummary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !problems.isEmpty { CopyErrorsButton(checks: problems, id: "import.copyErrors") }
@@ -211,7 +211,7 @@ struct ImportSheet: View {
     }
 
     private var footer: some View {
-        LauncherSheetFooter {
+        LauncherSheetFooter(lead: {
             if let notice {   // 整个弹窗的提醒放左下角，按钮在右边
                 Text(notice.text).font(LauncherTheme.TypeStyle.detail).foregroundStyle(notice.failed ? LauncherPalette.danger : LauncherPalette.warning).lineLimit(3).launcherWrap()
                     .accessibilityIdentifier("import.notice")
@@ -221,6 +221,7 @@ struct ImportSheet: View {
                         .launcherHandCursor().controllerID("import.show")
                 }
             }
+        }) {
             Spacer(minLength: 0)
             if let notice, notice.failed {
                 CopyReportButton(model: model, gameID: nil, operations: ["import", "keys", "setup"], fallback: notice.text).fixedSize().launcherTooltip(loc.reportHint)

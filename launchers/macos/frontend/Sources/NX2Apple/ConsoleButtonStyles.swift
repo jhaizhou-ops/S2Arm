@@ -6,7 +6,7 @@ import NXLauncher
 /// Compact controls keep the artwork visible; labels remain available to VoiceOver and on hover.
 struct ConsoleIconButtonStyle: ButtonStyle {
     var size: CGFloat = 40
-    var backgroundless = false   // 顶栏等只要图标的圆钮：不画底与描边，按下变淡（main）
+    var backgroundless = false   // 顶栏等只要图标的圆钮：平时不画底与描边，滑过垫一层底色，按下变淡
     var accent: Color? = nil     // 强调色（收藏等）：图标、底色与描边按它着色（外部贡献 #1537）
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
@@ -17,7 +17,7 @@ struct ConsoleIconButtonStyle: ButtonStyle {
         let activeTint = accent != nil
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: size > 44 ? 18 : 16, weight: .medium))
+            .font(.system(size: size > 44 ? 18 + LauncherTextSize.current.icon : 16, weight: .medium))   // 首页那一排跟着文字大小变，顶栏和工具栏的不变
             .frame(width: size, height: size)
             .foregroundStyle((activeTint ? tint : .white).opacity(enabled ? 0.95 : 0.35))
             .opacity(backgroundless && configuration.isPressed ? 0.6 : 1)
@@ -29,6 +29,7 @@ struct ConsoleIconButtonStyle: ButtonStyle {
             .overlay {
                 if !backgroundless { Circle().strokeBorder(tint.opacity(hot ? (activeTint ? 0.44 : 0.20) : (activeTint ? 0.30 : 0.12))) }
             }
+            .launcherIconFill(Circle(), on: hot && backgroundless)
             .launcherHoverEdge(Circle(), on: hot && !backgroundless, tint: accent)
             .contentShape(Circle())
             .animation(.easeOut(duration: 0.14), value: hovered)

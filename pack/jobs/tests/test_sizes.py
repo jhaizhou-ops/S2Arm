@@ -302,6 +302,69 @@ class Sizes(JobCase):
         self.assertGreater(n, 0, "库里多了文件：重扫")
         self.assert_mib({r["id"]: r["bytes"] for r in changed["shared"]}["ipa"], 3)
 
+    def _overview(self, **extra):
+        """跑一次要重扫的总览（目录指纹每次都不同，不走「没变就直接打开」）→ (结果, 读过的直连缓存仓目录数)"""
+        store, listed, real = str(library.direct_cache_dir(self.c, GID) / "store"), [], library._children
+        real_fp = sizes._fingerprint
+        def children(folder, memo=None):
+            if (memo is None or folder not in memo) and str(folder).startswith(store):
+                listed.append(folder)
+            return real(folder, memo)
+        with patch.object(library, "_children", children), patch.object(sizes, "_fingerprint", side_effect=lambda *a: dict(real_fp(*a), n=os.urandom(8).hex())):
+            out = sizes.overview(self.context("storageOverview", **extra))
+        return out, len(listed)
+
+    def _same(self, got):
+        """和重新整理（全部重量）逐项相同"""
+        full, n = self._overview()
+        self.assertGreater(n, 0, "重新整理：仓也重量")
+        pick = lambda o: ({r["gameId"]: r["sizes"] for r in o["games"]}, [r.get("usedBytes") for r in o["locations"]], {r["id"]: r["bytes"] for r in o["shared"] if r["id"] not in ("logs", "other")})
+        self.assertEqual(pick(got), pick(full))
+
+    def test_store_total_is_remembered_until_the_store_changes(self):
+        """直连缓存仓没变 → 别处变了要重扫时也不再逐个量，数字和全量一样；仓里多了 / 少了条目、镜像换过 → 重量"""
+        entry = library.direct_cache_dir(self.c, GID) / "store" / "dshb" / "ab" / ("ab" + "0" * 62 + ".e")
+        write(entry, 2 * MIB); write(entry.with_name("ab" + "1" * 62 + ".e"), 1 * MIB)
+        lib = self.dir / "image" / "mac" / "shaders" / "direct"
+        core.clone(entry, lib / "one.bin")   # 仓里的条目和镜像是同一族克隆：共享块只记在镜像
+        with patch.object(sizes.StoreSizes, "SETTLE_NS", 0):
+            self.assertGreater(self._overview(quick=True)[1], 0, "没记过：要量")
+            write(self.dir / "saves" / "slot9.bin", 1 * MIB)   # 玩了一局
+            write(self.c.library / "temp" / GID / "x.bin", 1 * MIB)
+            out, n = self._overview(quick=True)
+            self.assertEqual(n, 0, "仓没变：不再读仓里的目录")
+            self._same(out)
+            write(entry.with_name("ab" + "2" * 62 + ".e"), 3 * MIB)
+            out, n = self._overview(quick=True)
+            self.assertGreater(n, 0, "仓里多了条目"); self._same(out)
+            entry.with_name("ab" + "1" * 62 + ".e").unlink()
+            out, n = self._overview(quick=True)
+            self.assertGreater(n, 0, "仓里少了条目"); self._same(out)
+            core.clone(entry.with_name("ab" + "2" * 62 + ".e"), lib / "two.bin")   # 全部命中缓存的重出包：仓的目录时间不变，条目从独占变成和镜像共享
+            out, n = self._overview(quick=True)
+            self.assertGreater(n, 0, "镜像换过"); self._same(out)
+
+    def test_store_total_not_remembered_when_unsure(self):
+        """刚写过的、有硬链接的仓不记；记的文件坏了当没记过"""
+        entry = write(library.direct_cache_dir(self.c, GID) / "store" / "dshb" / "ab" / ("ab" + "0" * 62 + ".e"), 1 * MIB)
+        with patch.object(sizes.StoreSizes, "SETTLE_NS", 3600 * 10**9):
+            self._overview(quick=True)
+        path = self.c.private / "storage-stores.json"
+        self.assertEqual(read(path, {})["stores"], {})
+        with patch.object(sizes.StoreSizes, "SETTLE_NS", 0):
+            os.link(entry, self.root / "hard.e")
+            self._overview(quick=True)
+            self.assertEqual(read(path, {})["stores"], {})
+            (self.root / "hard.e").unlink()
+            self._overview(quick=True)
+            good = read(path, {})
+            self.assertEqual(list(good["stores"]), [GID])
+            for bad in ([], {"library": good["library"], "stores": {GID: {"path": good["stores"][GID]["path"]}}}, {"library": good["library"], "stores": {GID: 3}}):
+                with self.subTest(bad=bad):
+                    library.atomic(path, bad)
+                    out, n = self._overview(quick=True)
+                    self.assertGreater(n, 0); self._same(out)
+
     def test_worker_overview(self):
         result, event = self.worker("storageOverview")
         self.assertEqual((result.returncode, event["state"]), (0, "succeeded"), result.stderr)

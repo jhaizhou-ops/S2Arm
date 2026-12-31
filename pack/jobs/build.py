@@ -224,6 +224,8 @@ def runtime_env(c, game, runtime, input_ok=True):
                S2A_INPUT_GUIDE_PREFS=str(c.private / "input-guides" / (game["id"] + ".json")),
                # 金手指（11-12）：这款游戏文件夹的 cheats/（玩家导入 + 启动器从公开库取的 txt、开关 enabled.txt），Mac 宿主 Cheats.cs 读它
                S2A_CHEATS_DIR=str(contained(layout.root_of(c, game["id"]), layout.path(c, game["id"], "cheats"))),
+               # amiibo 备份与用过的记录（游戏中面板 macos/amiibo_panel.m 读写）：整个库共用一份，换一款游戏不用再导入
+               S2A_AMIIBO_DIR=str(contained(c.library, c.library / "amiibo")),
                # 资源替换类 mod（11-15）：这款游戏文件夹的 mods/（启动器「游戏设置 → Mod」导入），服务层 RomFsMods.cs 起局叠到 RomFS 上
                S2A_MODS_DIR=str(contained(layout.root_of(c, game["id"]), layout.path(c, game["id"], "mods"))))
     if requested_docked(c) is not None:
@@ -498,6 +500,7 @@ def launch(c):
 
 
 VAGUARD = "libs2a_vaguard.dylib"
+INGAME_UI = "libs2a_ingame.dylib"   # 游戏中面板（金手指、amiibo）的画面，宿主运行时装载（macos/ingame_panel.m）
 HOST_ICON = "S2ArmGame.icns"   # 宿主包默认图标（#994 无封面时的回退）：compile_host 用 make_icns.sh 从 Branding/AppIcon-1024.png 编出
 HOST_LANGS = ("en", "es", "fr", "ja", "zh-Hans", "zh-Hant")   # 宿主界面文字的六种语言（runtime/include/s2a_ui_lang.h s2a_ui_lang_pick 选出的那六个）
 HOST_LPROJ = "S2ArmHost.strings"   # 宿主界面字符串表：源 ios/l10n/<语言>.lproj/S2ArmHost.strings（#316，与 iOS 宿主同一份源），Mac 宿主包拷一份进自己的 Resources
@@ -547,9 +550,12 @@ def host_cache_ok(app, stamp):
         return False
     if not guard.is_file() or not stamp.get("guard_sha256") or stamp.get("guard_sha256") != digest(guard):
         return False
+    panels = executable.parent / INGAME_UI
+    if not panels.is_file() or stamp.get("ingame_sha256") != digest(panels):
+        return False
     if stamp.get("schema") != 2 or stamp.get("lproj_sha256") != host_lproj_digest(app):
         return False
-    for target in (guard, app):
+    for target in (guard, panels, app):
         if subprocess.run(["codesign", "--verify", "--strict", str(target)], capture_output=True).returncode != 0:
             return False
     return True
@@ -626,6 +632,9 @@ def compile_host(c, fingerprint, env, log_root):
         raise Failure("S2Arm Mac 宿主缺地址窗口护栏库 libs2a_vaguard.dylib。")
     shutil.copy2(guard, executable.parent / guard.name)
     c.run(["codesign", "--force", "--sign", "-", executable.parent / guard.name], log_root / "sign.log", env)
+    panels = host_root / "build" / INGAME_UI
+    shutil.copy2(panels, executable.parent / panels.name)
+    c.run(["codesign", "--force", "--sign", "-", executable.parent / panels.name], log_root / "sign.log", env)
     host_icon = write_host_icon(c, app, log_root / "icon.log")   # 宿主包默认图标（#994 无封面时的回退）：玻璃 S 标，与启动器 App 同一原图
     stage_host_lproj(c, app)   # 宿主界面字符串表（六语）进宿主包 Resources/<语言>.lproj/：面板等界面文字按界面语言出（缺表只报一行、不挡起局）
     # 不进系统「游戏模式」：游戏模式下 GPU 忙着也被压在最低频（上游参考实现（MIT）cb59a672 / frame-rate.md：一个约 100 行、不含宿主代码的全屏 Metal 程序
@@ -648,6 +657,7 @@ def compile_host(c, fingerprint, env, log_root):
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
     c.run(["codesign", "--force", "--sign", "-", app], log_root / "sign.log", env)
     atomic(host_root / "ready.json", dict(schema=2, sha256=digest(executable), guard_sha256=digest(executable.parent / VAGUARD),
+                                           ingame_sha256=digest(executable.parent / INGAME_UI),
                                            lproj_sha256=host_lproj_digest(app)))
     return app
 

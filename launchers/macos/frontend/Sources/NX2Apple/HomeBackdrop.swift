@@ -9,25 +9,34 @@ struct HomeBackdrop: View {
     let game: GameSummary?
     @ObservedObject var covers: CoverCache
     var fetching: Bool = false   // 后台正在抓图（S2ArmLauncherModel.fetchingArtwork）
+    /// 非首页（欢迎导览、出包、批量、任务、游玩）：底层清晰封面保留不卸载，由柔光与光尘平滑覆盖，避免切换页面时一闪直切背景
+    var softened: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 横图还在抓：原背景（占位渐变或这款自己的封面）不变，上面有几团柔光慢慢流动
-    private var awaitingBanner: Bool { fetching && game != nil && game?.banner == nil && game?.customCover != true }
+    private var awaitingBanner: Bool { !softened && fetching && game != nil && game?.banner == nil && game?.customCover != true }
+    private var still: Bool { reduceMotion || LauncherMotion.still }
 
     var body: some View {
         let art = Self.art(game, covers)
+        let showSoft = softened || art == nil
         ZStack {
             LauncherPalette.background
-            ArtworkFade(image: art, animated: !reduceMotion)
-            shade   // 一直在：换游戏时只有画面在变，四周的暗角不跟着淡出又淡入
-            // 没有图：和其他页同一套深蓝柔光；本来就暗，盖住暗角。一直在、只调不透明度：拿掉再放回的话，回到有图的那款时会一下子消失
-            LauncherWindowMaterial().environment(\.launcherGlowArt, nil).opacity(art == nil ? 1 : 0)
-            // 放在暗角上面：压在下面就看不见了。抓横图时盖着这款自己的封面也照样放
-            DriftingGlow(paused: art != nil && !awaitingBanner, loading: awaitingBanner).opacity(awaitingBanner ? 1 : art == nil ? DriftingGlow.quietOpacity : 0)
+            ZStack {
+                ArtworkFade(image: art, animated: !still)
+                shade   // 一直在：换游戏时只有画面在变，四周的暗角不跟着淡出又淡入
+            }
+            .scaleEffect(softened && !still ? 1.03 : 1)
+            // 没有图或切到非首页：柔光平滑盖上（环境里的 launcherGlowArt 已按当前页准备就绪）。一直在、只调不透明度，避免卸载重建导致闪烁
+            LauncherWindowMaterial().opacity(showSoft ? 1 : 0)
+            // 放在暗角和柔光上面：压在下面就看不见了。抓横图时盖着这款自己的封面也照样放；非首页常驻轻柔光尘，切换时时间轴不断
+            DriftingGlow(paused: !showSoft && !awaitingBanner, loading: awaitingBanner)
+                .opacity(awaitingBanner ? 1 : showSoft ? DriftingGlow.quietOpacity : 0)
         }
         .clipped()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: art == nil)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: awaitingBanner)
+        .animation(still ? nil : .easeInOut(duration: 0.36), value: showSoft)
+        .animation(still ? nil : .easeInOut(duration: 0.36), value: softened)
+        .animation(still ? nil : .easeInOut(duration: 0.8), value: awaitingBanner)
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)

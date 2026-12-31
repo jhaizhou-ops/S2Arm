@@ -3,6 +3,28 @@
 import SwiftUI
 import S2ArmAppleAdapter
 
+/// 启动设置的分页，次序照这里；一页里有哪几组见 groups，S 级金卡在 picture 最上面
+enum LaunchTab: String, CaseIterable {
+    case picture, general, play
+
+    var symbol: String {
+        switch self {
+        case .picture: return "display"
+        case .general: return "slider.horizontal.3"
+        case .play: return "gamecontroller"
+        }
+    }
+    var titleKey: String { "launch.tab." + rawValue }
+    /// 这一页的组，由上到下
+    var groups: [String] {
+        switch self {
+        case .picture: return ["picture"]
+        case .general: return ["general", "saves", "online", "advanced"]
+        case .play: return ["sound", "pad"]
+        }
+    }
+}
+
 enum LaunchLayout {
     /// 组名 → 行，由上到下。虚拟环绕两项合成一行（surround），回到上一份存档（previousSave）不在定义表里
     static let groups: [(id: String, rows: [String])] = [
@@ -18,7 +40,7 @@ enum LaunchLayout {
     static let sgradeTop = ["widescreen", "widescreenMode", "fps60", "fpsPick"]
     static let sgrade = sgradeTop + ["cheats", "patches"]
     /// 改了会管到所有游戏的行，行名旁标出来
-    static let shared: Set<String> = ["ldnMode", "snapshot"]
+    static let shared: Set<String> = ["ldnMode", "ldnHost", "ldnAddress", "snapshot"]
 
     /// 这一组有哪些行。定义表新加、这里还没排的项放进「进阶」，不会不见
     static func rows(_ group: String, all: [String]) -> [String] {

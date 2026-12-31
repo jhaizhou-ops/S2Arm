@@ -136,7 +136,7 @@ struct Switch2ProConnectionPopover: View {
                                                             right: controller.allDevices.first { $0.kind == 3 }.flatMap { ns2Tint($0.id) }))
                         .frame(width: 48, height: 36)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).launcherTooltip(title)   // 太长一行截断（同蓝牙那块），悬停看全名
+                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(title)   // 太长一行截断（同蓝牙那块），悬停看全名
                         StatusLine(color: NS2LauncherController.dotColor(status), text: NS2LauncherController.statusText(status, lang: lang, bluetoothDenied: controller.bluetoothDenied), busy: status == .searching)
                     }
                 }
@@ -187,14 +187,15 @@ struct Switch2ProConnectionPopover: View {
                         ControllerIcon(glyph: glyph, colors: colors).frame(width: 48, height: 36)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail)   // 蓝牙手柄名字太长照截断（缩字太小），悬停看全名
-                                .launcherTooltip(names.isEmpty ? title : names.joined(separator: "\n"))
+                                .launcherTooltipIfCut(names.count > 1 || names.first.map { $0 != title } == true ? "" : title)
+                                .launcherTooltip(names.count > 1 || names.first.map { $0 != title } == true ? names.joined(separator: "\n") : "")   // 标题写的是数量或简称：一直能看全名
                             StatusLine(color: NS2LauncherController.dotColor(state), text: NS2LauncherController.statusText(state, lang: lang))
                         }
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("controller.system.status")
                     // 四键布局的按钮挪到玩家那一行最右边（11-20：Switch 2 也能自定按键，每位玩家各开各的）
-                    Button(t("openBluetooth"), icon: "gearshape") { SystemControllers.openBluetoothSettings() }
+                    Button(t("openBluetooth"), icon: LauncherIcon.bluetooth) { SystemControllers.openBluetoothSettings() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(fill: true))
                         .controllerID("controller.system.settings")
                 }
@@ -222,7 +223,7 @@ struct Switch2ProConnectionPopover: View {
                                 PlayerRow(number: i + 1, glyph: unitGlyph(unit), colors: unitColors(unit), name: unitName(unit), flashing: controller.flashingPlayers.contains(i), clearLabel: t("clear")) { controller.removePlayer(at: i) }
                             } else {
                                 Button { controller.toggleAssignTargetSlot(i) } label: {
-                                    WaitingRow(number: i + 1, label: t("waiting"), selected: controller.assignTargetSlot == i)
+                                    WaitingRow(number: i + 1, label: t("waiting"), selected: controller.assignTargetSlot == i, interactive: true)
                                 }
                                 .controllerButtonStyle(.plain)
                                 .controllerID("controller.assign.slot.\(i)")
@@ -241,8 +242,8 @@ struct Switch2ProConnectionPopover: View {
                     }
                 }
                 .onAppear {
-                    // 进分配画面焦点落在「应用」：按「分配玩家」那一下时这两颗还没注册，导航会先挑最左边的「取消」，等注册好再放一次
-                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.focus("controller.assign.done") }
+                    // 进分配画面从「应用」开始走：按「分配玩家」那一下时这两颗还没注册，导航会先挑最左边的「取消」，等注册好再放一次
+                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.place("controller.assign.done") }
                     systems.watchAssign { controller.registerSystem(name: $0, index: $1) }
                     systems.watchGen1 { id, side, gesture in controller.registerGen1(id: id, side: side, gesture: gesture) }
                     // 键盘：分配中按任一键就登记成下一位（#520 讨论，不加提示）；这一下吞掉，不给 S2Arm 别处当快捷键 / 不响提示音
@@ -250,7 +251,7 @@ struct Switch2ProConnectionPopover: View {
                 }
                 .onDisappear {
                     // 应用 / 取消回来：焦点回到「分配玩家」那颗（不然导航会挑最上面别的按钮，例如蓝牙设置）
-                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.focus("controller.assign") }
+                    DispatchQueue.main.async { (padControls as? LauncherPadNavigation)?.restore("controller.assign") }
                     systems.watchAssign(nil)
                     systems.watchGen1(nil)
                     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -275,7 +276,7 @@ struct Switch2ProConnectionPopover: View {
                                     Button { selectedPlayer = index } label: {
                                         PlayerRow(number: index + 1, glyph: row.glyph, colors: row.colors, name: row.name, selected: showFaceMap && currentPlayer == index,
                                                   flashing: controller.flashingPlayers.contains(index), showKey: true, key: controller.flashingKeys[index],
-                                                  reserve: faceMappable ? 32 : 0)
+                                                  reserve: faceMappable ? 32 : 0, interactive: true)
                                     }
                                     .controllerButtonStyle(.plain)
                                     .controllerID("controller.player.\(index)")
@@ -289,7 +290,7 @@ struct Switch2ProConnectionPopover: View {
                                             Image(systemName: "circle.grid.cross").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
                                                 .frame(width: 28, height: 28).contentShape(Rectangle())
                                         }
-                                        .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small)   // 平时只有图标，指到时才有亮框
+                                        .controllerButtonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small))   // 平时只有图标，指到时才有底色
                                         .launcherTooltip(faceMapTitle)
                                         .accessibilityLabel("P\(index + 1) \(faceMapTitle)")
                                         .controllerID("controller.player.\(index).faceMap")
@@ -331,6 +332,7 @@ struct Switch2ProConnectionPopover: View {
         .onAppear { controller.panelDidOpen(); startPressWatch() }   // 已被拒 / 这次没选就关了授权框：面板直接显示「允许蓝牙」
         .onDisappear { stopPressWatch(); controller.panelDidClose() }
         .frame(width: 380)   // 比稿（340）宽一些：标题不会整行撑满
+        .launcherTooltipsOff(showSettings || showFaceMap)   // 下面两个浮层开着时，盖在底下的 ⓘ 和按钮不出提示
         // 齿轮选单画在面板里（齿轮下方浮层），不另开弹窗：弹窗里再开弹窗时 macOS 会重建外层弹窗、沿用旧高度，
         //   面板内容被上下裁掉（11-16 实机：先没连、面板里连上后再开选单改开关就跑版）。同一窗口，手柄 / B 也简单
         .overlayPreferenceValue(GearAnchorKey.self) { anchor in
@@ -388,18 +390,18 @@ private struct GearAnchorKey: PreferenceKey {
 }
 
 extension Switch2ProConnectionPopover {
-    /// 开 / 关齿轮选单：开时手柄焦点进第一个开关，关时回齿轮
+    /// 开 / 关齿轮选单：开时从第一个开关开始走，关时回齿轮
     func setSettings(_ open: Bool) {
         showSettings = open
         let navigation = padControls as? LauncherPadNavigation
-        DispatchQueue.main.async { navigation?.focus(open ? "controller.settings.autoConnect" : "controller.settings") }
+        DispatchQueue.main.async { if open { navigation?.place("controller.settings.autoConnect") } else { navigation?.restore("controller.settings") } }
     }
-    /// 开 / 关四键浮层：开时手柄焦点进「四键布局」选单，关时回四键方钮
+    /// 开 / 关四键浮层：开时从「四键布局」选单开始走，关时回四键方钮
     func setFaceMap(_ open: Bool) {
         showFaceMap = open
         let navigation = padControls as? LauncherPadNavigation
         let back = "controller.player.\(currentPlayer).faceMap"
-        DispatchQueue.main.async { navigation?.focus(open ? "controller.face.layout" : back) }
+        DispatchQueue.main.async { if open { navigation?.place("controller.face.layout") } else { navigation?.restore(back) } }
     }
 }
 
@@ -586,13 +588,14 @@ private struct WaitingRow: View {
     let number: Int
     let label: String
     var selected: Bool = false
+    var interactive: Bool = false
     var body: some View {
         HStack(spacing: 8) {
-            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(selected ? .primary : .secondary).frame(width: 20, alignment: .leading)
+            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(selected ? .primary : .secondary).frame(width: LauncherTextSize.current.column(20), alignment: .leading)
             HStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(playerLights(number)[i] ? Color(red: 0x7b / 255, green: 0xe0 / 255, blue: 0x1e / 255) : Color(red: 0x5a / 255, green: 0x57 / 255, blue: 0x53 / 255))
+                        .fill(playerLights(number)[i] ? LauncherPalette.playerLedOn : LauncherPalette.playerLedOff)
                         .frame(width: 8, height: 8)
                 }
             }
@@ -603,7 +606,10 @@ private struct WaitingRow: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 12)
-        // 没有底色：不设点击形状时只有字和灯点得到，整行（含右边空白）都要能点来指定槽位
+        // 不设点击形状时只有字和灯点得到，整行（含右边空白）都要能点来指定槽位；可点时悬停有底色变化
+        .background(selected ? LauncherTheme.Colors.control.opacity(0.45) : .clear,
+                    in: RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous))
+        .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Metrics.controlRadius, edge: false))
         .contentShape(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
@@ -641,13 +647,14 @@ private struct PlayerRow: View {
     var clearLabel = ""
     var onClear: (() -> Void)?
     var reserve: CGFloat = 0   // 最右边留给盖在行上的小钮（四键布局）
+    var interactive = false
 
-    private static let ledOn = Color(red: 0x7b / 255, green: 0xe0 / 255, blue: 0x1e / 255)
-    private static let ledOff = Color(red: 0x5a / 255, green: 0x57 / 255, blue: 0x53 / 255)
+    private static let ledOn = LauncherPalette.playerLedOn
+    private static let ledOff = LauncherPalette.playerLedOff
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(.secondary).frame(width: 20, alignment: .leading)
+            Text("P\(number)").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(.secondary).frame(width: LauncherTextSize.current.column(20), alignment: .leading)
             HStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 2, style: .continuous).fill(playerLights(number)[i] ? Self.ledOn : Self.ledOff).frame(width: 8, height: 8)
@@ -655,7 +662,7 @@ private struct PlayerRow: View {
             }
             ControllerIcon(glyph: glyph, colors: colors).frame(width: 32, height: 24)
             HStack(spacing: 0) {
-            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltip(name)   // 列表里的名称太长照截断（悬停看全名）
+            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(name)   // 列表里的名称太长照截断（悬停看全名）
                 .foregroundStyle(flashing ? Self.ledOn : Color.primary)
                 .animation(.easeOut(duration: flashing ? 0.05 : 0.35), value: flashing)
             Spacer(minLength: 0)
@@ -692,8 +699,9 @@ private struct PlayerRow: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 12)
-        // 主题的半透明控件底 + 边框（同按钮）；选中那一位框线奶油色
+        // 主题的半透明控件底 + 边框（同按钮）；选中那一位框线奶油色，可点时悬停有底色变化
         .background(LauncherTheme.Colors.control, in: RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous))
+        .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Metrics.controlRadius, edge: false))
         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous).strokeBorder(selected ? LauncherPalette.cream.opacity(0.7) : LauncherTheme.Colors.border))
         .accessibilityElement(children: .contain)
     }

@@ -15,12 +15,7 @@ struct ModHelpButton: View {
     @EnvironmentObject private var loc: Localizer
 
     var body: some View {
-        Button { if pinned { shown = false; pinned = false } else { shown = true; pinned = true } } label: {
-            Image(systemName: "info.circle").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
-                .foregroundStyle(hovered || shown ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-                .frame(width: 24, height: 24).contentShape(Rectangle())
-        }
-        .controllerButtonStyle(.launcherInfoGlyph)
+        LauncherInfoGlyph(lit: hovered || shown) { if pinned { shown = false; pinned = false } else { shown = true; pinned = true } }
         .onHover { hovered = $0; if $0 { shown = true } }
         // 从图标移到说明要经过一点空隙，等一下再收
         .task(id: hovered || inside) {

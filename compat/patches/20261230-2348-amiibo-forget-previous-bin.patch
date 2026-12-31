@@ -1,0 +1,19 @@
+diff --git a/src/Ryujinx.HLE/HOS/Horizon.cs b/src/Ryujinx.HLE/HOS/Horizon.cs
+index 879b7e5b1d3e4e1cbbbcf22e2827051b32578fb1..6849f2de093b0075a817fbc2f33f98c738e3fcdb 100644
+--- a/src/Ryujinx.HLE/HOS/Horizon.cs
++++ b/src/Ryujinx.HLE/HOS/Horizon.cs
+@@ -382,11 +382,9 @@ namespace Ryujinx.HLE.HOS
+ 
+         public void ScanAmiibo(int nfpDeviceId, string amiiboId, bool useRandomUuid)
+         {
+-            if (VirtualAmiibo.ApplicationBytes.Length > 0)
+-            {
+-                VirtualAmiibo.ApplicationBytes = [];
+-                VirtualAmiibo.InputBin = string.Empty;
+-            }
++            // S2Arm: always forget the previous .bin; it used to stay set when that dump had no application data, and later writes landed in it.
++            VirtualAmiibo.ApplicationBytes = [];
++            VirtualAmiibo.InputBin = string.Empty;
+ 
+             if (NfpDevices[nfpDeviceId].State == NfpDeviceState.SearchingForTag)
+             {

@@ -41,7 +41,6 @@ struct ExportGameHeader: View {
                 if editable {
                     Button { chooseCover(game) } label: { artwork.overlay(alignment: .bottomTrailing) { editBadge.padding(8) } }
                         .controllerButtonStyle(.plain).disabled(model.busy || model.customizing)
-                        .launcherTooltip(loc.t("s2arm.custom.cover.help"))
                         .accessibilityLabel(loc.t("s2arm.custom.cover.help"))
                         .controllerID("export.cover")
                 } else { artwork }
@@ -54,7 +53,7 @@ struct ExportGameHeader: View {
                                 .id(game.id).disabled(model.busy || model.customizing)
                         } else {
                             Text(game.name).font(LauncherTheme.TypeStyle.hero)
-                                .lineLimit(1).launcherTooltip(game.name)
+                                .lineLimit(1).launcherTooltipIfCut(game.name)
                         }
                     } subtitle: {
                         Text(subtitle).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
@@ -71,7 +70,7 @@ struct ExportGameHeader: View {
                         Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).launcherWrap()
                     }
                     HStack(spacing: 6) {
-                        if let v = game.version("base") { GameChip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
+                        if let v = game.version("base") { GameChip(String(format: loc.t("s2arm.export.base"), v), LauncherIcon.pack) }
                         if let v = game.version("update") { GameChip(String(format: loc.t("s2arm.export.update"), v), "arrow.up.doc") }
                         GameChip.dlc(game, loc)
                         if game.totalBytes > 0 {
@@ -94,7 +93,7 @@ struct ExportGameHeader: View {
 
     private var editBadge: some View {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous)
-        return Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).foregroundStyle(LauncherPalette.cream)
+        return Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).foregroundStyle(LauncherTheme.Colors.text)
             .frame(width: 28, height: 28).launcherGlass(in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.borderStrong))
     }
 

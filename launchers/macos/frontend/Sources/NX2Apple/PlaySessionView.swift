@@ -170,7 +170,7 @@ struct PlaySessionView: View {
         return HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 0) {
                 Group {
-                    if done { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16).foregroundStyle(LauncherPalette.ready) }
+                    if done { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark).foregroundStyle(LauncherPalette.ready) }
                     else if running { LauncherSpinner() }
                     else { Circle().strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1.5).frame(width: 16, height: 16) }
                 }
@@ -296,7 +296,7 @@ struct PlaySessionView: View {
                         .launcherTooltip(againHint, placement: .above).controllerID("play.again")
                 }
                 // Match the titlebar/B action even before a newly started session has redrawn this footer.
-                let back = Button { model.goToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
+                let back = Button { model.goToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: LauncherIcon.library) }
                 Group {   // 失败时主按钮是上面的「再玩一次」
                     if finished == .failed || finished == .interrupted, game != nil { back.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
                     else { back.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)) }

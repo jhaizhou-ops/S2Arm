@@ -50,7 +50,7 @@ import LauncherPadBridge
         panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.midY - panel.frame.height / 2))
         LauncherWindowPresenter.current.attach(panel, owner)
         LauncherWindowPresenter.current.makeKeyAndOrderFront(panel)
-        navigation?.focus("pad.key.q")
+        navigation?.place("pad.key.q")
     }
     func close(apply: Bool) {
         guard !closed else { return }; closed = true
@@ -103,7 +103,7 @@ private struct LauncherPadKeyboardView: View {
                     Text(keyboard.hint).font(LauncherTheme.TypeStyle.body).foregroundStyle(LauncherTheme.Colors.tertiary).lineLimit(1).padding(.leading, 4)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading).padding(12)
+            .frame(maxWidth: .infinity, minHeight: LauncherTextSize.current.box(24), maxHeight: LauncherTextSize.current.box(24), alignment: .leading).padding(12)
             .background(LauncherTheme.Colors.control, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.control)).accessibilityHidden(true)
             VStack(spacing: 8) {
                 ForEach(rows, id: \.self) { row in
@@ -112,7 +112,8 @@ private struct LauncherPadKeyboardView: View {
                             let value = keyboard.uppercase ? String(char).uppercased() : String(char)
                             Button { keyboard.value.append(value) } label: {
                                 Text(value).font(LauncherTheme.TypeStyle.section).frame(width: 50, height: 33).contentShape(Rectangle())
-                                    .background(LauncherTheme.Colors.hover, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
+                                    .background(LauncherTheme.Colors.control, in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
+                                    .modifier(LauncherHighlight(selected: false, interactive: true, radius: LauncherTheme.Radius.small, edge: false))
                             }.controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).controllerID("pad.key." + String(char))
                         }
                     }.frame(maxWidth: .infinity)

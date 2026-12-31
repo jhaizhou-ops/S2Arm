@@ -52,7 +52,7 @@ struct SaveRestoreSheet: View {
                     pair(loc.t("save.from"), r.from)
                 }
             case .done(let more):
-                headline("checkmark.circle", LauncherPalette.ready, loc.t("save.end.restore"))
+                headline(LauncherIcon.done, LauncherPalette.ready, loc.t("save.end.restore"))
                 if !more.isEmpty { note(more, LauncherPalette.warning) }
                 pair(loc.t("save.from"), r.from)
                 if more.isEmpty { original(r) }
@@ -112,7 +112,7 @@ struct SaveRestoreSheet: View {
             }
         case .done:
             Spacer()
-            Button(BackendText.launcherText("save.done", language: loc.lang.sharedCode), icon: "checkmark.circle") { desk.finish() }
+            Button(BackendText.launcherText("save.done", language: loc.lang.sharedCode), icon: LauncherIcon.done) { desk.finish() }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerID("saves.restore.done").controllerShortcut(.rightTrigger, .back)
         case .failed, .lost:
             Spacer()

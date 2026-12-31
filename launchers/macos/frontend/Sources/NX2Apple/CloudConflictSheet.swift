@@ -70,7 +70,7 @@ struct CloudConflictSheet: View {
                 Spacer()
                 Button(loc.t("s2arm.cloud.conflict.later"), icon: "xmark") { done(nil) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(loc.t("s2arm.cloud.conflict.use"), icon: "checkmark.circle") { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
+                Button(loc.t("s2arm.cloud.conflict.use"), icon: LauncherIcon.done) { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerID("cloud.conflict.use")
             }
         }
@@ -82,7 +82,7 @@ struct CloudConflictSheet: View {
         let c = conflict.choices[i], on = i == picked
         return Button { picked = i } label: {
             HStack(spacing: 12) {
-                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark)
                     .foregroundStyle(on ? LauncherPalette.cream : .secondary)
                 Image(systemName: c.isLocal || c.platform == "mac" ? "laptopcomputer" : c.platform == "ipad" ? "ipad" : "iphone")
                     .font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).frame(width: 24).accessibilityHidden(true)

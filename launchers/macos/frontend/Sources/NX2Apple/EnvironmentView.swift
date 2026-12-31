@@ -109,6 +109,7 @@ struct EnvironmentView: View {
             if model.inlineFailure?.kind == .keys { model.clearInlineFailure() }
             if model.showKeys { model.showKeys = false }
         }
+        .launcherClickOutsideCloses { dismiss() }
         .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .onExitCommand { dismiss() }
     }
@@ -117,7 +118,7 @@ struct EnvironmentView: View {
     private func land(_ focus: String, _ proxy: ScrollViewProxy) {
         guard focus == Self.cloudFocus else { proxy.scrollTo(Self.installModeID, anchor: .top); return }
         proxy.scrollTo(Self.cloudFocus, anchor: .bottom)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if let pad = padControls as? LauncherPadNavigation, pad.visible { pad.focus("env.cloud.sync") } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if let pad = padControls as? LauncherPadNavigation { pad.place("env.cloud.sync") } }
     }
 
     private func tabBar(failing: [ToolCheck]) -> some View {
@@ -138,6 +139,13 @@ struct EnvironmentView: View {
                     .controllerID("settings.language")
             }
             CardDivider()
+            // 启动器界面的文字大小：选了当场变，按钮和下拉跟着变高；游戏里的字不归它管
+            CardRow(loc.t("settings.textSize"), detail: loc.t("settings.textSize.detail")) {
+                LauncherDropdown(options: LauncherTextSize.allCases.map { ($0.rawValue, loc.t("settings.textSize." + $0.rawValue)) },
+                                 selection: LauncherTextSize.current.rawValue, label: loc.t("settings.textSize")) { LauncherTextSize.current = LauncherTextSize(rawValue: $0) ?? .standard }
+                    .controllerID("settings.textSize")
+            }
+            CardDivider()
             // 启动游戏时自动全屏（#575）：对所有游戏生效，单款在 env.txt 显式写过 S2A_FULLSCREEN 的照单款
             savedRow(loc.t("s2arm.env.fullscreen.title"), "s2arm.env.fullscreen.detail", failed: model.launchFullscreenError != nil,
                      accessory: tip(loc.t("s2arm.env.fullscreen.title"), "s2arm.env.fullscreen.info", "env.launchFullscreen.info")) {
@@ -145,6 +153,13 @@ struct EnvironmentView: View {
                     .toggleStyle(LauncherSwitchStyle()).labelsHidden()
                     .accessibilityLabel(loc.t("s2arm.env.fullscreen.title"))
                     .controllerID("env.launchFullscreen")
+            }
+        }
+        CardGroup(loc.t("s2arm.env.group.controller")) {
+            CardRow(loc.t("s2arm.env.padHome.title"), detail: loc.t("s2arm.env.padHome.detail")) {
+                Button(loc.t("s2arm.env.padHome.open"), icon: LauncherIcon.externalLink) { SystemControllers.openControllerSettings() }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    .controllerID("env.padHome.open")
             }
         }
         // 存放位置（社区贡献者补丁 #10）：游戏库、iPhone 包、磁盘空间集中在这一处；单款游戏放在哪看出包页的「存放位置」
@@ -335,7 +350,7 @@ struct EnvironmentView: View {
                        oneLine: model.xcodeChooseError == nil && !xcodeApp.isEmpty) {
             LauncherRowActions {
                 if model.chosenXcode != nil {
-                    Button(loc.t("s2arm.env.xcode.auto"), icon: "arrow.uturn.backward") { model.setXcode(nil) }
+                    Button(loc.t("s2arm.env.xcode.auto"), icon: LauncherIcon.search) { model.setXcode(nil) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy || model.checking)
                         .controllerID("env.xcode.auto")
                 }
@@ -461,7 +476,7 @@ struct EnvironmentView: View {
         CardGroup(s("update.settings.group")) {
             // 版本号（三端同号：Windows 启动器、iPhone 上的 S2Arm 显示同一个，装机时写进 iPhone 那份）
             CardRow("S2Arm " + current, detail: statusDetail, dot: failed ? LauncherPalette.warning : nil, symbol: "exclamationmark.triangle") {
-                Button(manualButtonTitle, icon: foundVersion != nil && !isWorking && model.updateState != .ready && !model.isCheckingForUpdates ? "arrow.down.circle" : "arrow.clockwise") {
+                Button(manualButtonTitle, icon: model.updateState == .ready ? LauncherIcon.restart : foundVersion != nil && !isWorking && !model.isCheckingForUpdates ? LauncherIcon.download : LauncherIcon.retry) {
                     if model.updateState == .ready {
                         model.showEnvironment = false
                         model.restartToUpdate()
@@ -588,7 +603,7 @@ struct EnvironmentView: View {
     @ViewBuilder private func fixButton(_ check: ToolCheck) -> some View {
         let action = check.action ?? (check.id == "metal" ? "downloadMetal" : groupOf(check) == "bundled" ? "reinstall" : nil)
         if let action, let title = own("s2arm.env.action." + action) {
-            Button(title, icon: Self.fixIcons[action] ?? "arrow.down.circle") {
+            Button(title, icon: Self.fixIcons[action] ?? LauncherIcon.download) {
                 if action == "appleLogin" { model.openAppleLogin(host: "settings") }   // 0.6.0 Mac 推到 iPhone 的 Apple ID：S2Arm 自己的登录面板
                 else if model.provider.environment.repairStep(for: action) == .chooseLibrary { chooseLibrary() }
                 else { model.repair(ToolCheck(id: check.id, name: check.name, ok: false, message: check.message, action: action, group: check.group, requiredFor: check.requiredFor, code: check.code)) }

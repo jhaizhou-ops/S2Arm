@@ -1,16 +1,18 @@
 # 上屏设置矩阵的链接清单：由 graphics/nvn/tests/t_present_settings_closure.py 按链接器实算生成，不要手改（改了也会被构建核对拦住）。
 # 构建（t_present_settings.sh）只编、只链 src 行；门禁按本清单的路径算 present_settings_test / present_settings_env_test 的输入。
-# 候选 115 个源文件，闭包 102 个。
+# 候选 117 个源文件，闭包 104 个。
 src graphics/track/glue.c
 src graphics/track/track.c
 src ios/cheats_parse.m
 src ios/ldn_lan.m
 src ios/web_page.m
+src macos/amiibo_panel.m
 src macos/cheat_panel.m
 src macos/controller_view.m
 src macos/front_mac.m
 src macos/heartbeat_mac.c
 src macos/hid_pad.m
+src macos/ingame_panel.m
 src macos/input_guide.m
 src macos/joycon_imu.m
 src macos/lan_permission.m
@@ -117,6 +119,7 @@ hdr ios/haptic_safe.h
 hdr ios/local_player_prefs.h
 hdr ios/pad_order_file.h
 hdr ios/s2a_l10n.h
+hdr macos/amiibo_panel.h
 hdr macos/cheat_panel.h
 hdr macos/controller_view.h
 hdr macos/dock_icon.h
@@ -124,6 +127,7 @@ hdr macos/hid_generic.h
 hdr macos/hid_pad.h
 hdr macos/hid_pro_parse.h
 hdr macos/imu_burst.h
+hdr macos/ingame_panel.h
 hdr macos/input_guide.h
 hdr macos/joycon_imu.h
 hdr macos/motion_power.h

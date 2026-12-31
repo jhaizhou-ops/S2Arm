@@ -220,6 +220,10 @@ for rel in sorted(p.relative_to(H).as_posix() for p in (H / 'macos').glob('*.m')
         mac_used.add(k); mac_fallbacks.setdefault(k, fb)   # showError:key:fallback: 一类的写法，查找在函数里做
     # 状态对照表等处的键字面量：形如 @[@"cheats.status.off", @"Off"] 的「键 + 英文」二元组
     mac_used |= set(re.findall(r'@"((?:cheats|common|mods)\.[A-Za-z0-9_.]+)"\s*,\s*@"[^"\\]*"\]', t))
+# 面板画面（SwiftUI，编成宿主装载的库）也取同一张表：t("键", "英文兜底")
+for f in sorted((H / 'launchers/macos/frontend/Sources/InGameUI').glob('*.swift')):
+    for k, fb in re.findall(r'\b(?:t|text)\("([^"\\]+)",\s*"((?:[^"\\]|\\.)*)"', f.read_text(encoding='utf-8')):
+        mac_used.add(k); mac_fallbacks.setdefault(k, fb)
 used |= mac_used
 ck(f'② 每个 S2AL 的参数都是 @"键" 字面量（{len(used)} 个键）', not nonlit and bool(used), '；'.join(nonlit) or ('一个都没找到' if not used else ''))
 tables = {}

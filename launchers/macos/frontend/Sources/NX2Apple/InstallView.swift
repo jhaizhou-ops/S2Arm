@@ -47,20 +47,22 @@ struct InstallView: View {
                         }
                     }
                     if let pending = model.installReadiness?.items.filter({ !$0.ok }), !pending.isEmpty {   // 都准备好了就不占地方，只列还差的
-                        CardGroup(loc.t("s2arm.install.checklist")) {
-                            ForEach(pending) { item in
-                                CardRow(loc.backend(item.title), detail: loc.backend(item.detail), dot: dot(item)) {
-                                    // 按钮只按作业层给的动作 / 官方网页画（落点表 install_landing），点了走同一个派发（控制口 /install-action 也走它）；
-                                    //   只是去出包页 / 登录 / 看说明 / 开网页，别的作业在跑也不置灰
-                                    if let action = item.action, S2ArmLauncherModel.installActions.contains(action) {
-                                        Button(actionTitle(action), icon: "arrow.right.circle") { model.performInstallAction(action, gameId: gameID) }
-                                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.action." + item.id)
-                                    } else if let url = item.url.flatMap(URL.init(string:)) {
-                                        Button(text("action.open_official"), icon: "arrow.up.right.square") { NSWorkspace.shared.open(url) }
-                                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.url." + item.id)
+                        LauncherGroups {
+                            CardGroup(loc.t("s2arm.install.checklist")) {
+                                ForEach(pending) { item in
+                                    CardRow(loc.backend(item.title), detail: loc.backend(item.detail), dot: dot(item)) {
+                                        // 按钮只按作业层给的动作 / 官方网页画（落点表 install_landing），点了走同一个派发（控制口 /install-action 也走它）；
+                                        //   只是去出包页 / 登录 / 看说明 / 开网页，别的作业在跑也不置灰
+                                        if let action = item.action, S2ArmLauncherModel.installActions.contains(action) {
+                                            Button(actionTitle(action), icon: LauncherIcon.forward) { model.performInstallAction(action, gameId: gameID) }
+                                                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.action." + item.id)
+                                        } else if let url = item.url.flatMap(URL.init(string:)) {
+                                            Button(text("action.open_official"), icon: LauncherIcon.externalLink) { NSWorkspace.shared.open(url) }
+                                                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.url." + item.id)
+                                        }
                                     }
+                                    if item.id != pending.last?.id { CardDivider() }
                                 }
-                                if item.id != pending.last?.id { CardDivider() }
                             }
                         }
                     }
@@ -75,11 +77,11 @@ struct InstallView: View {
                     .accessibilityIdentifier(queued ? "install.queued" : "install.note")
                 Spacer(minLength: 8)
                 if let ipa = model.installReadiness?.ipaPath, !ipa.isEmpty {
-                    Button(loc.t("s2arm.export.revealIpa"), icon: "folder") { model.revealIpa(ipa) }
+                    Button(loc.t("s2arm.export.revealIpa"), icon: LauncherIcon.folder) { model.revealIpa(ipa) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("install.revealIpa").controllerShortcut(.secondary)
                 }
-                Button(loc.t("s2arm.job.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, .back, focused: true)
-                Button(queued ? text("install.start.queued") : loc.t("s2arm.install.start"), icon: "iphone") {
+                Button(loc.t("s2arm.job.cancel"), icon: LauncherIcon.close) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, .back, focused: true)
+                Button(queued ? text("install.start.queued") : loc.t("s2arm.install.start"), icon: LauncherIcon.sendToDevice) {
                     if let game { model.clearInlineFailure(); model.install(game); dismiss(); model.openTasks(kind: .install, gameID: game.id) }
                 }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)

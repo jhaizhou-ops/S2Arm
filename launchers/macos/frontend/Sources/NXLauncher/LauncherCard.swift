@@ -33,7 +33,7 @@ package struct CardPageHeading: View {
         LauncherHeadingLine {
             Text(title).font(LauncherTheme.TypeStyle.display)
         } subtitle: {
-            Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherTooltip(note)
+            Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
         }
     }
 }
@@ -168,7 +168,7 @@ package struct CardRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {   // 名称折成两行时，状态点和 ⓘ 对着第一行
                     if let dot, let symbol {
-                        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(dot).frame(width: 16).accessibilityHidden(true)
+                        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(dot).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.small).accessibilityHidden(true)
                     } else if let dot { Circle().fill(dot).frame(width: Self.dotSize, height: Self.dotSize).alignmentGuide(.firstTextBaseline) { $0.height / 2 + LauncherTheme.Space.xSmall + 1 }.accessibilityHidden(true) }
                     Text(title).font(plain ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).launcherWrap()
                     accessory.frame(height: LauncherTheme.IconSize.button).alignmentGuide(.firstTextBaseline) { $0.height / 2 + LauncherTheme.Space.xSmall + 1 }.padding(.leading, -LauncherTheme.Space.xSmall)
@@ -188,18 +188,18 @@ package struct CardRow<Trailing: View>: View {
                     if let path { ShortPath(path) }
                     if !detail2.isEmpty {
                         if detail2.hasPrefix("/") || detail2.hasPrefix("~") { PathLink(detail2) }
-                        else { Text(detail2).font(.mono(12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(detail2) }
+                        else { Text(detail2).font(LauncherTheme.TypeStyle.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(detail2) }
                     }
                     if !ready.isEmpty { note(ready, "checkmark", LauncherPalette.ready) }
                     if !warning.isEmpty { note(warning, "exclamationmark.triangle", LauncherPalette.warning) }
                 }
                 .padding(.leading, dot == nil || symbol != nil ? 0 : Self.dotSize + 6)   // 说明和标题的字对齐，不对齐前面的状态点
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: plain ? nil : LauncherTheme.Metrics.cardRowMinHeight, alignment: plain ? .leading : .topLeading)
     }
 
     private var cut: some View {
-        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).launcherTooltip(detail)
+        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(detail)
     }
     private func line(_ status: CardRowStatus) -> some View {
         let word = Text(status.text).font(LauncherTheme.TypeStyle.captionStrong).foregroundColor(status.color), dot = Text(verbatim: " · ").font(LauncherTheme.TypeStyle.caption).foregroundColor(tone)
@@ -235,7 +235,7 @@ package struct PathLink: View {
     package var body: some View {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-        let text = Text(path).font(.mono(12)).lineLimit(1).truncationMode(.middle)
+        let text = Text(path).font(LauncherTheme.TypeStyle.path).lineLimit(1).truncationMode(.middle)
         if exists {
             Button {
                 if isDir.boolValue { NSWorkspace.shared.open(url) } else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -244,11 +244,19 @@ package struct PathLink: View {
             }
             .buttonStyle(.plain).launcherKeyboardFocus(radius: nil).controllerExcluded("path.link")   // 只给鼠标点：同一行右边有按钮，手柄不用在路径上多停一下
             .onHover { hovering = $0 }.launcherHandCursor()
-            .launcherTooltip(help.isEmpty ? path : help)
+            .modifier(PathTooltip(path: path, help: help))
             .accessibilityHint(Text(path))
         } else {
-            text.foregroundStyle(.secondary).launcherTooltip(help.isEmpty ? path : help)
+            text.foregroundStyle(.secondary).modifier(PathTooltip(path: path, help: help))
         }
+    }
+}
+
+/// 有说明就显示说明；没有时，路径被截断才显示全文
+private struct PathTooltip: ViewModifier {
+    let path: String, help: String
+    @ViewBuilder func body(content: Content) -> some View {
+        if help.isEmpty { content.launcherTooltipIfCut(path) } else { content.launcherTooltip(help) }
     }
 }
 
@@ -264,11 +272,12 @@ package struct ShortPath: View {
     }
     package var body: some View {
         ViewThatFits(in: .horizontal) {
-            ForEach(Array(choices.enumerated()), id: \.offset) { _, text in line(text).fixedSize() }
-            line(choices.last ?? "").truncationMode(.tail)
+            ForEach(Array(choices.enumerated()), id: \.offset) { index, text in line(text).fixedSize().launcherTooltip(index == 0 ? "" : full) }   // 写全的那条不用再提示
+            line(choices.last ?? "").truncationMode(.tail).launcherTooltip(full)
         }
-        .launcherTooltip(parts.joined(separator: " › ")).accessibilityLabel(parts.joined(separator: " › "))
+        .accessibilityLabel(full)
     }
+    private var full: String { parts.joined(separator: " › ") }
     private func line(_ text: String) -> some View { Text(text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1) }
     /// 从写全到只剩头尾，一层一层省
     private var choices: [String] {

@@ -47,6 +47,11 @@ import NXLauncher
         for (shortcut, button) in zip([PadShortcut.secondary, .tertiary], rest) { result.append((shortcut, button)) }
         return result
     }
+    /// 提示框的按钮鼠标移上去换成手指，没接手柄也要；访达面板照系统的
+    func addHandCursors(in window: NSWindow) {
+        guard !(window is NSSavePanel) else { return }
+        for (_, button) in buttons(in: window) { button.addHandCursor() }
+    }
     /// 窗口里能操作的只有这几颗标着键的按钮
     func coversEverything(in window: NSWindow) -> Bool {
         let marked = buttons(in: window).map(\.1)

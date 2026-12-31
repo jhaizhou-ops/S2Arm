@@ -57,25 +57,146 @@ extension ButtonStyle where Self == LauncherTileButtonStyle {
     package static func launcherTile(disabledOpacity: Double) -> LauncherTileButtonStyle { LauncherTileButtonStyle(disabledOpacity: disabledOpacity) }
 }
 
-/// 圆形小图标按钮样式（ⓘ、？、清除）：焦点框自动为正圆（`.infinity`），`outset` 可向内收紧以免贴着旁字
+/// 没有框的图标按钮，指到时垫的那层底色：颜色和淡入淡出只在这里定，四种图标按钮样式和单选圆点都用它。
+/// 带颜色的按钮（删除）给 `tint`，底色是同一色的淡色，按下深一档；`fill`：压在浅色图上时换一种看得见的底色
+private struct LauncherIconFill<S: Shape>: ViewModifier {
+    let shape: S, on: Bool, pressed: Bool, tint: Color?, fill: Color, outset: CGFloat
+    func body(content: Content) -> some View {
+        content.background {
+            shape.fill(tint?.opacity(pressed ? 0.3 : 0.18) ?? fill).padding(-outset)
+                .opacity(on ? 1 : 0).animation(.easeOut(duration: 0.14), value: on)
+        }
+    }
+}
+package extension View {
+    func launcherIconFill<S: Shape>(_ shape: S, on: Bool, pressed: Bool = false, tint: Color? = nil, fill: Color = LauncherTheme.Colors.hover, outset: CGFloat = 0) -> some View {
+        modifier(LauncherIconFill(shape: shape, on: on, pressed: pressed, tint: tint, fill: fill, outset: outset))
+    }
+}
+
+/// 选单里的一行（下拉列表、「…」选单共用）：指到只垫底色，没有边；手柄或键盘停在上面只有流光框，没有底色；按下深一档。
+/// 删除这类给 `tint`，底色和框都用它自己的颜色。`pointed` / `keyed`：下拉列表自己管指到哪一行、方向键走到哪一行时给
+package struct LauncherMenuRowStyle: ButtonStyle, PadRingShaped {
+    package let tint: Color?
+    package let pointed: Bool?
+    package let keyed: Bool
+    package var padRingRadius: CGFloat { LauncherTheme.Radius.small }
+    package var padRingTint: Color? { tint }
+    package init(tint: Color? = nil, pointed: Bool? = nil, keyed: Bool = false) { self.tint = tint; self.pointed = pointed; self.keyed = keyed }
+    package func makeBody(configuration: Configuration) -> some View { BodyView(configuration: configuration, style: self) }
+
+    /// 手柄正停在某一行时，鼠标还压着的那一行不亮：同一时间只有一行亮
+    package static func filled(pointed: Bool, padActive: Bool, enabled: Bool) -> Bool { pointed && !padActive && enabled }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let style: LauncherMenuRowStyle
+        @Environment(\.padControls) private var registry
+        var body: some View {
+            if let presentation = registry?.presentation { Observed(configuration: configuration, style: style, presentation: presentation) }
+            else { Row(configuration: configuration, style: style, padActive: false) }
+        }
+    }
+    private struct Observed: View {
+        let configuration: Configuration
+        let style: LauncherMenuRowStyle
+        @ObservedObject var presentation: PadPresentation
+        var body: some View { Row(configuration: configuration, style: style, padActive: presentation.focusedToken != nil) }
+    }
+    private struct Row: View {
+        let configuration: Configuration
+        let style: LauncherMenuRowStyle
+        let padActive: Bool
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)
+            let pressed = configuration.isPressed
+            configuration.label.opacity(enabled ? 1 : 0.35)
+                .launcherIconFill(shape, on: pressed || LauncherMenuRowStyle.filled(pointed: style.pointed ?? hovering, padActive: padActive, enabled: enabled),
+                                  pressed: pressed, tint: style.tint, fill: pressed ? LauncherTheme.Colors.active : LauncherTheme.Colors.hover)
+                .overlay { if style.keyed { LauncherFocusRing(radius: LauncherTheme.Radius.small, tint: style.tint) } }
+                .contentShape(shape)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+extension ButtonStyle where Self == LauncherMenuRowStyle {
+    package static func launcherMenuRow(tint: Color? = nil, pointed: Bool? = nil, keyed: Bool = false) -> LauncherMenuRowStyle {
+        LauncherMenuRowStyle(tint: tint, pointed: pointed, keyed: keyed)
+    }
+}
+
+/// 小图标按钮样式（ⓘ、？、清除、贴上）：滑过垫一层底色，底色和焦点框同一个形状；缺省正圆，方的给 `radius`。
+/// `outset` 可向内收紧以免贴着旁字；`fill`：压在浅色图上时换一种看得见的底色
 package struct LauncherGlyphButtonStyle: ButtonStyle, PadRingShaped {
-    @Environment(\.isEnabled) private var enabled
     package let outset: CGFloat
     package let tint: Color?
-    package var padRingRadius: CGFloat { .infinity }
+    package let radius: CGFloat
+    package let fill: Color
+    package var padRingRadius: CGFloat { radius }
     package var padRingOutset: CGFloat { outset }
     package var padRingTint: Color? { tint }
-    package init(outset: CGFloat = 0, tint: Color? = nil) { self.outset = outset; self.tint = tint }
+    package init(outset: CGFloat = 0, tint: Color? = nil, radius: CGFloat = .infinity, fill: Color = LauncherTheme.Colors.hover) {
+        self.outset = outset; self.tint = tint; self.radius = radius; self.fill = fill
+    }
     package func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(enabled ? 1 : 0.5).environment(\.launcherPressed, configuration.isPressed)
+        BodyView(configuration: configuration, outset: outset, shape: radius == .infinity ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: radius, style: .continuous)), fill: fill)
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let outset: CGFloat
+        let shape: AnyShape
+        let fill: Color
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+        var body: some View {
+            PadFocusLit(hovered: hovering) { over in
+                let lit = over && enabled
+                configuration.label.opacity(enabled ? 1 : 0.5).environment(\.launcherPressed, configuration.isPressed)
+                    .launcherIconFill(shape, on: lit, fill: fill, outset: outset)
+                    .launcherSteadyHover($hovering)
+            }
+        }
     }
 }
 extension ButtonStyle where Self == LauncherGlyphButtonStyle {
     package static var launcherGlyph: LauncherGlyphButtonStyle { LauncherGlyphButtonStyle() }
     /// 24×24 信息／说明图标（ⓘ、？）：点按范围比图标大，框向内收 2 pt 不贴旁字
     package static var launcherInfoGlyph: LauncherGlyphButtonStyle { LauncherGlyphButtonStyle(outset: -2) }
-    package static func launcherGlyph(outset: CGFloat = 0, tint: Color? = nil) -> LauncherGlyphButtonStyle {
-        LauncherGlyphButtonStyle(outset: outset, tint: tint)
+    package static func launcherGlyph(outset: CGFloat = 0, tint: Color? = nil, radius: CGFloat = .infinity, fill: Color = LauncherTheme.Colors.hover) -> LauncherGlyphButtonStyle {
+        LauncherGlyphButtonStyle(outset: outset, tint: tint, radius: radius, fill: fill)
+    }
+}
+
+package extension View {
+    /// 导航停在这里：共用的焦点框，画在控件外面 `outset`。焦点由外面算好时用（游戏中面板自己管上下左右）
+    func launcherFocusRing(_ on: Bool, radius: CGFloat, outset: CGFloat = 0, tint: Color? = nil) -> some View {
+        overlay { if on { LauncherFocusRing(radius: radius + outset, tint: tint).padding(-outset) } }
+    }
+    /// 列和小图标：滑过只加底色，导航只加框
+    func launcherHighlight(hovered: Bool, focused: Bool, radius: CGFloat = LauncherTheme.Focus.rowRadius, tint: Color? = nil) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(hovered && !focused ? tint.map(LauncherTheme.Colors.tintHover) ?? LauncherTheme.Colors.hover : .clear)
+        }
+        .launcherFocusRing(focused, radius: radius, tint: tint)
+    }
+}
+
+/// ⓘ 按钮本身（图标、点按范围、游标）：启动器各页和游戏中面板共用，说明怎么弹由外面接
+package struct LauncherInfoGlyph: View {
+    package let lit: Bool
+    package let action: () -> Void
+    package init(lit: Bool, action: @escaping () -> Void) { self.lit = lit; self.action = action }
+    package var body: some View {
+        Button(action: action) {
+            Image(systemName: "info.circle").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
+                .foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .controllerButtonStyle(.launcherInfoGlyph)   // 点按范围比图标大，框收紧一点，不贴着旁边的字
     }
 }
 
@@ -112,24 +233,21 @@ extension ButtonStyle where Self == LauncherPillTextButtonStyle {
 /// 行尾 24×24 图标按钮样式（文件夹、设置、删除）：内置圆角、外扩与颜色流光，自动响应手柄焦点
 package struct LauncherRowIconStyle: ButtonStyle, PadRingShaped {
     package let tint: Color?
-    /// 非危险色按钮滑过／聚焦时是否垫一层浅底（如文件夹按钮）
-    package let hoverFill: Bool
     /// 外部额外点亮（如键盘焦点或父行联动）
     package let externalLit: Bool
     package var padRingRadius: CGFloat { LauncherTheme.Radius.small }
     package var padRingOutset: CGFloat { 2 }
     package var padRingTint: Color? { tint }
-    package init(tint: Color? = nil, hoverFill: Bool = false, lit: Bool = false) {
-        self.tint = tint; self.hoverFill = hoverFill; self.externalLit = lit
+    package init(tint: Color? = nil, lit: Bool = false) {
+        self.tint = tint; self.externalLit = lit
     }
     package func makeBody(configuration: Configuration) -> some View {
-        BodyView(configuration: configuration, tint: tint, hoverFill: hoverFill, externalLit: externalLit)
+        BodyView(configuration: configuration, tint: tint, externalLit: externalLit)
     }
 
     private struct BodyView: View {
         let configuration: Configuration
         let tint: Color?
-        let hoverFill: Bool
         let externalLit: Bool
         @Environment(\.isEnabled) private var enabled
         @State private var hovering = false
@@ -138,13 +256,7 @@ package struct LauncherRowIconStyle: ButtonStyle, PadRingShaped {
                 let lit = focusedOrHovered && enabled
                 configuration.label.frame(width: 24, height: 24)
                     .foregroundStyle(tint.map { $0.opacity(lit ? 1 : 0.8) } ?? (lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary))
-                    .background {
-                        if hoverFill || tint != nil {
-                            RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)
-                                .fill(tint?.opacity(configuration.isPressed ? 0.3 : 0.18) ?? LauncherTheme.Colors.hover)
-                                .opacity(lit ? 1 : 0).animation(.easeOut(duration: 0.14), value: lit)
-                        }
-                    }
+                    .launcherIconFill(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous), on: lit, pressed: configuration.isPressed, tint: tint)
                     .contentShape(Rectangle())
                     .launcherSteadyHover($hovering)
             }

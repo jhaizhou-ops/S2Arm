@@ -5,6 +5,6 @@ import PackageDescription
 let package = Package(
     name: "S2ArmDemo", platforms: [.macOS(.v15)],
     dependencies: [.package(path: "../frontend"), .package(path: "../adapter")],
-    targets: [.executableTarget(name: "S2ArmDemo", dependencies: [.product(name: "NX2AppleUI", package: "frontend"), .product(name: "S2ArmAppleAdapter", package: "adapter")],
+    targets: [.executableTarget(name: "S2ArmDemo", dependencies: [.product(name: "NX2AppleUI", package: "frontend"), .product(name: "InGameUI", package: "frontend"), .product(name: "S2ArmAppleAdapter", package: "adapter")],
                                 linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])])],
     swiftLanguageModes: [.v5])

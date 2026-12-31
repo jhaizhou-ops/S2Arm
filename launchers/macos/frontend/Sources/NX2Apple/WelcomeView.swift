@@ -199,14 +199,14 @@ struct WelcomeView: View {
                 .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
             Spacer(minLength: LauncherTheme.Space.section)
             // 每个状态都在：没放密钥、还没有游戏也能先进去看；三步都做完时让「一键出包」当主按钮
-            let library = Button { model.openLibrary() } label: { Label(loc.t("library.enter"), systemImage: "square.grid.2x2") }
+            let library = Button { model.openLibrary() } label: { Label(loc.t("library.enter"), systemImage: LauncherIcon.library) }
             Group {
                 if export { library.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
                 else { library.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction) }
             }
             .controllerID("welcome.library")
             if export {
-                Button { model.oneClickExport() } label: { Label(w("oneclick"), systemImage: "shippingbox") }
+                Button { model.oneClickExport() } label: { Label(w("oneclick"), systemImage: LauncherIcon.pack) }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerID("welcome.oneclick")
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).disabled(model.busy)
                     .transition(.opacity)
@@ -357,7 +357,7 @@ struct WelcomeView: View {
         return picked.prefix(3).map(\.name).joined(separator: loc.t("s2arm.punct.list")) + (gameCount > 3 ? "…" : "")
     }
 
-    private static let gameRow: CGFloat = 59
+    private static var gameRow: CGFloat { LauncherTextSize.current.box(59, lines: 2) }
     /// 最多露出 5 款，其余在清单里滚
     private var gameList: some View {
         let list = LazyVStack(spacing: 0) {
@@ -365,7 +365,7 @@ struct WelcomeView: View {
                 CardDivider(full: true)
                 HStack(spacing: LauncherTheme.Space.medium) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).launcherTooltip(game.name)
+                        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).launcherTooltipIfCut(game.name)
                         Text(game.detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -373,7 +373,7 @@ struct WelcomeView: View {
                         Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.small, weight: .medium)).foregroundStyle(LauncherTheme.Colors.secondary)
                             .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark).contentShape(Rectangle())
                     }
-                    .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).controllerID("welcome.drop." + game.id)
+                    .controllerButtonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small)).controllerID("welcome.drop." + game.id)
                     .accessibilityLabel(loc.t("s2arm.welcome.games.drop").replacingOccurrences(of: "{0}", with: game.name))
                     .launcherTooltip(loc.t("s2arm.welcome.games.dropHelp")).disabled(model.busy).padding(.trailing, -6)   // 点按范围比图标大，图标贴着右缘
                 }

@@ -75,7 +75,7 @@ package enum LauncherControl {
     /// What the label of a button may take.
     package static let buttonLabelWidth: CGFloat = width - 2 * LauncherTheme.Space.large
     /// Buttons, dropdowns and input fields share one height, independent of label or language.
-    package static let height: CGFloat = LauncherTheme.Metrics.controlHeight
+    package static var height: CGFloat { LauncherTheme.Metrics.controlHeight }
     /// A label that is a little too long shrinks to this share of its size before it is cut.
     package static let minimumLabelScale: CGFloat = 0.85
     /// The room a dropdown's choice has beside its chevron and the gap to it.
@@ -181,7 +181,8 @@ package struct LauncherRowEndStyle: ButtonStyle, PadRingShaped {
         let danger = LauncherPalette.danger, colors = LauncherTheme.Colors.self, pressed = configuration.isPressed
         configuration.label.font(.system(size: stops ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))
             .foregroundStyle(stops ? danger : colors.text.opacity(dim ? 0.45 : 1)).frame(width: 28, height: 28)
-            .background(stops ? pressed ? colors.tintActive(danger) : lit ? colors.tintHover(danger) : colors.control : lit ? colors.hover : .clear, in: Circle())
+            .background(stops ? pressed ? colors.tintActive(danger) : lit ? colors.tintHover(danger) : colors.control : .clear, in: Circle())
+            .launcherIconFill(Circle(), on: lit && !stops)
             .overlay { if stops { Circle().strokeBorder(colors.tintBorder(danger)) } }
             .launcherHoverEdge(Circle(), on: stops && lit, tint: danger)
             .opacity(pressed && !stops ? 0.6 : 1).contentShape(Circle())
@@ -284,7 +285,7 @@ package struct LauncherRadioRow<Label: View>: View {
     @State private var hovered = false
     /// 圆圈占的宽，加上和标题之间的空：说明从这里开始，和标题对齐
     package static var indent: CGFloat { side + LauncherTheme.Space.small }
-    private static var side: CGFloat { 16 }
+    private static var side: CGFloat { LauncherTheme.IconSize.mark }
     package init(selected: Bool, note: String = "", noteColor: Color? = nil, tooltip: String = "", tooltipShown: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
         self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary; self.tooltip = tooltip; self.tooltipShown = tooltipShown
     }
@@ -297,7 +298,7 @@ package struct LauncherRadioRow<Label: View>: View {
                         .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
                         .frame(width: Self.side, height: Self.side)
                         .foregroundStyle(selected ? LauncherPalette.cream : lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-                        .background { Circle().fill(LauncherTheme.Colors.hover).padding(-LauncherTheme.Focus.radioOutset).opacity(lit ? 1 : 0) }
+                        .launcherIconFill(Circle(), on: lit, outset: LauncherTheme.Focus.radioOutset)
                 }
                 .controllerButtonStyle(.launcherSteady)
                 .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
@@ -338,21 +339,31 @@ package struct LauncherCheckboxStyle: ToggleStyle {
     package init() {}
     package func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
-            HStack(spacing: LauncherTheme.Space.small) { LauncherCheckmark(configuration.isOn); configuration.label }.contentShape(Rectangle())
+            HStack(alignment: .top, spacing: LauncherTheme.Space.small) {
+                LauncherCheckmark(configuration.isOn).padding(.top, 2)
+                configuration.label
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.launcherSteady).launcherHandCursor()
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox) }
     }
 }
 
-/// The launcher's switch: a cream track when on, a dim one when off.
+/// The launcher's switch: a cream track when on, a dim one when off. Pointing at an off switch brightens it; an on switch keeps its colour.
 package struct LauncherSwitchStyle: ToggleStyle {
     package init() {}
+    package func makeBody(configuration: Configuration) -> some View { LauncherSwitch(configuration: configuration) }
+}
+
+private struct LauncherSwitch: View {
+    let configuration: ToggleStyleConfiguration
     @Environment(\.isEnabled) private var enabled
-    package func makeBody(configuration: Configuration) -> some View {
+    @State private var hovered = false
+    var body: some View {
         Button { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { configuration.isOn.toggle() } } label: {
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule(style: .circular).fill(configuration.isOn ? LauncherPalette.cream : LauncherTheme.Colors.active)
+                Capsule(style: .circular).fill(configuration.isOn ? LauncherPalette.cream : hovered && enabled ? LauncherTheme.Colors.switchHover : LauncherTheme.Colors.active)
                 Circle().fill(configuration.isOn ? LauncherPalette.floating : LauncherTheme.Colors.text)
                     .padding(3)
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
@@ -362,6 +373,7 @@ package struct LauncherSwitchStyle: ToggleStyle {
         }
         .controllerButtonStyle(.launcherSteady)
         .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.creamOutset)   // 胶囊开关：焦点框也是胶囊，画在外侧（开着时整条奶油色，贴边的框看不见）
+        .onHover { hovered = $0 }
         .opacity(enabled ? 1 : 0.45)
         .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
@@ -491,7 +503,8 @@ package struct LauncherSlider: View {
     package let change: (Double) -> Void
     @Environment(\.isEnabled) private var enabled
     @FocusState private var focused: Bool
-    @State private var pointerFocused = false
+    /// 焦点框只在用键盘或手柄走到这里时画。`focusable` 会让弹窗一打开就把焦点落在第一条滑杆上，鼠标拖过也会留着焦点，那时都不画
+    @State private var ring = false
     package var body: some View {
         GeometryReader { g in
             let span = range.upperBound - range.lowerBound
@@ -508,7 +521,7 @@ package struct LauncherSlider: View {
             .contentShape(Rectangle().inset(by: -LauncherTheme.Space.small))
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 guard enabled else { return }
-                pointerFocused = true
+                ring = false
                 let raw = range.lowerBound + Double(min(max(drag.location.x - knob / 2, 0), track) / max(track, 1)) * span
                 let snapped = step > 0 ? (raw / step).rounded() * step : raw
                 change(min(max(snapped, range.lowerBound), range.upperBound))
@@ -516,18 +529,18 @@ package struct LauncherSlider: View {
         }
         .frame(height: 20)   // 选中框只圈滑杆，不碰这一行上下的线
         .focusable(enabled).focused($focused)
-        .onChange(of: focused) { if !$0 { pointerFocused = false } }
+        .onChange(of: focused) { if !$0 { ring = false } else if let e = NSApp.currentEvent, e.type == .keyDown, e.keyCode == 48 { ring = true } }   // 48 = Tab
         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
-            .strokeBorder(focused && !pointerFocused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
+            .strokeBorder(focused && ring ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
         .onMoveCommand { direction in
-            pointerFocused = false
+            ring = true
             if direction == .left { adjust(-1) } else if direction == .right { adjust(1) }
         }
         .accessibilityRepresentation {
             if step > 0 { Slider(value: Binding(get: { value }, set: change), in: range, step: step).labelsHidden() }
             else { Slider(value: Binding(get: { value }, set: change), in: range).labelsHidden() }
         }
-        .controllerControl(activate: { pointerFocused = false; focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
+        .controllerControl(activate: { ring = true; focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
         .controllerRingRadius(LauncherTheme.Metrics.controlRadius, outset: LauncherTheme.Space.xSmall)
         .frame(height: LauncherControl.height)
     }
@@ -548,9 +561,13 @@ package struct LauncherButtonIcon: View {
     let systemName: String
     package init(_ systemName: String) { self.systemName = systemName }
     package var body: some View {
-        // SF Symbols 的 checkmark 视觉占比大于 xmark，在按钮里缩放到 0.8 对齐邻近图标
-        Image(systemName: systemName)
-            .scaleEffect(systemName == "checkmark" ? 0.8 : 1)
+        if systemName == LauncherIcon.bluetooth {
+            BluetoothGlyph(size: LauncherTheme.IconSize.button)
+        } else {
+            // SF Symbols 的 checkmark 视觉占比大于 xmark，在按钮里缩放到 0.8 对齐邻近图标
+            Image(systemName: systemName)
+                .scaleEffect(systemName == LauncherIcon.done ? 0.8 : 1)
+        }
     }
 }
 

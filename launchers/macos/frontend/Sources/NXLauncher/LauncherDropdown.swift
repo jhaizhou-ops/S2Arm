@@ -4,15 +4,20 @@ import SwiftUI
 
 /// Where the list of an open dropdown goes and how big it is. Pure, so the rules are tested (LauncherDropdownTests).
 package enum LauncherDropdownLayout {
-    package static let rowHeight: CGFloat = 34
-    package static let tallRowHeight: CGFloat = 56   // 每项下面还有一行小字（选手机：机型、系统、怎么连着的）
+    package static var rowHeight: CGFloat { 34 + LauncherTextSize.current.control }
+    package static var artworkRowHeight: CGFloat { max(rowHeight, 40) }   // 含图示按键帽（如 A/B/X/Y 28pt + 上下留白）
+    package static var tallRowHeight: CGFloat { 56 + LauncherTextSize.current.control * 1.5 }   // 每项下面还有一行小字（选手机：机型、系统、怎么连着的）
     package static let rowSpacing: CGFloat = 2
     package static let padding: CGFloat = 6
     package static let gap: CGFloat = 6        // between the button and its list
     package static let margin: CGFloat = 8     // kept free at the edges of the window
-    package static let maxHeight: CGFloat = 320
+    package static let maxHeight: CGFloat = 380
     package static let minWidth: CGFloat = 180
     package static let maxWidth: CGFloat = 360
+    /// 真的需要滚动时，给右侧细滚动条（宽 4、距右缘 8）留出独立沟槽，绝不压到勾号或尾端文字
+    package static let scrollbarWidth: CGFloat = 4
+    package static let scrollbarTrailing: CGFloat = LauncherTheme.Space.small
+    package static let scrollbarGutter: CGFloat = scrollbarWidth + scrollbarTrailing + 4
 
     /// 「选择其他文件夹…」这类另一件事，和上面的选项隔一条线；线两边多留这么多，选中框才不贴着线
     package static let separatorSpace: CGFloat = 8
@@ -20,10 +25,11 @@ package enum LauncherDropdownLayout {
     package static func separators(_ values: [String]) -> Int { values.enumerated().filter { separated($1, at: $0) }.count }
 
     /// 一组选项上面的灰色小标题
-    package static let headingHeight: CGFloat = 28
+    package static var headingHeight: CGFloat { 28 + LauncherTextSize.current.icon }
 
-    package static func contentHeight(rows: Int, tall: Bool = false, separators: Int = 0, headings: Int = 0) -> CGFloat {
-        CGFloat(headings) * headingHeight + CGFloat(rows) * (tall ? tallRowHeight : rowHeight) + CGFloat(max(rows - 1, 0)) * rowSpacing + CGFloat(separators) * separatorSpace + padding * 2
+    package static func contentHeight(rows: Int, tall: Bool = false, artwork: Bool = false, separators: Int = 0, headings: Int = 0, extra: CGFloat = 0) -> CGFloat {
+        let each = tall ? tallRowHeight : artwork ? artworkRowHeight : rowHeight
+        return extra + CGFloat(headings) * headingHeight + CGFloat(rows) * each + CGFloat(max(rows - 1, 0)) * rowSpacing + CGFloat(separators) * separatorSpace + padding * 2
     }
 
     /// 量宽用的整行字：图标占的位置折成几个空格
@@ -34,23 +40,46 @@ package enum LauncherDropdownLayout {
 
     /// As wide as the longest label needs (plus room for the checkmark), never narrower than the button.
     package static func width(labels: [String], button: CGFloat) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let font = NSFont.systemFont(ofSize: LauncherTextSize.current.text(13), weight: .semibold)
         let widest = labels.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width * 1.1) }.max() ?? 0
-        return min(max(widest + 12 * 2 + 16 + 12 + 8 * 2 + padding * 2, button, minWidth), maxWidth)
+        return min(max(widest + labelInset, button, minWidth), maxWidth)
+    }
+    /// 一行里不是字的部分：左右留白、勾和间隔
+    private static let labelInset: CGFloat = 12 * 2 + 16 + 12 + 8 * 2 + padding * 2
+
+    /// 选项的字不截断：放不下就换行，这里算整张单子因此多高
+    package static func wrapped(_ options: [(value: String, label: String)], details: [String: String] = [:], marks: [String: LauncherDropdownMark] = [:], width: CGFloat) -> CGFloat {
+        options.reduce(0) { sum, o in
+            sum + more(label(o, marks[o.value]), size: 13, width: width - labelInset) + more(details[o.value] ?? "", size: 12, width: width - labelInset)
+        }
+    }
+    /// 折行以后比只有一行多出来的高度。界面用的字体比系统字体宽一点，字宽多留 3%
+    fileprivate static func more(_ text: String, size: CGFloat, width: CGFloat) -> CGFloat {
+        guard !text.isEmpty, width > 0 else { return 0 }
+        let font = NSFont.systemFont(ofSize: LauncherTextSize.current.text(size), weight: .semibold), line = ceil(font.ascender - font.descender + font.leading)
+        let height = (text as NSString).boundingRect(with: CGSize(width: width / 1.03, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], attributes: [.font: font]).height
+        return max(0, (height / line).rounded() - 1) * (line + 2)
     }
 
     /// The list opens below the button, above it when there is no room below, and takes the bigger side when it fits on
     /// neither (then it scrolls). A button in the right half of the window gets its list aligned to its right edge.
-    package static func place(button: CGRect, container: CGSize, rows: Int, width: CGFloat, tall: Bool = false, separators: Int = 0, headings: Int = 0, fixed: CGFloat? = nil) -> (origin: CGPoint, size: CGSize) {
-        let wanted = fixed ?? min(contentHeight(rows: rows, tall: tall, separators: separators, headings: headings), maxHeight)
+    package static func place(button: CGRect, container: CGSize, rows: Int, width: CGFloat, tall: Bool = false, artwork: Bool = false, separators: Int = 0, headings: Int = 0, extra: CGFloat = 0, fixed: CGFloat? = nil) -> (origin: CGPoint, size: CGSize) {
+        let full = fixed ?? contentHeight(rows: rows, tall: tall, artwork: artwork, separators: separators, headings: headings, extra: extra)
+        let wanted = min(full, maxHeight)
         let below = container.height - margin - (button.maxY + gap)
         let above = button.minY - gap - margin
         let opensBelow = below >= wanted || below >= above
-        let height = max(min(wanted, opensBelow ? below : above), rowHeight + padding * 2)
+        let height = max(min(wanted, opensBelow ? below : above), (artwork ? artworkRowHeight : rowHeight) + padding * 2)
+        let needsScroll = height + 0.5 < full
+        let finalWidth = min(width + (needsScroll ? scrollbarGutter : 0), max(minWidth, container.width - margin * 2))
         let y = opensBelow ? button.maxY + gap : button.minY - gap - height
-        let preferredX = button.midX > container.width / 2 ? button.maxX - width : button.minX
-        let x = min(max(preferredX, margin), max(margin, container.width - width - margin))
-        return (CGPoint(x: x, y: max(y, margin)), CGSize(width: width, height: height))
+        let preferredX = button.midX > container.width / 2 ? button.maxX - finalWidth : button.minX
+        let x = min(max(preferredX, margin), max(margin, container.width - finalWidth - margin))
+        return (CGPoint(x: x, y: max(y, margin)), CGSize(width: finalWidth, height: height))
+    }
+
+    package static func needsScroll(displayedHeight: CGFloat, fullContentHeight: CGFloat) -> Bool {
+        displayedHeight + 0.5 < fullContentHeight
     }
 
     /// The row an arrow key lands on, wrapping at the ends. Without a highlighted row Down takes the first, Up the last.
@@ -73,11 +102,21 @@ package struct LauncherDropdownMark {
 
 /// 份数多的清单（选择存档）：行矮一点、勾在左边、右边写大小，分组之间一条线；「__」开头的最后一项固定在底部，不跟着滚
 extension LauncherDropdownLayout {
-    package static let compactRow: CGFloat = 28, compactLine: CGFloat = 11, compactFoot: CGFloat = 36, compactMaxHeight: CGFloat = 380
+    package static let compactLine: CGFloat = 11, compactMaxHeight: CGFloat = 380
+    package static var compactRow: CGFloat { 28 + LauncherTextSize.current.icon }
+    package static var compactFoot: CGFloat { 36 + LauncherTextSize.current.icon }
     package static func pinned(_ values: [String]) -> Bool { values.count > 1 && values.last?.hasPrefix("__") == true }
-    package static func compactHeight(_ values: [String], headings: Int) -> CGFloat {
+    /// 同 wrapped，紧凑的行：字小一号，右边还有大小
+    package static func compactWrapped(_ options: [(value: String, label: String)], marks: [String: LauncherDropdownMark], width: CGFloat) -> CGFloat {
+        options.reduce(0) { sum, o in
+            let mark = marks[o.value], end = o.value.hasPrefix("__") ? 16 : ceil(((mark?.trailing ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: LauncherTextSize.current.text(12))]).width)
+            let name = o.label + (mark.map { $0.warning.isEmpty ? "" : " · " + $0.warning } ?? "")
+            return sum + more(name, size: 12, width: width - padding * 2 - 16 - 14 - 6 * 3 - 8 - (mark?.icon == nil ? 0 : 20) - end)
+        }
+    }
+    package static func compactHeight(_ values: [String], headings: Int, extra: CGFloat = 0) -> CGFloat {
         let foot = pinned(values)
-        return min(CGFloat(values.count - (foot ? 1 : 0) + headings) * compactRow + CGFloat(max(0, headings - 1)) * compactLine + padding * 2 + (foot ? compactFoot : 0), compactMaxHeight)
+        return extra + CGFloat(values.count - (foot ? 1 : 0) + headings) * compactRow + CGFloat(max(0, headings - 1)) * compactLine + padding * 2 + (foot ? compactFoot : 0)
     }
 }
 
@@ -153,6 +192,7 @@ private struct LauncherDropdownHost: ViewModifier {
     @StateObject private var state = LauncherDropdownState()
     func body(content: Content) -> some View {
         content
+            .launcherTooltipsOff(state.request != nil)   // 单子盖着的东西不再出提示
             .environment(\.launcherDropdownHost, state)
             .overlayPreferenceValue(LauncherDropdownAnchorKey.self) { anchors in
                 LauncherDropdownLayer(state: state, anchors: anchors)
@@ -169,14 +209,19 @@ private struct LauncherDropdownLayer: View {
                 let button = g[anchor]
                 let headings = request.marks.values.filter { !$0.heading.isEmpty }.count
                 let width = request.compact ? button.width : LauncherDropdownLayout.width(labels: request.options.map { LauncherDropdownLayout.label($0, request.marks[$0.value]) } + request.details.values, button: button.width)
-                let spot = LauncherDropdownLayout.place(button: button, container: g.size, rows: request.options.count, width: width, tall: !request.details.isEmpty,
-                                                        separators: LauncherDropdownLayout.separators(request.options.map(\.value)), headings: headings,
-                                                        fixed: request.compact ? LauncherDropdownLayout.compactHeight(request.options.map(\.value), headings: headings) : nil)
+                let extra = request.compact || request.artwork != nil ? 0 : LauncherDropdownLayout.wrapped(request.options, details: request.details, marks: request.marks, width: width)
+                let fullHeight = request.compact
+                    ? LauncherDropdownLayout.compactHeight(request.options.map(\.value), headings: headings, extra: LauncherDropdownLayout.compactWrapped(request.options, marks: request.marks, width: width))
+                    : LauncherDropdownLayout.contentHeight(rows: request.options.count, tall: !request.details.isEmpty, artwork: request.artwork != nil, separators: LauncherDropdownLayout.separators(request.options.map(\.value)), headings: headings, extra: extra)
+                let spot = LauncherDropdownLayout.place(button: button, container: g.size, rows: request.options.count, width: width, tall: !request.details.isEmpty, artwork: request.artwork != nil,
+                                                        separators: LauncherDropdownLayout.separators(request.options.map(\.value)), headings: headings, extra: extra,
+                                                        fixed: request.compact ? fullHeight : nil)
+                let scrollable = LauncherDropdownLayout.needsScroll(displayedHeight: spot.size.height, fullContentHeight: fullHeight)
                 ZStack(alignment: .topLeading) {
                     Color.black.opacity(0.001).contentShape(Rectangle())
                         .onTapGesture { state.close() }
                         .accessibilityHidden(true)
-                    LauncherDropdownList(options: request.options, selection: request.selection, label: request.label, artwork: request.artwork, disabledOptions: request.disabledOptions, details: request.details, marks: request.marks, compact: request.compact,
+                    LauncherDropdownList(options: request.options, selection: request.selection, label: request.label, artwork: request.artwork, disabledOptions: request.disabledOptions, details: request.details, marks: request.marks, compact: request.compact, scrollable: scrollable,
                                          choose: { value in request.choose(value); state.close() }, close: { state.close() })
                         .frame(width: spot.size.width, height: spot.size.height)
                         .launcherDropdownSurface()
@@ -197,8 +242,8 @@ package extension Notification.Name {
 
 package struct LauncherDropdownList: View {
     package init(options: [(value: String, label: String)], selection: String, label: String, artwork: ((String) -> AnyView)? = nil, disabledOptions: Set<String> = [],
-                 details: [String: String] = [:], marks: [String: LauncherDropdownMark] = [:], compact: Bool = false, choose: @escaping (String) -> Void, close: @escaping () -> Void) {
-        self.compact = compact
+                 details: [String: String] = [:], marks: [String: LauncherDropdownMark] = [:], compact: Bool = false, scrollable: Bool = false, choose: @escaping (String) -> Void, close: @escaping () -> Void) {
+        self.compact = compact; self.scrollable = scrollable
         self.options = options; self.selection = selection; self.label = label; self.choose = choose; self.close = close; self.details = details; self.marks = marks
         self.artwork = artwork; self.disabledOptions = disabledOptions
     }
@@ -210,50 +255,56 @@ package struct LauncherDropdownList: View {
     package let details: [String: String]
     package let marks: [String: LauncherDropdownMark]
     package let compact: Bool
+    package let scrollable: Bool
     package let choose: (String) -> Void
     package let close: () -> Void
     @State private var highlighted: Int?
+    @State private var keyed = false   // 正用方向键走：停着的那一行画流光框，鼠标指到别的行就换回底色
     @State private var pointed: Int?   // 指针停在哪一行：本来就看得见，不滚动
     @State private var monitor: Any?
     @AccessibilityFocusState private var spoken: Int?
 
     package var body: some View {
         let pinned = compact && LauncherDropdownLayout.pinned(options.map(\.value))
+        let rowsContent = VStack(alignment: .leading, spacing: compact ? 0 : LauncherDropdownLayout.rowSpacing) {
+            ForEach(Array(options.enumerated().prefix(options.count - (pinned ? 1 : 0))), id: \.offset) { index, option in
+                let apart = LauncherDropdownLayout.separated(option.value, at: index)
+                let mark = marks[option.value]
+                if let heading = mark?.heading, !heading.isEmpty, compact {
+                    if index > 0 { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1).frame(height: LauncherDropdownLayout.compactLine).accessibilityHidden(true) }
+                    HStack(spacing: LauncherTheme.Space.small) {
+                        if let icon = mark?.headingIcon { icon.frame(width: 14).accessibilityHidden(true) }
+                        Text(heading).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
+                    }
+                    .foregroundStyle(LauncherTheme.Colors.secondary).padding(.horizontal, LauncherTheme.Space.small)
+                    .frame(height: LauncherDropdownLayout.compactRow).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                } else if let heading = mark?.heading, !heading.isEmpty {
+                    Text(heading).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
+                        .padding(.horizontal, 12).frame(height: LauncherDropdownLayout.headingHeight - LauncherDropdownLayout.rowSpacing)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                row(option, index: index).id(index)
+                    .padding(.top, apart ? LauncherDropdownLayout.separatorSpace : 0)
+                    .overlay(alignment: .top) {
+                        if apart {
+                            Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
+                                .offset(y: (LauncherDropdownLayout.separatorSpace - LauncherDropdownLayout.rowSpacing) / 2).accessibilityHidden(true)
+                        }
+                    }
+            }
+        }
+        .padding(LauncherDropdownLayout.padding)
+        .padding(.trailing, scrollable ? LauncherDropdownLayout.scrollbarGutter : 0)
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-            LauncherScroll {
-                VStack(alignment: .leading, spacing: compact ? 0 : LauncherDropdownLayout.rowSpacing) {
-                    ForEach(Array(options.enumerated().prefix(options.count - (pinned ? 1 : 0))), id: \.offset) { index, option in 
-                        let apart = LauncherDropdownLayout.separated(option.value, at: index)
-                        let mark = marks[option.value]
-                        if let heading = mark?.heading, !heading.isEmpty, compact {
-                            if index > 0 { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1).frame(height: LauncherDropdownLayout.compactLine).accessibilityHidden(true) }
-                            HStack(spacing: LauncherTheme.Space.small) {
-                                if let icon = mark?.headingIcon { icon.frame(width: 14).accessibilityHidden(true) }
-                                Text(heading).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
-                            }
-                            .foregroundStyle(LauncherTheme.Colors.secondary).padding(.horizontal, LauncherTheme.Space.small)
-                            .frame(height: LauncherDropdownLayout.compactRow).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                        } else if let heading = mark?.heading, !heading.isEmpty {
-                            Text(heading).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
-                                .padding(.horizontal, 12).frame(height: LauncherDropdownLayout.headingHeight - LauncherDropdownLayout.rowSpacing)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        row(option, index: index).id(index)
-                            .padding(.top, apart ? LauncherDropdownLayout.separatorSpace : 0)
-                            .overlay(alignment: .top) {
-                                if apart {
-                                    Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
-                                        .offset(y: (LauncherDropdownLayout.separatorSpace - LauncherDropdownLayout.rowSpacing) / 2).accessibilityHidden(true)
-                                }
-                            }
-                    }
-                }
-                .padding(LauncherDropdownLayout.padding)
+            if scrollable {
+                LauncherScroll(bar: true) { rowsContent }
+            } else {
+                rowsContent
             }
             if pinned, let last = options.last {
                 Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1).accessibilityHidden(true)
-                row(last, index: options.count - 1).padding(.horizontal, LauncherDropdownLayout.padding).frame(height: LauncherDropdownLayout.compactFoot - 1)
+                row(last, index: options.count - 1).padding(.horizontal, LauncherDropdownLayout.padding).frame(minHeight: LauncherDropdownLayout.compactFoot - 1)
             }
             }
             .onChange(of: highlighted) { index in if let index, index != pointed { proxy.scrollTo(index, anchor: .center) } }   // 居中：贴边会落在淡出里
@@ -278,34 +329,30 @@ package struct LauncherDropdownList: View {
     private func row(_ option: (value: String, label: String), index: Int) -> some View {
         let selected = option.value == selection
         return Button { choose(option.value) } label: {
-            Group { if compact { compactFace(option, selected: selected, lit: highlighted == index) } else {
+            Group { if compact { compactFace(option, selected: selected, lit: pointed == index || keyed && highlighted == index) } else {
             HStack(spacing: 8) {
                 if let artwork { artwork(option.value) }
                 else {
                     if let icon = marks[option.value]?.icon { icon.frame(width: 18).foregroundStyle(LauncherTheme.Colors.secondary).accessibilityHidden(true) }
                     VStack(alignment: .leading, spacing: 2) {
-                        (Text(option.label) + warning(option.value)).font(selected ? LauncherTheme.TypeStyle.detailStrong : LauncherTheme.TypeStyle.detail).lineLimit(1)
-                        if let detail = details[option.value] { Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        (Text(option.label) + warning(option.value)).font(selected ? LauncherTheme.TypeStyle.detailStrong : LauncherTheme.TypeStyle.detail).fixedSize(horizontal: false, vertical: true)
+                        if let detail = details[option.value] { Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
                 Spacer(minLength: 16)
-                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.cream)
+                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold))   // 跟字同色
                     .opacity(selected ? 1 : 0)
             }
             .foregroundStyle(LauncherTheme.Colors.text)
-            .padding(.horizontal, 12).frame(height: details.isEmpty ? LauncherDropdownLayout.rowHeight : LauncherDropdownLayout.tallRowHeight)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 12).padding(.vertical, LauncherTheme.Space.xSmall).frame(minHeight: !details.isEmpty ? LauncherDropdownLayout.tallRowHeight : artwork != nil ? LauncherDropdownLayout.artworkRowHeight : LauncherDropdownLayout.rowHeight)
             } }
-            .background(highlighted == index ? LauncherTheme.Colors.hover : (selected ? LauncherTheme.Colors.card : .clear),
-                        in: RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
-            .contentShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
         }
-        .controllerButtonStyle(.launcherSteady)
-        .controllerRingRadius(LauncherTheme.Radius.control)
+        .controllerButtonStyle(.launcherMenuRow(pointed: pointed == index && !keyed, keyed: keyed && highlighted == index))
         .disabled(disabledOptions.contains(option.value))
-        .opacity(disabledOptions.contains(option.value) ? 0.45 : 1)
         .onHover { inside in
-            pointed = inside ? index : nil
-            if inside { highlighted = index } else if highlighted == index { highlighted = nil }
+            if inside { pointed = index } else if pointed == index { pointed = nil }
+            if inside { highlighted = index; keyed = false } else if highlighted == index, !keyed { highlighted = nil }
         }
         .accessibilityLabel([option.label, marks[option.value]?.warning ?? "", marks[option.value]?.trailing ?? "", details[option.value] ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -319,13 +366,13 @@ package struct LauncherDropdownList: View {
         return HStack(spacing: 6) {
             Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).frame(width: 14).opacity(selected ? 1 : 0).accessibilityHidden(true)
             if let icon = mark?.icon { icon.frame(width: 14).accessibilityHidden(true) }
-            (Text(option.label) + warning(option.value)).lineLimit(1).truncationMode(.tail)
+            (Text(option.label) + warning(option.value)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: LauncherTheme.Space.small)
             if other { Image(systemName: "square.and.arrow.up").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary).accessibilityHidden(true) }
             else if let words = mark?.trailing { Text(words).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).fixedSize() }
         }
         .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.text)
-        .padding(.horizontal, LauncherTheme.Space.small).frame(height: LauncherDropdownLayout.compactRow)
+        .padding(.horizontal, LauncherTheme.Space.small).padding(.vertical, LauncherTheme.Space.xSmall).frame(minHeight: LauncherDropdownLayout.compactRow)
     }
 
     private func warning(_ value: String) -> Text {
@@ -337,8 +384,8 @@ package struct LauncherDropdownList: View {
         stopKeys()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             switch event.keyCode {
-            case 125: highlighted = LauncherDropdownLayout.step(from: highlighted, by: 1, count: options.count)
-            case 126: highlighted = LauncherDropdownLayout.step(from: highlighted, by: -1, count: options.count)
+            case 125: keyed = true; highlighted = LauncherDropdownLayout.step(from: highlighted, by: 1, count: options.count)
+            case 126: keyed = true; highlighted = LauncherDropdownLayout.step(from: highlighted, by: -1, count: options.count)
             case 36, 76, 49: if let i = highlighted, options.indices.contains(i), !disabledOptions.contains(options[i].value) { choose(options[i].value) }
             case 53: close()
             case 48: close(); return event
@@ -413,7 +460,7 @@ package struct LauncherDropdown: View {
 
     /// 一页下拉共用的宽度：照最长的选项（容许它缩小一点），最小 160、最大整栏宽，换选项或换页都不变宽窄
     package static func pageWidth(_ labels: [String]) -> CGFloat {
-        guard let face = Typography.manropeFont(size: 13, weight: .semibold) else { return LauncherTheme.Metrics.choiceMinWidth }
+        guard let face = Typography.manropeFont(size: LauncherTextSize.current.text(13), weight: .semibold) else { return LauncherTheme.Metrics.choiceMinWidth }
         let text = labels.map { CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: $0, attributes: [.font: face])), nil, nil, nil)) }.max() ?? 0
         return min(max(LauncherTheme.Metrics.choiceMinWidth, ceil(text * LauncherControl.minimumLabelScale) + 2 * LauncherTheme.Space.large + LauncherTheme.Space.small + 12), LauncherControl.width)
     }
@@ -430,18 +477,24 @@ package struct LauncherDropdown: View {
                 .minimumScaleFactor(width == nil ? 1 : 0.85)
                 .fixedSize(horizontal: !fill && width == nil, vertical: false)
                 .frame(maxWidth: fill || width != nil ? .infinity : nil, alignment: .leading)
+                .background { if fill || width != nil { cutTooltip(scale: width == nil ? 1 : 0.85, open: open) } }
             Image(systemName: "chevron.down").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).foregroundStyle(.secondary)
                 .frame(width: 10).rotationEffect(.degrees(open ? 180 : 0)).accessibilityHidden(true)
         }
         .padding(.horizontal, LauncherTheme.Space.large)
         .frame(width: width, height: LauncherControl.height)
         .frame(maxWidth: fill ? .infinity : nil)
-        .launcherGlass(open ? LauncherTheme.Colors.active : LauncherTheme.Colors.control, in: shape)
-        .overlay(shape.strokeBorder(open ? LauncherPalette.cream.opacity(0.4) : LauncherTheme.Colors.border))
+        .modifier(DropdownChrome(open: open, shape: shape))
         .foregroundStyle(LauncherTheme.Colors.text)
-        .modifier(DropdownFocusTooltip(text: title == nil ? current : "", open: open))   // 固定写字的按钮由外面给悬停提示
-        .launcherControlHover()
         .launcherMeasured(label: choiceLabel, room: LauncherControl.choiceWidth - LauncherControl.width + (width ?? LauncherControl.width))
+    }
+
+    /// 按钮上的字被截断才提示全文（自己取的设备名可以很长）；看得全就不重复一遍
+    private func cutTooltip(scale: CGFloat, open: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            LauncherScaledIdeal(scale: scale) { choiceLabel.lineLimit(1).fixedSize() }.hidden()
+            Color.clear.modifier(DropdownFocusTooltip(text: title ?? current, open: open))
+        }.accessibilityHidden(true)
     }
 
     fileprivate func accessible<V: View>(_ view: V) -> some View {
@@ -478,6 +531,15 @@ package struct LauncherDropdown: View {
         @Environment(\.isEnabled) private var enabled
         @Environment(\.launcherControlWidth) private var rowWidth
         @Environment(\.launcherChoiceWidth) private var choiceWidth
+        private var listWidth: CGFloat { LauncherDropdownLayout.width(labels: dropdown.options.map { LauncherDropdownLayout.label($0, dropdown.marks[$0.value]) } + dropdown.details.values, button: 0) }
+        private var fullHeight: CGFloat {
+            let extra = dropdown.artwork != nil ? 0 : LauncherDropdownLayout.wrapped(dropdown.options, details: dropdown.details, marks: dropdown.marks, width: listWidth)
+            return LauncherDropdownLayout.contentHeight(rows: dropdown.options.count, tall: !dropdown.details.isEmpty, artwork: dropdown.artwork != nil, separators: LauncherDropdownLayout.separators(dropdown.options.map(\.value)),
+                                                        headings: dropdown.marks.values.filter { !$0.heading.isEmpty }.count, extra: extra)
+        }
+        private var listHeight: CGFloat { min(fullHeight, LauncherDropdownLayout.maxHeight) }
+        private var scrollable: Bool { LauncherDropdownLayout.needsScroll(displayedHeight: listHeight, fullContentHeight: fullHeight) }
+        private var finalWidth: CGFloat { listWidth + (scrollable ? LauncherDropdownLayout.scrollbarGutter : 0) }
         var body: some View {
             dropdown.accessible(
                 Button { open.toggle() } label: { dropdown.face(open: open, rowWidth: rowWidth == nil ? nil : choiceWidth ?? rowWidth) }
@@ -485,15 +547,30 @@ package struct LauncherDropdown: View {
                     .dropdownRing(bare: dropdown.bare != nil)
                     .opacity(enabled ? 1 : 0.55)
                     .launcherPopover(isPresented: $open) {
-                        LauncherDropdownList(options: dropdown.options, selection: dropdown.selection, label: dropdown.label, artwork: dropdown.artwork, disabledOptions: dropdown.disabledOptions, details: dropdown.details, marks: dropdown.marks, compact: dropdown.compact,
+                        LauncherDropdownList(options: dropdown.options, selection: dropdown.selection, label: dropdown.label, artwork: dropdown.artwork, disabledOptions: dropdown.disabledOptions, details: dropdown.details, marks: dropdown.marks, compact: dropdown.compact, scrollable: scrollable,
                                              choose: { dropdown.choose($0); open = false }, close: { open = false })
-                            .frame(width: LauncherDropdownLayout.width(labels: dropdown.options.map { LauncherDropdownLayout.label($0, dropdown.marks[$0.value]) } + dropdown.details.values, button: 0),
-                                   height: min(LauncherDropdownLayout.contentHeight(rows: dropdown.options.count, tall: !dropdown.details.isEmpty, separators: LauncherDropdownLayout.separators(dropdown.options.map(\.value)), headings: dropdown.marks.values.filter { !$0.heading.isEmpty }.count), LauncherDropdownLayout.maxHeight))
+                            .frame(width: finalWidth, height: listHeight)
                             .preferredColorScheme(.dark)
                             .controllerBackAction("dropdown.pop.close") { open = false }
                     }
             )
         }
+    }
+}
+
+/// 下拉按钮的底：指到只换底色，打开时深一档直到收起；边一直是平常的淡边，亮框只留给手柄和键盘
+private struct DropdownChrome: ViewModifier {
+    let open: Bool
+    let shape: RoundedRectangle
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+    func body(content: Content) -> some View {
+        content
+            .launcherGlass(open ? LauncherTheme.Colors.active : hovered && enabled ? LauncherTheme.Colors.hover : LauncherTheme.Colors.control, in: shape)
+            .overlay(shape.strokeBorder(LauncherTheme.Colors.border))
+            .contentShape(shape)
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.14), value: hovered)
     }
 }
 
@@ -518,7 +595,7 @@ package extension View {
     func launcherPopoverEscape(_ close: @escaping () -> Void) -> some View { modifier(PopoverEscape(close: close)) }
 }
 
-/// 下拉按钮的提示：鼠标悬停或手柄/键盘导航停焦 0.5 秒后显示当前选中项（展开列表时收起）
+/// 下拉按钮的字被截断时的提示：鼠标悬停或手柄/键盘导航停焦 0.5 秒后显示全文（展开列表时收起）
 private struct DropdownFocusTooltip: ViewModifier {
     let text: String
     let open: Bool

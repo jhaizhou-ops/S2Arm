@@ -74,7 +74,7 @@ struct ComponentDownload: View {
             Label(loc.t("task.queued"), systemImage: "clock").font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(.secondary)
         } else {
             let again = check.action == "recheck", failed = model.componentFailure(kind, loc) != nil
-            let button = Button(loc.t(again ? "s2arm.env.action.recheck" : failed ? "fail.retry" : "s2arm.env.action.downloadMetal"), icon: again || failed ? "arrow.clockwise" : "arrow.down") { model.repair(check) }
+            let button = Button(loc.t(again ? "s2arm.env.action.recheck" : failed ? "fail.retry" : "s2arm.env.action.downloadMetal"), icon: again || failed ? LauncherIcon.retry : LauncherIcon.download) { model.repair(check) }
                 .controllerID("export.download." + check.id).disabled(model.checking)
             if compact { button.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)) } else { button.controllerButtonStyle(LauncherPrimaryButtonStyle()) }
         }

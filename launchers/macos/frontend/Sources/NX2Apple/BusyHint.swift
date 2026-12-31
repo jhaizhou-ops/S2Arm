@@ -66,19 +66,19 @@ extension S2ArmLauncherModel {
         func item(_ id: String, _ title: CardMenuRow.Title, _ symbol: String, _ show: Bool = true, danger: Bool = false) {
             if show { groups[groups.count - 1].append(CardMenuRow(id: id, kind: .item(danger: danger), title: title, symbol: symbol)) }
         }
-        item("relink", .shared("library.missing.relink"), "folder.badge.questionmark", game.location.state == "missing")
-        item("play", .mac("library.play"), "play", game.playable && reachable)
-        item("export", .mac("home.menu.export"), "shippingbox", reachable)
+        item("relink", .shared("library.missing.relink"), LauncherIcon.missingFile, game.location.state == "missing")
+        item("play", .mac("library.play"), LauncherIcon.play, game.playable && reachable)
+        item("export", .mac("home.menu.export"), LauncherIcon.pack, reachable)
         groups.append([])
-        item("launchSettings", .shared("library.menu.launchSettings"), "gearshape", reachable)
-        item("saves", .shared("game.saves"), "tray.full")
-        item("input", .mac("home.menu.input"), "gamecontroller")
+        item("launchSettings", .shared("library.menu.launchSettings"), LauncherIcon.settings, reachable)
+        item("saves", .shared("game.saves"), LauncherIcon.saves)
+        item("input", .mac("home.menu.input"), LauncherIcon.controller)
         groups.append([])
-        item("reveal", .shared("library.menu.reveal"), "folder", reachable && !game.location.path.isEmpty)
-        item("move", .shared("library.menu.move"), "arrow.up.right.square", reachable && game.location.state != "none")
-        item("clearCache", .mac("home.menu.clearCache"), "arrow.triangle.2.circlepath", reachable)
+        item("reveal", .shared("library.menu.reveal"), LauncherIcon.folder, reachable && !game.location.path.isEmpty)
+        item("move", .shared("library.menu.move"), LauncherIcon.moveFile, reachable && game.location.state != "none")
+        item("clearCache", .mac("home.menu.clearCache"), LauncherIcon.clearCache, reachable)
         groups.append([])
-        item("delete", .shared("game.delete"), "trash", danger: true)
+        item("delete", .shared("game.delete"), LauncherIcon.delete, danger: true)
         let filled = groups.filter { !$0.isEmpty }   // 整组都没有时，分隔线也不留
         return filled.enumerated().flatMap { i, rows in (i == 0 ? [] : [CardMenuRow(id: "divider.\(i)", kind: .divider)]) + rows }
     }

@@ -38,14 +38,21 @@ int main(int argc, char **argv) {
     check(s2a_hq_step(&s, 1 * S, false, false, true, true) == S2A_HQ_NONE, "平时按 A / B 不触发");
     // 「+」「-」同按（trigger 真、Home 假）也能弹
     check(s2a_hq_step(&s, 2 * S, true, false, false, false) == S2A_HQ_NONE && s2a_hq_step(&s, 4 * S, true, false, false, false) == S2A_HQ_OPEN, "+ - 同按 2 秒也弹");
+    // 短按：不到 2 秒松开那一帧算一次；按满 2 秒是退出确认、不算；确认开着时按下的不算；没按过不算
+    s2a_hq_tap_state t1 = {0};
+    check(!s2a_hq_tap(&t1, 1 * S, false, false) && !s2a_hq_tap(&t1, 2 * S, true, false) && !s2a_hq_tap(&t1, 3 * S, true, false), "短按：按着的时候不算");
+    check(s2a_hq_tap(&t1, 3 * S + S / 2, false, false) && !s2a_hq_tap(&t1, 3 * S + S / 2 + 1, false, false), "1.5 秒松开算一次、只算一次");
+    s2a_hq_tap(&t1, 5 * S, true, false); check(!s2a_hq_tap(&t1, 7 * S, false, false), "按满 2 秒不算短按");
+    s2a_hq_tap(&t1, 8 * S, true, true); check(!s2a_hq_tap(&t1, 8 * S + 1, false, false), "确认开着时按下的那一下不算");
     // 接线：front_mac.m 读 buttonHome、退出走 shutdown（同 ⌘Q）、确认期间不发布手柄输入
     FILE *f = fopen(argv[1], "rb"); if (!f) { perror(argv[1]); return 2; }
     fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f); char *t = malloc(n + 1); fread(t, 1, n, f); t[n] = 0; fclose(f);
     check(strstr(t, "pad.buttonHome") != NULL, "front_mac.m 读手柄 Home");
+    check(strstr(t, "lead.buttonHome.isPressed || primary_plus_minus, quit_open);") != NULL, "短按 Home 或 - + 开 / 关扫描面板");
     check(strstr(t, "s2a_hq_step(") != NULL, "front_mac.m 用 s2a_hq_step 决策");
     check(strstr(t, "case S2A_HQ_QUIT: [g_delegate shutdown]") != NULL, "A 退出走 shutdown（同 ⌘Q / 关窗）");
     // 本地多手柄（#282）后按槽位采样：确认条开着 = muted（手柄这一路看 pads_live，关了失焦暂停时失焦不静音手柄；键鼠 kbd_muted 照旧看焦点），各槽清零，再由同一处 publish_input 发出（旧 ABI 与 pad.c 两份状态都发 0），多手柄槽位也是 0
-    check(strstr(t, "BOOL overlayMuted = g_hq.open || cheats_own_input();") != NULL &&
+    check(strstr(t, "BOOL overlayMuted = g_hq.open || panel_owns_input();") != NULL &&
           strstr(t, "BOOL muted = !pads_live() || overlayMuted, kbd_muted = !focused || overlayMuted;") != NULL &&
           strstr(t, "memset(slot_buttons, 0, sizeof slot_buttons)") != NULL &&
           strstr(t, "publish_input(slot_buttons[0], slot_sticks[0]);") != NULL, "确认期间游戏不收手柄输入（旧 ABI、pad.c 与多手柄槽位都发 0）");
