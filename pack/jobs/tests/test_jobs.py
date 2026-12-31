@@ -2171,6 +2171,23 @@ class JobsTests(unittest.TestCase):
             self.assertEqual(seen, [stale])
             self.assertFalse(stale.exists())
 
+    def test_launch_while_other_game_moves(self):
+        """搬 A（library.move_game）时开 B。期望（手写）：B 不等 A 搬完，照常起局；A 自己起不了。搬家那组锁用另开的描述符拿着"""
+        import contextlib, filelock, sgrade
+        moving = "0100AAAAAAAAA000"
+        game = self.game(); other = self.game(tid=moving); self.catalogue([game, other]); self.fake_host(game["id"]); self.c.lock_wait = 1
+        with contextlib.ExitStack() as stack, patch.object(build, "runtime_manifest", return_value={"gameId": game["id"], "memoryRequirementsVersion": 2}), \
+             patch.object(self.c, "run") as run:
+            for name, shared in (("store-meta", False), ("execution", True), (sgrade.game_lock(moving), False), ("catalog", False)):
+                stack.enter_context(filelock.held(self.c.library / f".{name}.lock", wait_s=0, holder=dict(operation="moveGame", gameId=moving), shared=shared))
+            self.c.r["gameId"] = moving
+            with self.assertRaises(Failure):
+                build.launch(self.c)
+            run.assert_not_called()
+            self.c.r["gameId"] = game["id"]
+            self.assertEqual(build.launch(self.c), {"gameId": game["id"]})
+            run.assert_called_once()
+
     def test_launch_stamps_start_time_and_version_into_game_log(self):
         # 12-18 D-V4D3：旧局日志随新报修上传、分不出新旧。期望手写：宿主起来时本局日志第一行已是
         #   「[s2a] 本局开始 <本机时刻 带时区> · S2Arm <版本> · 程序号 <大写>」，宿主输出接在后面（c.run 追加写）

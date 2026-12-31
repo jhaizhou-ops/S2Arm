@@ -14,6 +14,7 @@
 from __future__ import annotations
 import os
 import shutil
+import time
 from pathlib import Path
 
 import layout
@@ -251,11 +252,77 @@ def _fingerprint(c, games):
     return dict(locations=locs, games=g_fp, shared=s_fp, sources=src_fp)
 
 
+class StoreSizes:
+    """记住每款直连缓存仓（direct_cache_dir 下的 store/）的合计，没变就不重新逐个文件量：一款能有十几万个文件，占了总览的大半时间，却只在出包时写。
+    仓里的条目按内容寻址，写法一律是临时件改名换入，增删都会改所在目录的修改时间：只核对各级目录（几百个，约 1 毫秒），不用各个写的地方来通知，
+    出包中断也不会记错。出包命中缓存时仓不变、只把条目克隆进这款的镜像（条目从独占变成克隆族里的一份），所以镜像那几级目录的修改时间一起核对。
+    记不准的（读不到、有硬链接或挂载点、目录刚改过）不记，照旧逐个量。saved=False（重新整理）：不看记着的，重新量、重新记"""
+    SETTLE_NS = 5 * 10**9   # 目录修改时间离现在这么近就先不记：有的盘时间只精确到秒级，同一刻后面再写的看不出来
+
+    def __init__(self, c, saved=True):
+        self.c, self.path, self.now = c, c.private / "storage-stores.json", {}
+        got = read(self.path, {})
+        self.disk = got if isinstance(got, dict) else {}
+        old = self.disk.get("stores") if saved and self.disk.get("library") == str(c.library) else None
+        self.old = old if isinstance(old, dict) else {}
+
+    def _image(self, gid):
+        d = layout.find_game(self.c, gid)
+        return [_mtime_ns(d / "image" / p) for p in ("", "mac", "mac/shaders", "mac/shaders/direct", "ios")] if d else None
+
+    def fill(self, gid, memo):
+        """量这款之前调：没变 → 把记着的合计放进 memo；变了 → 走一遍记下新的（读到的各项留在 memo，接着量不用再读盘）"""
+        from library import Summed, direct_cache_dir
+        store = os.fspath(direct_cache_dir(self.c, gid) / "store")
+        try:
+            row = self.old.get(gid)
+            if row and row["path"] == store and row["image"] == self._image(gid) and all(_mtime_ns(os.path.join(store, p)) == t for p, t in row["dirs"].items()):
+                memo[store] = Summed((int(row["bytes"]), {int(k): int(b) for k, b in row["clones"].items()}))
+                self.now[gid] = row
+                return
+        except (KeyError, TypeError, ValueError, AttributeError):   # 记的东西坏了：当没记过
+            pass
+        row = self._walk(store, gid, memo)
+        if row:
+            self.now[gid] = row
+
+    def _walk(self, store, gid, memo):
+        from library import _children, _node
+        top, image = _node(store), self._image(gid)
+        if top is None or top[3] != "d":
+            return None
+        total, clones, dirs, stack, sure = 0, {}, {}, [store], True
+        while stack:
+            folder = stack.pop()
+            dirs[os.path.relpath(folder, store)] = _mtime_ns(folder)   # 先记时间再读目录：读的时候又写进来的，下次对不上
+            for path, dev, _, kind, alloc, links, clone in _children(folder, memo):
+                if kind == "l":
+                    continue
+                sure = sure and dev == top[1] and (kind == "d" or links == 1)
+                if kind == "d":
+                    total += alloc
+                    stack.append(path)
+                elif clone and clone[2] >= 2 and 0 <= clone[0] <= alloc:   # 同 disk_bytes
+                    total += clone[0]
+                    clones[clone[1]] = max(clones.get(clone[1], 0), alloc - clone[0])
+                else:
+                    total += alloc
+        newest = max((t for t in [*dirs.values(), *(image or ())] if t is not None), default=0)
+        if not sure or None in dirs.values() or newest > time.time_ns() - self.SETTLE_NS:
+            return None
+        return dict(path=store, image=image, dirs=dirs, bytes=total, clones={str(k): b for k, b in clones.items()})   # 键用文字：和从 JSON 读回来的一样
+
+    def save(self):
+        new = dict(library=str(self.c.library), stores=self.now)
+        if new != self.disk:
+            atomic(self.path, new)
+
+
 def overview(c):
     """各存放位置的卷总量 / 剩余与 S2Arm 在那里占的（各款四项 + temp/ + sources/），公共件各占多少，每款 sizes。
     各款大小和游戏清单同一份（game.json 的 sizes，for_catalog）、同一种量法（measure：每款各自去重，同 refresh），两边数字才对得上；
     跨款共用的块只在位置合计（used）里去重一次。先发一条上次记下的公共件与合计（storage 事件的 last），再一款一款现量，量完一款发一条
-    （storage 事件的 game），公共件与合计最后随结果给；quick=True 且目录指纹与上次一致、所有在库款都已量过时直接返回快取（卷剩余仍现问系统）"""
+    （storage 事件的 game），公共件与合计最后随结果给；直连缓存仓没变的用记着的合计（StoreSizes），不带 quick（重新整理）时全部重量；quick=True 且目录指纹与上次一致、所有在库款都已量过时直接返回快取（卷剩余仍现问系统）"""
     from library import game_custom
     c.require_library()
     c.begin("统计游戏库占用的空间")
@@ -277,6 +344,7 @@ def overview(c):
         c.emit("storage", index=len(games), count=len(games), transient=True, last=dict(locations=locs, shared=shared))
         return dict(locations=locs, shared=shared, games=rows)
     c.emit("storage", index=0, count=len(games), transient=True, last=dict(locations=_location_rows(c, last.get("used", {})), shared=last.get("shared", [])))
+    stores = StoreSizes(c, saved=c.r.get("quick") is True)
     state, real = {}, {}   # 各款与公共件同一份去重状态：位置合计 + 公共件加起来就是盘上真占的（体系文档 K）；real = {游戏号: (合计里占的, 这款自己的四类和)}
     for i, g in enumerate(games, 1):
         c.check()
@@ -284,12 +352,14 @@ def overview(c):
         if layout.state(c, gid)[0] == "ok":
             while True:
                 before, memo = layout.read_sizes(c, gid), {}
+                stores.fill(gid, memo)
                 sizes = measure(c, gid, games, memo=memo)
                 if layout.read_sizes(c, gid) == before:   # 量的时候这款刚被释放空间 / 出包写过新数字：量到的是旧样子，重量这一款，不盖掉它
                     break
             layout.write_sizes(c, gid, sizes)
             real[gid] = (sum(categories(c, gid, layout.find_game(c, gid), state=state, memo=memo).values()), sum(sizes["categories"].values()))
         c.emit("storage", index=i, count=len(games), transient=True, game=row(g))
+    stores.save()
     shared, under = [], {}
     paths = _shared_paths(c)
     paths.update(_shared_paths_060(c, games, paths))

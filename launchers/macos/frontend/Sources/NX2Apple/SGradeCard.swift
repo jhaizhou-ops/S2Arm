@@ -212,7 +212,8 @@ struct SGradeCardView: View {
         }
     }
 
-    private static let chipWidth: CGFloat = 156, chipHeight: CGFloat = 63
+    private static let chipWidth: CGFloat = 156
+    private static var chipHeight: CGFloat { LauncherTextSize.current.box(63, lines: 2) }
     private func hitChipView(_ chip: HitChip) -> some View {
         HStack(spacing: LauncherTheme.Space.medium) {   // 图标对着名字加状态上下居中；状态对齐名字
             Image(systemName: chip.symbol).symbolRenderingMode(.monochrome).font(.system(size: LauncherTheme.IconSize.button)).foregroundStyle(Self.gold)
@@ -297,7 +298,7 @@ struct SGradeHeading<Trailing: View>: View {
                     Spacer(minLength: LauncherTheme.Space.medium)
                     trailing
                 }
-                .frame(height: 22)
+                .frame(height: LauncherTextSize.current.box(22))
                 if !note.isEmpty {
                     HStack(spacing: LauncherTheme.Space.small) {
                         Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
@@ -327,17 +328,26 @@ struct SGradeGroupCard<Content: View>: View {
     /// 金色 S（缺省读 App 资源；单测传仓库里的原图）
     var sImage: NSImage = SGradeCardView.sGold
     init(_ title: String, note: String, sImage: NSImage = SGradeCardView.sGold, @ViewBuilder _ content: () -> Content) { self.title = title; self.note = note; self.sImage = sImage; self.content = content() }
-    typealias G = SGradeCardView
+    private static var mark: CGFloat { LauncherTheme.Space.section }
+    private static var label: CGFloat { LauncherTheme.Metrics.groupLabelWidth }
+    /// 和下面的分组同一种两栏：框往左右各伸出一个内距，标题、行、右边的控件才和别的组上下对齐
     var body: some View {
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-            SGradeHeading(title, note: note, sImage: sImage) { EmptyView() }
-            SGradeLine()
-            VStack(spacing: 0) { content }.launcherList()
-                .padding(.vertical, -LauncherTheme.Space.medium)   // 首尾两行自己的上下内距不叠在卡片的内边上
-                .padding(.leading, SGradeHeadingMetrics.indent)
+        HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.section) {
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+                HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.small) {
+                    Image(nsImage: sImage).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: Self.mark, height: Self.mark)
+                        .shadow(color: SGradeCardView.gold.opacity(0.5), radius: 10).alignmentGuide(.launcherGroupLine) { $0[VerticalAlignment.center] }
+                    LauncherGroupTitle(title, tint: LauncherPalette.goldSheen).environment(\.launcherGroupLabelWidth, Self.label - Self.mark - LauncherTheme.Space.small)
+                }
+                LauncherBadge.beta(SGradeCardView.gold, border: SGradeCardView.gold.opacity(0.55))
+                Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+            }
+            .frame(width: Self.label, alignment: .leading)
+            VStack(spacing: 0) { content }.frame(maxWidth: .infinity).launcherList().environment(\.launcherGroupLabelWidth, Self.label)
         }
-        .padding(.horizontal, LauncherTheme.Space.xLarge).padding(.vertical, LauncherTheme.Space.large)
+        .padding(.horizontal, LauncherTheme.Space.xLarge).padding(.vertical, LauncherTheme.Space.small)
         .sgradeSurface()
+        .padding(.horizontal, -LauncherTheme.Space.xLarge)
         .accessibilityElement(children: .contain).accessibilityIdentifier("launch.sgrade")
     }
 }
@@ -367,7 +377,7 @@ private struct SGradeRowText: View {
     let title: String, note: String
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-            Text(title).font(LauncherTheme.TypeStyle.section)
+            Text(title).font(LauncherTheme.TypeStyle.section).launcherGroupLine()
             if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -112,8 +112,9 @@ struct UpdatePopupView: View {
             Image(nsImage: BrandArt.mark).resizable().interpolation(.high).scaledToFit().frame(width: Self.iconSide, height: Self.iconSide).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: LauncherTheme.Space.medium) {
-                    Text(title).font(LauncherTheme.TypeStyle.panelTitle).launcherWrap().accessibilityAddTraits(.isHeader)
-                    mark()
+                    Group { if link { Text(title).fixedSize() } else { Text(title).launcherWrap() } }   // 有完整日志链接时标题只是名字和版本号，不折行
+                        .font(LauncherTheme.TypeStyle.panelTitle).accessibilityAddTraits(.isHeader)
+                    mark().fixedSize()
                     Spacer(minLength: 0)
                     if link { fullLogLink.fixedSize() }
                 }
@@ -223,10 +224,10 @@ struct UpdatePopupView: View {
     private var gateFooter: some View {
         LauncherSheetFooter {
             Spacer()
-            Button(t("update.gate.confirm.restart"), icon: "arrow.clockwise") { model.restartToUpdate(confirmed: true) }
+            Button(t("update.gate.confirm.restart"), icon: LauncherIcon.restart) { model.restartToUpdate(confirmed: true) }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))   // 会退出正在玩的游戏：和「先不重启」分得开
                 .accessibilityIdentifier("update.gate.restart").controllerID("update.gate.restart")
-            Button(loc.t("update.gate.notNow"), icon: "clock") { model.updateGate = nil }
+            Button(loc.t("update.gate.notNow"), icon: LauncherIcon.close) { model.updateGate = nil }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("update.gate.cancel").controllerID("update.gate.cancel").controllerShortcut(.back).controllerPreferredFocus(true)
@@ -245,11 +246,11 @@ struct UpdatePopupView: View {
                 }
             }
             if failed {   // 自动下不下来时的另一条路
-                Button(t("update.download_page"), icon: "arrow.up.right.square") { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) }
+                Button(t("update.download_page"), icon: LauncherIcon.externalLink) { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("update.popup.page").controllerShortcut(.secondary)
             }
             Spacer(minLength: LauncherTheme.Space.medium)
-            Button(t(actions.secondary), icon: "clock") { model.closeUpdatePopup() }
+            Button(t(actions.secondary), icon: LauncherIcon.close) { model.closeUpdatePopup() }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle())
                 .keyboardShortcut(.cancelAction).controllerID("update.popup.later").controllerShortcut(.back)
             Button {
@@ -260,7 +261,7 @@ struct UpdatePopupView: View {
                     if !actions.primaryEnabled {
                         LauncherSpinner().accessibilityHidden(true)
                     } else {
-                        Image(systemName: model.updateState == .ready ? "arrow.clockwise" : "arrow.down").accessibilityHidden(true)
+                        Image(systemName: model.updateState == .ready ? LauncherIcon.restart : LauncherIcon.update).accessibilityHidden(true)
                     }
                     Text(t(actions.primary))
                 }

@@ -27,11 +27,14 @@ import LauncherPadBridge
 
     /// run.sh --size 给的窗口大小
     static let tourSize: CGSize? = { let n = (ProcessInfo.processInfo.environment["S2A_DEMO_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }; return n.count == 2 ? CGSize(width: n[0], height: n[1]) : nil }()
+    static let automated = ["--flows", "--tour", "--walk"].contains(CommandLine.arguments.dropFirst().first)
+    private static let windowFrameKey = "demo.windowFrame"
     private(set) var window: NSWindow?
     private(set) var model: S2ArmLauncherModel!
     private(set) var runner: DemoRunner!
     var picks = Picks()
     private var filled: [NSTextField] = []   // 留着引用：只记地址的话，下一个弹窗的栏位可能刚好用到同一个地址
+    private var frameObservers: [NSObjectProtocol] = []
     private var round = 0
 
     /// 选文件时自动带入哪几个
@@ -53,6 +56,9 @@ import LauncherPadBridge
 
     private func build(_ s: Scenario, _ mine: Int) async throws {
         let frame = window?.frame
+        InGameDemo.shared.dismiss()
+        for token in frameObservers { NotificationCenter.default.removeObserver(token) }
+        frameObservers = []
         if let old = window {
             model.closeAppleLogin(); model.stop(); model.stopPhone()
             for sheet in old.sheets { old.endSheet(sheet) }
@@ -82,7 +88,10 @@ import LauncherPadBridge
         w.appearance = NSAppearance(named: .darkAqua)
         w.contentView = NSHostingView(rootView: LauncherView(model: m, brand: "S2Arm Demo").environmentObject(Localizer(lang)).environment(\.colorScheme, .dark))
         window = w
-        if let frame { w.setFrame(frame, display: false) } else { w.setContentSize(Self.tourSize ?? size.size); placeFirst(w) }
+        if let frame { w.setFrame(frame, display: false) }
+        else if let restored = restoredWindowFrame() { w.setFrame(restored, display: false) }
+        else { w.setContentSize(Self.tourSize ?? size.size); placeFirst(w) }
+        watchFrame(w)
         w.makeKeyAndOrderFront(nil)
         func check() throws { if mine != round { throw Superseded() } }
         try await until("读游戏库") { m.libraryLoaded && !m.loading }; try check()
@@ -220,5 +229,38 @@ import LauncherPadBridge
     private func placeFirst(_ w: NSWindow) {
         guard let v = NSScreen.main?.visibleFrame else { return }
         w.setFrameOrigin(NSPoint(x: min(v.minX + Console.width + 24, max(v.minX, v.maxX - w.frame.width)), y: v.maxY - w.frame.height - 12))
+    }
+
+    func saveWindowFrame() {
+        guard !Self.automated, Self.tourSize == nil, let w = window, w.isVisible, !w.styleMask.contains(.fullScreen) else { return }
+        UserDefaults.standard.set(NSStringFromRect(w.frame), forKey: Self.windowFrameKey)
+        UserDefaults.standard.synchronize()
+    }
+
+    private func watchFrame(_ w: NSWindow) {
+        guard !Self.automated, Self.tourSize == nil else { return }
+        let center = NotificationCenter.default
+        frameObservers = [NSWindow.didResizeNotification, NSWindow.didMoveNotification].map { name in
+            center.addObserver(forName: name, object: w, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveWindowFrame() }
+            }
+        }
+    }
+
+    /// 重开后保持上次关闭的窗口大小和位置；上次那块屏幕不在，或比默认窗口小时自动恢复默认大小
+    private func restoredWindowFrame() -> CGRect? {
+        guard !Self.automated, Self.tourSize == nil,
+              let text = UserDefaults.standard.string(forKey: Self.windowFrameKey) else { return nil }
+        let saved = NSRectFromString(text)
+        guard saved.width > 0, saved.height > 0 else { return nil }
+        let visibleFrames = NSScreen.screens.map(\.visibleFrame)
+        func overlap(_ screen: CGRect) -> CGFloat { let r = screen.intersection(saved); return r.isNull ? 0 : r.width * r.height }
+        guard let screen = visibleFrames.max(by: { overlap($0) < overlap($1) }), overlap(screen) > 0 else { return nil }
+        let width = min(saved.width, screen.width), height = min(saved.height, screen.height)
+        let minWidth = min(WindowSize.normal.size.width, screen.width)
+        let minHeight = min(WindowSize.normal.size.height, screen.height)
+        if width + 1 < minWidth || height + 1 < minHeight { return nil }
+        return CGRect(x: min(max(saved.minX, screen.minX), screen.maxX - width),
+                      y: min(max(saved.minY, screen.minY), screen.maxY - height), width: width, height: height)
     }
 }

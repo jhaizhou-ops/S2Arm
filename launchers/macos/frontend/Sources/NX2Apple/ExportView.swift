@@ -51,12 +51,14 @@ struct ExportView: View {
         if let offer = game.downstream, let choice = offer.choice {
             let lang = loc.lang.sharedCode
             let current = choice.isEmpty ? (offer.text(lang)?.original ?? "") : offer.name
-            CardGroup(BackendText.launcherText("export.downstream.group", language: lang), footnote: BackendText.launcherText("export.downstream.note", language: lang)) {
-                CardRow(current) {
-                    Button(BackendText.launcherText("export.downstream.change", language: lang), icon: "pencil") { model.downstreamPromptFor = game.id }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy).controllerID("export.downstream.change")
+            LauncherGroups {
+                CardGroup(BackendText.launcherText("export.downstream.group", language: lang), footnote: BackendText.launcherText("export.downstream.note", language: lang)) {
+                    CardRow(current) {
+                        Button(BackendText.launcherText("export.downstream.change", language: lang), icon: "pencil") { model.downstreamPromptFor = game.id }
+                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy).controllerID("export.downstream.change")
+                    }
+                    .accessibilityIdentifier("export.downstream")
                 }
-                .accessibilityIdentifier("export.downstream")
             }
         }
     }
@@ -192,7 +194,7 @@ struct ExportView: View {
                     Group {
                         if platform == .android { AndroidGlyph() } else if platform == .tvos { AppleTVGlyph(width: LauncherTheme.IconSize.large) } else { Image(systemName: platform.symbol).font(.system(size: LauncherTheme.Metrics.statusIcon, weight: .light)) }
                     }
-                        .foregroundStyle(on ? LauncherPalette.cream : lit ? .secondary : LauncherTheme.Colors.tertiary)
+                        .foregroundStyle(on ? LauncherTheme.Colors.text : lit ? .secondary : LauncherTheme.Colors.tertiary)
                         .frame(height: 24)
                     Spacer()
                     if platform == .android && open {   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用）；各语言都写「Beta」；放在勾选框旁边，平台名不被挤断行

@@ -43,7 +43,7 @@ struct AppleLoginSheet: View {
                     } else if let prompt = model.appleLoginPrompt { codeForm(prompt) } else { signInForm }
                 }
             }
-            LauncherSheetFooter {
+            LauncherSheetFooter(lead: {
                 if working {
                     LauncherSpinner()
                     Text(lx(loc, "working")).font(LauncherTheme.TypeStyle.detail).launcherProcessing()
@@ -52,21 +52,22 @@ struct AppleLoginSheet: View {
                         CopyReportButton(model: model, gameID: nil, operations: ["appleLogin"], fallback: failure?.text ?? "").launcherTooltip(loc.reportHint)
                     } else { LauncherSheetNote(lx(loc, "privacy")) }
                 }
+            }) {
                 Spacer()
                 if isDone {   // 登录成功页发现登错了号：就地回到输入页换一个，不用先关掉再去设置里找
-                    Button(loc.t("login.switch"), icon: "arrow.left.arrow.right") { model.switchAppleLogin() }
+                    Button(loc.t("login.switch"), icon: LauncherIcon.switchAccount) { model.switchAppleLogin() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("appleLogin.switch")
                 }
-                Button(isDone ? loc.t("action.close") : lx(loc, "cancel"), icon: "xmark") { model.closeAppleLogin() }
+                Button(isDone ? loc.t("action.close") : lx(loc, "cancel"), icon: LauncherIcon.close) { model.closeAppleLogin() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
                     .controllerID("appleLogin.close")
                 if isCode {
-                    Button(lx(loc, "confirm"), icon: "checkmark") { submit(code) }
+                    Button(lx(loc, "confirm"), icon: LauncherIcon.done) { submit(code) }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                         .disabled(!waitingCode || code.filter(\.isNumber).count != 6).controllerID("appleLogin.confirm")
                 } else if !isDone {
                     // 倒数到了只是把数字拿掉，登录永远由玩家自己按。冷却中按了也不会送出，所以停用；被拒收后的 10 分钟只是建议，照样能按
-                    Button { signIn() } label: { countdown(lx(loc, "signIn"), "person.crop.circle", cooling ?? (refusedHere ? refusedLeft : nil)) }
+                    Button { signIn() } label: { countdown(lx(loc, "signIn"), LauncherIcon.appleLogin, cooling ?? (refusedHere ? refusedLeft : nil)) }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                         .disabled(working || cooling != nil || trimmedEmail.isEmpty || password.isEmpty)
                         .controllerID("appleLogin.signIn")

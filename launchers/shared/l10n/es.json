@@ -1221,7 +1221,7 @@
   "export.sgrade.mod.import": "Importar…",
   "export.sgrade.hit.version": "Estos parches coinciden con la versión {0} de tu juego. Cada uno se verifica byte a byte antes de añadirse; los que no coinciden se omiten.",
   "export.sgrade.hit.note": "Los parches que bloquean o cierran el juego se desactivan solos. Puedes reactivarlos en los ajustes de inicio.",
-  "launch.sgrade.note": "Los parches que bloquean o cierran el juego se desactivan solos. Puedes reactivarlos aquí",
+  "launch.sgrade.note": "Se desactivan solos si el juego se cierra o se bloquea. Puedes reactivarlos",
   "export.sgrade.toggle": "Añadir al compilar",
   "export.sgrade.off": "Esta compilación no incluirá parches de la comunidad ni trucos; el juego se ejecutará con su resolución y velocidad de fotogramas nativas. Márcalo de nuevo para añadirlos la próxima vez.",
   "sgrade.result.title": "Resultado de los parches",
@@ -4908,6 +4908,17 @@
   "存档没有恢复成功": "La partida no se restauró",
   "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。": "Esta copia solo se puede restaurar en el dispositivo de origen. Elige otra copia, o elige ese dispositivo y vuelve a restaurar.",
   "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。": "No abras todavía este juego en el dispositivo. Vuelve a conectarlo, mantenlo desbloqueado y restaura de nuevo.",
-  "设备上的存档没有变：重新连上、保持解锁，再恢复一次。": "La partida del dispositivo no ha cambiado. Vuelve a conectarlo, mantenlo desbloqueado y restaura de nuevo."
+  "设备上的存档没有变：重新连上、保持解锁，再恢复一次。": "La partida del dispositivo no ha cambiado. Vuelve a conectarlo, mantenlo desbloqueado y restaura de nuevo.",
+  "删除玩家存档": "Eliminando partidas del jugador",
+  "玩家标识无效，无法删除存档。": "ID de jugador no válido. No se pudieron eliminar las partidas.",
+  "删除玩家存档时遇到问题：{0}": "Problema al eliminar las partidas del jugador: {0}",
+  "删除玩家存档失败。请检查目录、权限和存档完整性后重试。": "No se pudieron eliminar las partidas del jugador. Comprueba el directorio, los permisos y la integridad de las partidas e inténtalo de nuevo.",
+  "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。": "El primer jugador también usa este ID de partida, por lo que no es seguro eliminarla. Comprueba primero a quién pertenece.",
+  "玩家存档删除未完成：已改动的部分可按事务记录恢复，请检查存档目录权限与磁盘空间后重试。": "La eliminación de partidas del jugador no ha terminado: los cambios parciales pueden recuperarse con el registro de transacción. Comprueba los permisos de la carpeta y el espacio en disco, y vuelve a intentarlo.",
+  "无法删除第一位玩家或默认用户的存档，请重新选择要移除的其他玩家。": "No se pueden eliminar las partidas del primer jugador ni del usuario predeterminado. Elige otro jugador para eliminar.",
+  "首位玩家也共用同一存档标识，未删除任何存档；请先在存档页核对归属再操作。": "El primer jugador comparte este ID de partida, por lo que no se eliminó ninguna partida. Comprueba primero la pertenencia en la página de Partidas guardadas.",
+  "删除玩家存档失败": "Error al eliminar partidas del jugador",
+  "玩家存档标识无效": "ID de partida de jugador no válido",
+  "玩家存档标识冲突": "Conflicto de ID de partida del jugador"
  }
 }

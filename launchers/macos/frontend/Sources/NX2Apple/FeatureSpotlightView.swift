@@ -99,7 +99,7 @@ struct FeatureSpotlightView: View {
                     LauncherHeadingLine {
                         Text(text(page["title"])).font(LauncherTheme.TypeStyle.page)
                     } subtitle: {
-                        if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary).launcherTooltip(String(kicker.characters)) }
+                        if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary) }
                     }
                     HStack(alignment: .top, spacing: LauncherTheme.Space.section) {
                         cell("feature.about", page["what"], page, "what"); cell("feature.usage", page["how"], page, "how"); cell("feature.location", page["where"], page, "where")
@@ -169,13 +169,13 @@ struct FeatureSpotlightView: View {
                 LauncherWebLink(t("feature.more"), url: link).padding(.leading, 12).accessibilityIdentifier("feature.more").controllerShortcut(.secondary)
             }
             Spacer()
-            Button(index == 0 ? t("feature.skip") : t("feature.back"), icon: index == 0 ? "xmark" : "chevron.left") {
+            Button(index == 0 ? t("feature.skip") : t("feature.back"), icon: index == 0 ? LauncherIcon.close : LauncherIcon.back) {
                 if index == 0 { model.closeUpdatePopup() } else { go(index - 1) }
             }
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.back)
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("feature.back")
             Button { if last { model.closeFeatureAndExport() } else { go(index + 1) } } label: {
-                Label(last ? loc.t("feature.export") : t("feature.next"), systemImage: last ? "square.and.arrow.up" : "chevron.right")
+                Label(last ? loc.t("feature.export") : t("feature.next"), systemImage: last ? LauncherIcon.pack : LauncherIcon.forward)
             }
             .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).accessibilityIdentifier("feature.next").controllerShortcut(.rightTrigger)
         }

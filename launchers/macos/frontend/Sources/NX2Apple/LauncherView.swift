@@ -89,34 +89,94 @@ struct LauncherView: View {
             .toggleStyle(PadToggleStyle(SwitchToggleStyle()))
     }
 
-    private var presentedContent: some View {
-        VStack(spacing: 0) {
-            topBar
-            if !showingHome { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
-            if let play = model.playSession, !model.playHidden {   // 一局：盖在别的页上面，收起或关掉后露出下面那页
-                PlaySessionView(model: model, covers: covers, session: play, uiLanguage: uiLanguage)
-            } else if model.tasksOpen {
-                TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if model.batchShown {
-                BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
-            } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
-                ExportView(model: model, covers: covers, game: game)
-            } else {
-                libraryPage
-                    .overlay {
-                        if dropTargeted {
-                            RoundedRectangle(cornerRadius: LauncherTheme.Radius.large).strokeBorder(LauncherTheme.Colors.focus, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                                .padding(16).allowsHitTesting(false)
-                        }
-                    }
-                    .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-                        Self.fileURLs(providers) { urls in
-                            // 拖进来的是 prod.keys 就当密钥放，别当游戏报错
-                            if urls.count == 1, urls[0].pathExtension.lowercased() == "keys" { model.importKeys(urls[0]) } else { model.importGames(urls, partialResults: true) }
-                        }
-                        return true
-                    }
+    private enum PageRoute: Equatable {
+        case play(String)
+        case tasks
+        case batch
+        case export(String)
+        case loading
+        case welcome
+        case home
+    }
+
+    private var activeRoute: PageRoute {
+        if let play = model.playSession, !model.playHidden { return .play(play.gameID ?? play.name) }
+        if model.tasksOpen { return .tasks }
+        if model.batchShown { return .batch }
+        if let id = model.exportFor, model.games.contains(where: { $0.id == id }) { return .export(id) }
+        if model.games.isEmpty && !model.libraryLoaded { return .loading }
+        if model.showsWelcome { return .welcome }
+        return .home
+    }
+
+    private var pageMotionStill: Bool { reduceMotion || LauncherMotion.still }
+    private var pageAnimation: Animation? { pageMotionStill ? nil : .easeInOut(duration: 0.28) }
+    private var pageTransition: AnyTransition {
+        pageMotionStill ? .identity : .opacity.combined(with: .scale(scale: 0.988, anchor: .center))
+    }
+
+    private func libraryDrop<Content: View>(_ content: Content) -> some View {
+        content
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: LauncherTheme.Radius.large).strokeBorder(LauncherTheme.Colors.focus, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        .padding(16).allowsHitTesting(false)
+                }
             }
+            .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
+                Self.fileURLs(providers) { urls in
+                    // 拖进来的是 prod.keys 就当密钥放，别当游戏报错
+                    if urls.count == 1, urls[0].pathExtension.lowercased() == "keys" { model.importKeys(urls[0]) } else { model.importGames(urls, partialResults: true) }
+                }
+                return true
+            }
+    }
+
+    private var presentedContent: some View {
+        let route = activeRoute
+        return VStack(spacing: 0) {
+            topBar
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(LauncherTheme.Colors.border)
+                        .frame(height: 1)
+                        .opacity(showingHome ? 0 : 1)
+                        .animation(pageAnimation, value: showingHome)
+                        .allowsHitTesting(false)
+                }
+            ZStack {
+                if let play = model.playSession, !model.playHidden {   // 一局：盖在别的页上面，收起或关掉后露出下面那页
+                    PlaySessionView(model: model, covers: covers, session: play, uiLanguage: uiLanguage)
+                        .transition(pageTransition)
+                        .zIndex(2)
+                } else if model.tasksOpen {
+                    TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if model.batchShown {
+                    BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
+                    ExportView(model: model, covers: covers, game: game)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if model.games.isEmpty && !model.libraryLoaded {
+                    libraryDrop(loadingLibrary)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else if model.showsWelcome {
+                    libraryDrop(emptyLibrary)
+                        .transition(pageTransition)
+                        .zIndex(1)
+                } else {
+                    libraryDrop(GeometryReader { geometry in homeLibrary(size: geometry.size) })
+                        .transition(pageTransition)
+                        .zIndex(0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(pageAnimation, value: route)
         }
         .overlay(alignment: .topTrailing) { toasts }
         .animation(.easeOut(duration: 0.2), value: model.updateState)
@@ -127,11 +187,8 @@ struct LauncherView: View {
         .launcherDropdownHost()
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            if showingHome {   // 清晰的封面只给首页；别的整页（手机作业也是）用柔光，字才看得清
-                HomeBackdrop(game: homeSelected, covers: covers, fetching: model.fetchingArtwork).ignoresSafeArea()
-            } else {
-                LauncherWindowMaterial(); DriftingGlow.quiet.ignoresSafeArea()
-            }
+            // 整窗常驻同一套背景栈：首页清晰封面与非首页柔光/光尘平滑互溶，不再整棵卸载重建导致一闪直切
+            HomeBackdrop(game: homeSelected, covers: covers, fetching: model.fetchingArtwork, softened: !showingHome).ignoresSafeArea()
         }
         .background(LauncherWindowChrome())
         .background(LauncherPadHost(navigation: navigation, update: configurePadNavigation))
@@ -434,7 +491,7 @@ struct LauncherView: View {
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
-            .lineLimit(1).fixedSize().textSelection(.enabled).launcherTooltip(Self.displayVersion, placement: .below).accessibilityIdentifier("topbar.version")
+            .lineLimit(1).fixedSize().textSelection(.enabled).accessibilityIdentifier("topbar.version")
     }
     /// 非首页（出包页、批量出包、游玩/作业进度与结果页）的柔光取自正在处理的那款游戏；其余取首页选中的那款。
     private var backdropGame: GameSummary? {
@@ -455,7 +512,7 @@ struct LauncherView: View {
     private var topBarRow: some View {
         HStack(spacing: 12) {
             // 点品牌字标回欢迎页（社区贡献者补丁 #2）
-            HStack(alignment: .center, spacing: LauncherTheme.Space.small) {
+            HStack(alignment: .center, spacing: LauncherTheme.Space.medium) {
                 Button { installFor = nil; model.goToLibrary(); model.welcomeHome = true } label: {
                     // 字标 957×247，左边 247×247 是 S 图标：右侧按钮太宽（法语窄窗口）时只留图标，不被挤到红绿灯上
                     ViewThatFits(in: .horizontal) {
@@ -463,7 +520,7 @@ struct LauncherView: View {
                         wordmark.frame(width: 28, alignment: .leading).clipped()
                     }
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: 2).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
+                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: LauncherTheme.Focus.plainPaddingY).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
                 // 窄窗口先收版本号、再收致谢名单，不压右侧按钮
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: LauncherTheme.Space.small) { version; credits }
@@ -496,7 +553,7 @@ struct LauncherView: View {
                 HStack(spacing: 4) {   // 圆图标都在这一组，排在最右；上面的胶囊一件作业一颗
                     TaskToolbarButton(model: model, title: loc.t("task.title"))   // 最左边，每一页都在
                     if !restartIsCapsule { updateButton }
-                    PlayerToolbarButton(loc: loc)   // 标题栏另起视图树，显式传入本地化对象。
+                    PlayerToolbarButton(loc: loc, playing: model.playBusy, deleteSaves: { player in _ = try await model.saveJob("saveDeletePlayer", gameID: "", extra: ["player": ["user": player.serviceUser, "name": player.name, "folder": player.folder]]) }, explainError: { model.explain($0) })   // 标题栏另起视图树，显式传入本地化对象。
                     ControllerToolbarButton(controller: model.controller, show: $showController,
                                             lang: loc.lang.code)
                     messagesButton
@@ -633,14 +690,14 @@ struct LauncherView: View {
             let title = txt("update.top.restart")
             Group {
                 if pillsCollapsed {
-                    Button { model.restartToUpdate() } label: { Image(systemName: "arrow.down.circle").modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
+                    Button { model.restartToUpdate() } label: { Image(systemName: LauncherIcon.restart).modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
                         .controllerButtonStyle(ConsoleIconButtonStyle(size: 36))
                 } else {
-                    Button { model.restartToUpdate() } label: { Label(title, systemImage: "arrow.clockwise") }
+                    Button { model.restartToUpdate() } label: { Label(title, systemImage: LauncherIcon.restart) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
                 }
             }
-            .launcherTooltip(title, placement: .below).accessibilityLabel(title).controllerID("top.update")
+            .launcherTooltip(pillsCollapsed ? title : "", placement: .below).accessibilityLabel(title).controllerID("top.update")
         case .ready:
             downloadIcon(1).foregroundStyle(LauncherTheme.Colors.text).frame(width: 40, height: 40)
                 .accessibilityHidden(true)
@@ -656,7 +713,7 @@ struct LauncherView: View {
 
     private func updateIndicator(_ title: String, dot: Color) -> some View {
         Button { model.showUpdatePopup() } label: {
-            Image(systemName: "arrow.down.circle").overlay(alignment: .topTrailing) {
+            Image(systemName: LauncherIcon.download).overlay(alignment: .topTrailing) {
                 Circle().fill(dot).frame(width: 5, height: 5).offset(x: 5, y: -3)
             }
         }
@@ -672,7 +729,7 @@ struct LauncherView: View {
     /// 下载中：箭头下面一条直的进度条，和别处的进度条同一个样子
     private func downloadIcon(_ fraction: Double?) -> some View {
         VStack(spacing: LauncherTheme.Space.xSmall) {
-            Image(systemName: "arrow.down").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
+            Image(systemName: LauncherIcon.download).font(.system(size: LauncherTheme.IconSize.toolbar, weight: .semibold))
             LauncherProgressBar(value: fraction).frame(width: LauncherTheme.IconSize.row)
         }
     }
@@ -743,7 +800,7 @@ struct LauncherView: View {
     /// 收起的一局：回到它的页面（写游戏名，和主槽那颗分得清）
     private var playPill: TopPill? {
         guard let play = model.playSession, model.playHidden else { return nil }
-        return TopPill(id: "top.playTask", look: .plain, symbol: "gamecontroller", title: TopPill.short(play.name), tip: loc.t("home.returnToGame") + " · " + play.name, lit: true) { model.playHidden = false }
+        return TopPill(id: "top.playTask", look: .plain, symbol: "gamecontroller", title: TopPill.short(play.name), tip: loc.t("home.returnToGame") + " · " + play.name) { model.playHidden = false }
     }
 
     /// The file URLs of a drop, delivered together on the main queue.
@@ -906,7 +963,7 @@ struct ToastCloseButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) { Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
-            .controllerButtonStyle(LauncherRowIconStyle(hoverFill: true)).controllerID(id).launcherTooltip(label).accessibilityLabel(label)
+            .controllerButtonStyle(LauncherRowIconStyle()).controllerID(id).launcherTooltip(label).accessibilityLabel(label)
     }
 }
 

@@ -44,6 +44,7 @@ struct DevCertDetailsSheet: View {
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("export.sign.close")
             }
         }
+        .launcherClickOutsideCloses { dismiss() }
         .launcherSheet(.form, height: nil)
         .sheet(item: $panel, onDismiss: { if loginAfter { loginAfter = false; onAppleLogin(); dismiss() } }) { p in
             Group {
@@ -134,7 +135,7 @@ struct DevCertDetailsSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(k).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Text(v.isEmpty ? "-" : v).font(LauncherTheme.TypeStyle.detailStrong).textSelection(.enabled)
-                .lineLimit(wraps ? nil : 1).truncationMode(.middle).launcherWrap().launcherTooltip(v)
+                .lineLimit(wraps ? nil : 1).truncationMode(.middle).launcherTooltipIfCut(wraps ? "" : v).launcherWrap()
         }
     }
 }
@@ -318,7 +319,7 @@ private struct CertFileStyle: ButtonStyle, PadRingShaped {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous), hot = hovered && enabled
         configuration.label
             .padding(.horizontal, LauncherTheme.Space.large)
-            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52)
+            .frame(maxWidth: .infinity, minHeight: LauncherTextSize.current.box(52, lines: 2), maxHeight: LauncherTextSize.current.box(52, lines: 2))
             .background(targeted || configuration.isPressed ? LauncherTheme.Colors.active : hot ? LauncherTheme.Colors.hover : LauncherTheme.Colors.card, in: shape)
             .overlay(shape.strokeBorder(targeted ? LauncherTheme.Colors.focus : empty ? LauncherTheme.Colors.borderStrong : LauncherTheme.Colors.border,
                                         style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: empty ? [7, 5] : [])))
@@ -372,7 +373,7 @@ struct DevCertChooseSheet: View {
             }
             LauncherSheetFooter {
                 Spacer()
-                Button(sx(loc, "choose.later"), icon: "clock") { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(sx(loc, "choose.later"), icon: LauncherIcon.close) { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
                 Button(sx(loc, "choose.use"), icon: "checkmark") { if current?.deviceListed == false { confirmUnlisted = true } else { use() } }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
@@ -419,7 +420,7 @@ private struct DevCertChoiceRow: View {
         let id = "export.sign.choose.row." + entry.entry
         Button(action: select) {
             HStack(spacing: 12) {
-                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: on ? LauncherIcon.radioOn : LauncherIcon.radioOff).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark)
                     .foregroundStyle(on ? LauncherPalette.cream : .secondary)
                     .launcherTooltip(entry.bundleId, placement: .above, shown: focused && !entry.bundleId.isEmpty, delay: 0.5)
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
@@ -460,7 +461,7 @@ struct DevCertFixActions: View {
                 .controllerButtonStyle(LauncherSecondaryButtonStyle())
                 .accessibilityIdentifier(idPrefix + ".copyRequest")
             }
-            Button(sx(loc, "useAppleId"), icon: "person.crop.circle") { onAppleLogin() }
+            Button(sx(loc, "useAppleId"), icon: LauncherIcon.appleLogin) { onAppleLogin() }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .accessibilityIdentifier(idPrefix + ".useAppleId")
         }

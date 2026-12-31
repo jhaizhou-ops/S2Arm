@@ -34,8 +34,8 @@ enum AddrShortBanner {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(LauncherPalette.warning).font(.system(size: LauncherTheme.IconSize.status))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(.white)
-                    Text(detail).font(.system(size: 12.5)).foregroundStyle(LauncherTheme.Colors.text).launcherWrap()
+                    Text(title).font(.system(size: LauncherTextSize.current.text(14), weight: .semibold)).foregroundStyle(.white)
+                    Text(detail).font(.system(size: LauncherTextSize.current.text(12.5))).foregroundStyle(LauncherTheme.Colors.text).launcherWrap()
                 }
             }
             .padding(16).frame(width: 560, alignment: .leading)

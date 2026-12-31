@@ -67,6 +67,9 @@ for path in sorted((H / "macos").glob("*.m")):
         fallbacks.setdefault(key, fb)
     for key, fb in re.findall(r'key:@"((?:cheats|common|mods)\.[^"\\]+)"\s+fallback:@"([^"\\]*)"', text):
         fallbacks.setdefault(key, fb)   # showError:key:fallback: 一类的写法，查找在函数里做
+for path in sorted((H / "launchers/macos/frontend/Sources/InGameUI").glob("*.swift")):   # 面板画面
+    for key, fb in re.findall(r'\b(?:t|text)\("([^"\\]+)",\s*"((?:[^"\\]|\\.)*)"', path.read_text(encoding='utf-8')):
+        fallbacks.setdefault(key, fb)
 drift = sorted(f'{k}：表 {tables["en"].get(k)!r} ≠ 面板兜底 {fb!r}' for k, fb in fallbacks.items()
                if k in PANEL_KEYS and tables["en"].get(k) != fb)
 ck('① 面板键的 en 值与面板代码里的英文兜底逐字一致（带包 / 不带包同一句）', not drift, ' | '.join(drift))
@@ -136,7 +139,7 @@ main.write_text(
 binary = tmp / "probe"
 compiled = subprocess.run(
     ["bash", "-c", 'source "$1/tools/toolchain.sh" > /dev/null && xcrun clang -fobjc-arc -O1 '
-     '-Iruntime/include -Iios -Imacos "$2" macos/cheat_panel.m ios/cheats_parse.m -o "$3" '
+     '-Iruntime/include -Iios -Imacos "$2" macos/ingame_panel.m macos/cheat_panel.m ios/cheats_parse.m -o "$3" '
      '-framework AppKit -framework Foundation', "_", str(H), str(main), str(binary)],
     cwd=str(H), capture_output=True)
 ck('④ 取表用的探针编得出（链生产的 macos/cheat_panel.m + ios/cheats_parse.m）', compiled.returncode == 0,

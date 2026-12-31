@@ -17,14 +17,12 @@ struct TopPill: Identifiable {
     let tip: String
     /// 进行中的胶囊画图标、不画转圈（手机整页作业）
     var steady = false
-    /// 图标用奶油色（收起的一局）
-    var lit = false
     var identifier: String?
     let action: () -> Void
     var moving: Bool { if case .running = look { return true }; return false }
 
     static let nameWidth: CGFloat = 150
-    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static var titleFont: NSFont { NSFont.systemFont(ofSize: LauncherTextSize.current.text(13), weight: .semibold) }
     private static func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: titleFont]).width }
 
     /// 胶囊在标题栏里没有宽度约束、不会自己省略：名字太长就在这里截，全名在提示里
@@ -87,12 +85,12 @@ struct TopPillButton: View {
         switch pill.look {
         case .running(let value):
             VStack(spacing: 3) {
-                icon.font(.system(size: LauncherTheme.IconSize.button, weight: .medium))
+                icon.font(.system(size: LauncherTheme.IconSize.toolbar, weight: .medium))
                 LauncherProgressBar(value: value).frame(width: LauncherTheme.IconSize.row)
             }
         case .done: icon.modifier(StatusDot(on: true, color: LauncherPalette.ready))
         case .failed: icon.modifier(StatusDot(on: true, color: LauncherPalette.danger))
-        case .plain: icon.foregroundStyle(pill.lit ? LauncherPalette.cream : LauncherTheme.Colors.text)
+        case .plain: icon.foregroundStyle(LauncherTheme.Colors.text)
         }
     }
 }

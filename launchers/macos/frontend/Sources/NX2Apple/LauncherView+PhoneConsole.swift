@@ -278,9 +278,9 @@ extension LauncherView {
                     model.consoleNextDevice.map { loc.t("console.progress.next").replacingOccurrences(of: "{0}", with: $0) }].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
             HStack(spacing: LauncherTheme.Space.small) {
-                Text(line).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherProcessing().launcherTooltip(line)
+                Text(line).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(line).launcherProcessing()
                 Spacer(minLength: LauncherTheme.Space.medium)
-                Button(sx("exportsheet.viewProgress"), icon: "arrow.right") { model.openTasks(task?.id) }
+                Button(sx("exportsheet.viewProgress"), icon: LauncherIcon.forward) { model.openTasks(task?.id) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.progress.open")
                 Button { if let task, task.action != .none { model.taskConfirm = task.id } else { model.stopUpdateSelected() } } label: { Label(sx("console.stop"), systemImage: "stop.fill") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, size: .compact)).controllerID("console.stop").accessibilityIdentifier("console.stop")
@@ -367,7 +367,7 @@ extension LauncherView {
                     consoleState(consoleAppText(app), symbol: fine ? "checkmark" : "exclamationmark.triangle", color: fine ? LauncherPalette.ready : LauncherPalette.warning).font(LauncherTheme.TypeStyle.captionStrong)
                     // 续签（0.6.4）= 这款再「推到 iPhone」一次：重签重装、资源只推变了的；打开这款的装机页看进度与结局（成功页 A / 失败页）
                     if let game {
-                        Button(sx("console.app.renew"), icon: "arrow.clockwise") { model.install(game, device: phone.device); model.openTasks(kind: .install, gameID: game.id) }
+                        Button(sx("console.app.renew"), icon: LauncherIcon.update) { model.install(game, device: phone.device); model.openTasks(kind: .install, gameID: game.id) }
                             .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.app.renew." + app.gameId)
                             .disabled(consoleOffline || model.phonePushing(game.id) || model.phoneQueued(game.id))
                             .accessibilityIdentifier("console.app.renew." + app.gameId)
@@ -412,7 +412,7 @@ extension LauncherView {
         let choosing = model.consoleChoosing == c.bundleId
         return Button { model.runConsoleAction(.chooseApp, device: phone.device, bundleId: c.bundleId, language: loc.lang.sharedCode) } label: {
             HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
-                Image(systemName: choosing ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: choosing ? LauncherIcon.radioOn : LauncherIcon.radioOff).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: LauncherTheme.IconSize.mark, height: LauncherTheme.IconSize.mark)
                     .foregroundStyle(choosing ? LauncherPalette.cream : .secondary)
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     Text(loc.t("console.choose." + c.source.rawValue)).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap()
@@ -480,7 +480,7 @@ extension LauncherView {
     @ViewBuilder func consoleGameTitle(_ game: GameSummary) -> some View {
         GameArtwork(covers: covers, cover: game.cover).frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small))
             .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.small).strokeBorder(LauncherTheme.Colors.border))
-        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.tail).launcherTooltip(game.name)
+        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(game.name)
         Spacer(minLength: 12)
     }
 
@@ -540,7 +540,7 @@ extension LauncherView {
                         LauncherInfoTip(text: [why.reason, why.next].filter { !$0.isEmpty }.joined(separator: "\n"), id: "console.game.failed." + id, content: LauncherTipContent(title: why.reason, lead: why.next))
                     }
                 }
-                Button(loc.t("console.game.open"), icon: "arrow.right") { model.openTasks(t.id) }
+                Button(loc.t("console.game.open"), icon: LauncherIcon.forward) { model.openTasks(t.id) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.game.open." + id)
                 Button(sx("export.fail.retry"), icon: "arrow.clockwise", action: retry)
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("console.game.retry." + id).disabled(offline)

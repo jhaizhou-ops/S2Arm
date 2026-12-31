@@ -22,6 +22,14 @@ package enum LauncherPalette {
     package static let goldDeep = Color(red: 0.86, green: 0.66, blue: 0.35)
     package static var goldSheen: LinearGradient { LinearGradient(colors: [goldLight, gold, goldDeep], startPoint: .leading, endPoint: .trailing) }
     package static let favorite = Color(red: 1, green: 0.43, blue: 0.51)
+    /// 无封面时的两层深蓝默认环境柔光
+    package static let ambientGlowTop = Color(red: 0.13, green: 0.21, blue: 0.38)
+    package static let ambientGlowBottom = Color(red: 0.08, green: 0.13, blue: 0.26)
+    /// 封面加载中的淡蓝斜向流光
+    package static let artworkSweep = Color(red: 0.55, green: 0.70, blue: 1)
+    /// 手柄 P1-P4 实体 LED 指示灯（亮 / 灭）
+    package static let playerLedOn = Color(red: 0x7b / 255, green: 0xe0 / 255, blue: 0x1e / 255)
+    package static let playerLedOff = Color(red: 0x5a / 255, green: 0x57 / 255, blue: 0x53 / 255)
 }
 
 /// 卡片行打头的图标（出包页「存放位置」、设备行、安装方式、证书……）：固定宽度的一列，图标在列里居中。
@@ -63,7 +71,7 @@ package struct LauncherRowIcon: View {
     package init(_ symbol: String, color: Color = LauncherTheme.Colors.secondary) { self.symbol = symbol; self.color = color }
     package var body: some View {
         Group {
-            if symbol == "appletv" { AppleTVGlyph(width: Self.width) } else if symbol == "android" { AndroidGlyph().frame(width: 18, height: 11) } else { Image(systemName: symbol).font(.system(size: 16, weight: .light)) }
+            if symbol == LauncherIcon.appleTV { AppleTVGlyph(width: Self.width) } else if symbol == "android" { AndroidGlyph().frame(width: 18, height: 11) } else if symbol == LauncherIcon.bluetooth { BluetoothGlyph(size: 16) } else { Image(systemName: symbol).font(.system(size: 16, weight: .light)) }
         }
             .foregroundStyle(color)
             .frame(width: Self.width, alignment: .center)

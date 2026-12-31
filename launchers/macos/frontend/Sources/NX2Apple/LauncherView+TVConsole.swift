@@ -56,7 +56,7 @@ extension LauncherView {
             CardRow(loc.t(old ? "console.row.update" : "console.row.renew"), detail: [old ? versions : "", end].filter { !$0.isEmpty }.joined(separator: " · "),
                     tone: S2ArmLauncherModel.signingDue(until) ? LauncherPalette.warning : .secondary, warning: game == nil ? loc.t("console.tv.update.none") : "") {
                 consoleButton(primary: old || (days ?? 9) <= 2, id: "console.tv.app") { if let game { model.updateAppleTV([game.id], device: device) } } label: {
-                    Label(loc.t(old ? "console.do.update" : "console.do.renew"), systemImage: "arrow.triangle.2.circlepath")
+                    Label(loc.t(old ? "console.do.update" : "console.do.renew"), systemImage: LauncherIcon.update)
                 }
                 .disabled(offline(tv) || game == nil || task?.state.live == true)
             }
@@ -72,7 +72,7 @@ extension LauncherView {
                        accessory: AnyView(LauncherInfoTip(text: loc.t("console.tv.backup.tip"), id: "console.tv.backup.info", content: LauncherTipContent(title: loc.t("console.tv.backup"), lead: loc.t("console.tv.backup.tip"))))) {
             consoleButton(id: "console.tv.backup") { model.backupTV(device.id) } label: {
                 if running { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("console.tv.backup.running")).launcherProcessing() } }
-                else { Label(loc.t("console.tv.backup.do"), systemImage: "square.and.arrow.down") }
+                else { Label(loc.t("console.tv.backup.do"), systemImage: LauncherIcon.backupSave) }
             }
             .disabled(offline(tv) || model.tvBackingUp != nil)
         }
@@ -84,7 +84,7 @@ extension LauncherView {
         return CardGroup(BackendText.launcherText("console.section.sync", language: loc.lang.sharedCode)) {
             consoleSyncHead(ids.isEmpty ? loc.t("console.sync.hint") : consolePicked(ids.count),
                 consoleButton(id: "console.tv.push") { model.updateAppleTV(ids, device: device) } label: {
-                    Label(consoleCounted("console.do.updateSelected", ids.count), systemImage: "arrow.triangle.2.circlepath")
+                    Label(consoleCounted("console.do.updateSelected", ids.count), systemImage: LauncherIcon.update)
                 }
                 .disabled(ids.isEmpty || offline(tv)))
             if let why = model.consoleTVError {

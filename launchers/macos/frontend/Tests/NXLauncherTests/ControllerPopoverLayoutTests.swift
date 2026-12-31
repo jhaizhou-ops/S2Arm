@@ -19,6 +19,16 @@ import TestPixels
             XCTFail("界面未在 30 秒内完成状态切换", file: file, line: line); throw CancellationError()
         }
     }
+    /// 鼠标依次移到每个带提示的控件上，真的出了提示的那些字
+    private func hoverTips(in window: NSWindow) -> [String] {
+        func anchors(_ view: NSView) -> [LauncherTooltipAnchor] { (view as? LauncherTooltipAnchor).map { [$0] } ?? view.subviews.flatMap(anchors) }
+        let presenter = LauncherTooltipPresenter.forWindow(window)
+        return window.contentView.map(anchors)?.compactMap { anchor in
+            presenter.show(for: anchor)
+            defer { presenter.dismiss() }
+            return UIStage.shared.children(of: window).contains(where: UIStage.shared.isShown) ? anchor.text : nil
+        } ?? []
+    }
     private func ids(_ navigation: LauncherPadNavigation, _ window: NSWindow) -> Set<String> { Set(navigation.controlTargets(in: window).map(\.id)) }
 
     func testSystemSnapshotHonorsConnectionEventsAndDeviceIdentity() {
@@ -133,8 +143,13 @@ import TestPixels
             defer { navigation.detach() }
             XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "controller.player.0.faceMap" },
                           "\(channel ? "专用通道" : "系统认的") 任天堂手柄也应显示四键布局方钮")
+            XCTAssertGreaterThan(hoverTips(in: window).count, 1, "没有浮层时，齿轮、ⓘ、四键方钮照常有提示")
             navigation.focus("controller.player.0.faceMap"); navigation.handle(.confirm)
             host.layoutSubtreeIfNeeded(); try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "controller.face.layout" } }
+            try await settledUI(window, navigation)
+            let tips = hoverTips(in: window)
+            XCTAssertEqual(tips.count, 1, "四键浮层开着：只有浮层里的 ⓘ 出提示，底下面板和浮层里的选单都不出：\(tips)")
+            XCTAssertTrue(tips.first?.contains("L3 + R3") == true, "\(tips)")
             navigation.focus("controller.face.layout"); navigation.handle(.confirm)
             try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.xbox" } }
             try await settledUI(window, navigation)   // 值变了再等按新值重登记，下一步手柄操作才按新值算
@@ -317,7 +332,10 @@ import TestPixels
         XCTAssertFalse(navigation.targets(in: window).contains { $0.id == "controller.main-action" }, "连接 / 断开只给鼠标，手柄导航（含 AX 兜底）都碰不到")
         controller.setAssignmentForTesting(.init())
         try await waitForUI { navigation.focusedID == "controller.assign.done" }
-        XCTAssertEqual(navigation.focusedID, "controller.assign.done", "进分配画面焦点落在「完成」，按 A 就完成")
+        XCTAssertEqual(navigation.focusedID, "controller.assign.done", "进分配画面从「完成」开始走，按 A 就完成")
+        XCTAssertFalse(navigation.visible, "打开时不画框")
+        navigation.handle(.left)
+        XCTAssertTrue(navigation.visible); XCTAssertEqual(navigation.focusedID, "controller.assign.done", "第一下只让框出现")
         navigation.handle(.left)
         XCTAssertEqual(navigation.focusedID, "controller.assign.cancel")
         navigation.handle(.right)

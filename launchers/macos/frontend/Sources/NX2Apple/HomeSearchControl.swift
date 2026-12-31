@@ -25,7 +25,7 @@ struct HomeSearchControl: View {
         HStack(spacing: 0) {
             Button(action: toggleFromPointer) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
+                    .font(.system(size: LauncherTheme.IconSize.toolbar, weight: .semibold))
                     .frame(width: 40, height: 40)
                     .contentShape(Circle())
             }

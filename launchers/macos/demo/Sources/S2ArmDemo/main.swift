@@ -19,15 +19,16 @@ import SwiftUI
         console = c; c.makeKeyAndOrderFront(nil)
         let t = Timer(timeInterval: 0.3, repeats: true) { _ in MainActor.assumeIsolated { Stage.shared.tick() } }; RunLoop.main.add(t, forMode: .common)
         NSApp.activate()
-        let args = Array(CommandLine.arguments.dropFirst()), rest = Array(args.dropFirst(2))
+        let args = Array(CommandLine.arguments.dropFirst()), rest = Array(args.dropFirst(2).prefix { !$0.hasPrefix("-") })   // 后面的 -launcher.textSize <档> 是给偏好设置的，不是编号
         switch args.first {
         case "--flows" where args.count > 1: Task { await Flows.run(args[1], only: rest) }
         case "--tour" where args.count > 1: Task { await Tour.run(args[1], only: rest, walking: false) }
         case "--walk" where args.count > 1: Task { await Tour.run(args[1], only: rest, walking: true) }
-        default: Stage.shared.open(Scenarios.all.first { args.first == "--scene" && $0.id == args.last } ?? Scenarios.all.first { $0.id == "home" }!)
+        default: Stage.shared.open(Scenarios.all.first { args.first == "--scene" && $0.id == args.dropFirst().first } ?? Scenarios.all.first { $0.id == "home" }!)
         }
     }
     @objc func about() { S2ArmAboutMenu.open(name: "S2Arm", language: Lang.initial()) }
+    func applicationWillTerminate(_ n: Notification) { Stage.shared.saveWindowFrame() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { console.makeKeyAndOrderFront(nil); if Stage.shared.window?.isVisible != true { Stage.shared.reopen() }; return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
 }

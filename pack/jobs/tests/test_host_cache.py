@@ -35,6 +35,7 @@ class HostCacheTests(unittest.TestCase):
         lib = root / "g.c"
         lib.write_text("void s2a_vaguard_open(void) {}\n")
         subprocess.run(["clang", "-dynamiclib", "-o", str(mac / build.VAGUARD), str(lib)], check=True)
+        subprocess.run(["clang", "-dynamiclib", "-o", str(mac / build.INGAME_UI), str(lib)], check=True)
         (self.app / "Contents/Info.plist").write_text(
             '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>s2arm-host</string>'
             '<key>CFBundleIdentifier</key><string>org.s2arm.test</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>')
@@ -42,9 +43,11 @@ class HostCacheTests(unittest.TestCase):
             table = self.app / "Contents/Resources" / f"{lang}.lproj" / build.HOST_LPROJ
             table.parent.mkdir(parents=True, exist_ok=True)
             table.write_text(f'"cheats.title" = "{lang}";\n', encoding="utf-8")
-        subprocess.run(["codesign", "--force", "--sign", "-", str(mac / build.VAGUARD)], check=True, capture_output=True)
+        for name in (build.VAGUARD, build.INGAME_UI):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(mac / name)], check=True, capture_output=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(self.app)], check=True, capture_output=True)
         self.stamp = dict(schema=2, sha256=digest(mac / "s2arm-host"), guard_sha256=digest(mac / build.VAGUARD),
+                          ingame_sha256=digest(mac / build.INGAME_UI),
                           lproj_sha256=build.host_lproj_digest(self.app))
         self.guard = mac / build.VAGUARD
 
@@ -71,7 +74,7 @@ class HostCacheTests(unittest.TestCase):
                     self.assertNotIn(" ", env[key])
                     self.assertTrue(Path(env[key]).is_dir())
                 host_build.mkdir(parents=True, exist_ok=True)
-                for name in ("s2arm-host", build.VAGUARD):
+                for name in ("s2arm-host", build.VAGUARD, build.INGAME_UI):
                     shutil.copy2(fixture / name, host_build / name)
             else:
                 subprocess.run([str(x) for x in args], check=True, capture_output=True)
@@ -109,8 +112,13 @@ class HostCacheTests(unittest.TestCase):
     def test_old_stamp_without_guard_digest_misses(self):
         self.assertFalse(build.host_cache_ok(self.app, dict(schema=1, sha256=self.stamp["sha256"])))
 
+    def test_missing_or_unrecorded_panel_library_misses(self):   # 没带游戏中面板库的旧缓存：金手指和 amiibo 面板打不开，不许复用
+        self.assertFalse(build.host_cache_ok(self.app, {k: v for k, v in self.stamp.items() if k != "ingame_sha256"}))
+        (self.app / "Contents/MacOS" / build.INGAME_UI).unlink()
+        self.assertFalse(build.host_cache_ok(self.app, self.stamp))
+
     def test_old_stamp_without_lproj_digest_misses(self):   # 建时还没拷界面文字表的旧缓存：面板只剩英文兜底，不许复用
-        self.assertFalse(build.host_cache_ok(self.app, dict(schema=1, sha256=self.stamp["sha256"], guard_sha256=self.stamp["guard_sha256"])))
+        self.assertFalse(build.host_cache_ok(self.app, dict(schema=1, sha256=self.stamp["sha256"], guard_sha256=self.stamp["guard_sha256"], ingame_sha256=self.stamp["ingame_sha256"])))
 
     def test_missing_lproj_tables_miss(self):   # 宿主包里少了一张界面文字表：摘要对不上，不许复用
         (self.app / "Contents/Resources/zh-Hans.lproj" / build.HOST_LPROJ).unlink()

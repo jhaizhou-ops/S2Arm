@@ -67,10 +67,14 @@ package enum LauncherTheme {
     package enum IconSize {
         /// 箭头、关闭、角标里的小图形
         package static let tiny: CGFloat = 10
-        /// 跟着 12~13 点说明文字
-        package static let small: CGFloat = 12
-        /// 按钮里
-        package static let button: CGFloat = 14
+        /// 跟着 12~13 点说明文字；跟着文字大小变
+        package static var small: CGFloat { 12 + LauncherTextSize.current.icon }
+        /// 按钮里、行名旁；与 13pt 按钮文字 1:1 对齐，跟着文字大小变
+        package static var button: CGFloat { 13 + LauncherTextSize.current.icon }
+        /// 单选圈、步骤勾占的方格：后面的字对齐
+        package static var mark: CGFloat { button + 2 }
+        /// 顶栏、首页工具栏只有图标的圆钮：旁边没有字，不跟着变
+        package static let toolbar: CGFloat = 14
         /// 列表行、卡片打头
         package static let row: CGFloat = 18
         /// 结果标题前的状态图标，和标题字差不多高
@@ -103,6 +107,8 @@ package enum LauncherTheme {
         package static let cardRadius: CGFloat = Radius.card
         /// 列表行左右的留白：指到时的亮框比文字宽出这么多
         package static let rowInset: CGFloat = Space.medium
+        /// 设置行上下的留白：特大时收窄，一屏少看不到几行
+        package static var rowPadding: CGFloat { LauncherTextSize.current == .xLarge ? Space.small : Space.medium }
         /// 一款一行的游戏清单：行上下各留多少（封面 36，行高 64）
         package static let gameRowInset: CGFloat = 14
         /// 手机总控台那张卡上的图标占卡片的多少（选中的大卡上是 52）
@@ -112,10 +118,13 @@ package enum LauncherTheme {
         /// 首页卡片上的进度条占卡片宽度的多少；放在字的正下方
         package static let cardProgress: CGFloat = 0.56
         package static let controlRadius: CGFloat = Radius.control
-        package static let controlHeight: CGFloat = 36
-        package static let prominentControlHeight: CGFloat = 40
+        /// 三种控件高度都跟着文字大小变
+        package static var controlHeight: CGFloat { 36 + LauncherTextSize.current.control }
+        /// 非 plain 设置行的最小内容高：单行无副标与双行带副标（如检查更新）保持一致，状态切换不跳动
+        package static var cardRowMinHeight: CGFloat { 40 + LauncherTextSize.current.control * 1.5 }
+        package static var prominentControlHeight: CGFloat { 40 + LauncherTextSize.current.control }
         /// 首页游戏下面那一排（开始游戏、导出、圆钮）：全站最大的按钮
-        package static let heroControlHeight: CGFloat = 48
+        package static var heroControlHeight: CGFloat { 48 + LauncherTextSize.current.control }
         package static let controlWidth: CGFloat = 220
         package static let compactChoiceWidth: CGFloat = 124
         package static let switchWidth: CGFloat = 32
@@ -127,7 +136,7 @@ package enum LauncherTheme {
         /// 顶栏左边让开窗口的红绿灯
         package static let trafficLights: CGFloat = 90
         /// 左栏分组（LauncherGroups）的组名宽度：820 宽的弹窗和总控台 / 680 宽的弹窗
-        package static let groupLabelWidth: CGFloat = 140
+        package static var groupLabelWidth: CGFloat { LauncherTextSize.current == .xLarge ? 160 : 140 }
         package static let groupLabelNarrow: CGFloat = 96
         /// 同一栏，中文以外的语言：组名的词长，给宽一点才不会从词中间折行
         package static let groupLabelNarrowWide: CGFloat = 148
@@ -185,71 +194,80 @@ package enum LauncherTheme {
         capsule || size == .prominent || size == .hero ? .capsule : .rounded
     }
     package static func buttonSpec(_ size: ButtonSize, primary: Bool = false) -> ButtonSpec {
+        let step = LauncherTextSize.current
         switch size {
         case .compact:
-            return ButtonSpec(height: 30, horizontalPadding: Space.medium,
-                              font: TypeStyle.buttonSmall, iconSize: 13, iconSpacing: 6, minWidth: 0)
+            return ButtonSpec(height: 30 + step.control, horizontalPadding: Space.medium,
+                              font: TypeStyle.buttonSmall, iconSize: 12 + step.icon, iconSpacing: 6, minWidth: 0)
         case .regular:
             return ButtonSpec(height: Metrics.controlHeight, horizontalPadding: Space.large,
-                              font: TypeStyle.button, iconSize: 14, iconSpacing: Space.small, minWidth: Metrics.actionMinWidth)
+                              font: TypeStyle.button, iconSize: 13 + step.icon, iconSpacing: 6, minWidth: Metrics.actionMinWidth)
         case .prominent:
             return ButtonSpec(height: Metrics.prominentControlHeight, horizontalPadding: Space.large,
-                              font: TypeStyle.button, iconSize: 14, iconSpacing: Space.small, minWidth: Metrics.actionMinWidth)
+                              font: TypeStyle.button, iconSize: 13 + step.icon, iconSpacing: 6, minWidth: Metrics.actionMinWidth)
         case .hero:
             return ButtonSpec(height: Metrics.heroControlHeight, horizontalPadding: primary ? 22 : 18,
                               font: primary ? TypeStyle.card : TypeStyle.buttonLarge,
-                              iconSize: 16, iconSpacing: Space.small, minWidth: primary ? 92 : 0)
+                              iconSize: 16 + step.icon, iconSpacing: Space.small, minWidth: primary ? 92 : 0)
         }
     }
     /// 全站字体系统：按用途选，不按大小选。界面代码只能用这里的名字，不直接写字号（LauncherStyleTests 会查）。
     ///   标题最重到 bold：中文字体最粗只有 semibold，heavy 会让中英混排一粗一细。小字只有「一般 / 加重」两种粗细；同一档里再分主次，用深浅，不加新字号
     package enum TypeStyle {
+        /// 这里写的是标准一档的字号，实际画多大由 `LauncherTextSize` 定
+        private static func scaled(_ size: CGFloat, _ weight: Font.Weight = .regular, max limit: CGFloat = .infinity) -> Font {
+            .manrope(LauncherTextSize.current.text(size, max: limit), weight)
+        }
+        private static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .mono(LauncherTextSize.current.text(size), weight) }
         // 大字
         /// 进度百分比、宽窗口的游戏名和介绍页标题
-        package static let display = Font.manrope(44, .bold)
+        package static var display: Font { scaled(44, .bold) }
         /// 引导页标题、窄窗口的游戏名
-        package static let hero = Font.manrope(36, .bold)
+        package static var hero: Font { scaled(36, .bold) }
         /// 就地改名的输入框：内嵌的可变字体在 AppKit 的编辑格里会往上飘，编辑时用系统字体同字号
         package static let heroField = Font.system(size: 36, weight: .bold)
         // 标题
         /// 整页的标题（批量出包、作业页、介绍页）
-        package static let page = Font.manrope(28, .bold)
+        package static var page: Font { scaled(28, .bold) }
         /// 弹窗标题、结果标题
-        package static let title = Font.manrope(22, .bold)
+        package static var title: Font { scaled(22, .bold) }
         /// 弹出面板标题、成果数字
-        package static let panelTitle = Font.manrope(18, .bold)
+        package static var panelTitle: Font { scaled(18, .bold) }
         /// 卡片标题
-        package static let card = Font.manrope(16, .bold)
+        package static var card: Font { scaled(16, .bold) }
         /// 行内小标题、列表里的名字、正在做的那一步（字号不变，步骤换行时不跳）
-        package static let section = Font.manrope(14, .semibold)
+        package static var section: Font { scaled(14, .semibold) }
         // 正文
         /// 大标题下的一句介绍
-        package static let lead = Font.manrope(16)
+        package static var lead: Font { scaled(16) }
         /// 要用户读、要用户照做的话
-        package static let body = Font.manrope(14)
+        package static var body: Font { scaled(14) }
         /// 单独成段、要照着做的说明
-        package static let detail = Font.manrope(13)
-        package static let detailStrong = Font.manrope(13, .semibold)
+        package static var detail: Font { scaled(13) }
+        package static var detailStrong: Font { scaled(13, .semibold) }
         /// 弹窗标题下面的一句说明（比 `caption` 小一档，和 18 的标题成比例）
-        package static let sheetNote = Font.manrope(11)
+        package static var sheetNote: Font { scaled(11) }
         /// 行名下面的说明、附注
-        package static let caption = Font.manrope(12)
-        package static let captionStrong = Font.manrope(12, .semibold)
+        package static var caption: Font { scaled(12) }
+        package static var captionStrong: Font { scaled(12, .semibold) }
+        /// 路径、编号
+        package static var path: Font { mono(12) }
+        package static var pathSmall: Font { mono(11) }
         /// 日志；要抄写或念给别人听的代码
-        package static let log = Font.system(size: 12, design: .monospaced)
-        package static let code = Font.system(size: 22, weight: .semibold, design: .monospaced)
+        package static var log: Font { mono(12) }
+        package static var code: Font { mono(22, .semibold) }
         // 控件与标记
-        package static let button = detailStrong
-        package static let buttonSmall = captionStrong
-        package static let buttonLarge = Font.manrope(16, .semibold)
+        package static var button: Font { detailStrong }
+        package static var buttonSmall: Font { captionStrong }
+        package static var buttonLarge: Font { scaled(16, .semibold) }
         /// 角标里的字（新功能）
-        package static let badge = Font.manrope(11, .semibold)
-        /// 封面角标里的字：四周已有一圈亮边，字用中等粗细
-        package static let coverBadge = Font.manrope(11, .medium)
+        package static var badge: Font { scaled(11, .semibold) }
+        /// 封面角标里的字：四周已有一圈亮边，字用中等粗细；最大 13，不盖住封面
+        package static var coverBadge: Font { scaled(11, .medium, max: 13) }
         /// 标题旁的 BETA：比标题小很多，只当附注
-        package static let tag = Font.manrope(9, .semibold)
+        package static var tag: Font { scaled(9, .semibold) }
         /// 顶栏署名、版本号、键帽旁的小字；要用户读的内容不用这一档
-        package static let micro = Font.manrope(11)
+        package static var micro: Font { scaled(11) }
         /// 画在图形里、跟着图形缩放的字（进度圈里的百分比、卡片封面字）
         package static func glyph(_ size: CGFloat) -> Font { .manrope(size, .bold) }
     }
@@ -272,6 +290,8 @@ package enum LauncherTheme {
         package static let hover = Color.white.opacity(0.11)
         /// 按下、选中
         package static let active = Color.white.opacity(0.16)
+        /// 指到关着的开关
+        package static let switchHover = Color.white.opacity(0.24)
         /// 带颜色的按钮（停止、删除、收藏）：滑过和按下的底、平常的边都用它自己的颜色
         package static func tintHover(_ tint: Color) -> Color { tint.opacity(0.14) }
         package static func tintActive(_ tint: Color) -> Color { tint.opacity(0.26) }
@@ -543,13 +563,13 @@ package struct LauncherSheetHeading: View {
         VStack(alignment: .leading, spacing: 2) {   // 副标题贴着标题、小得多：两行是一件事
             HStack(spacing: LauncherTheme.Space.medium) {   // 字号不同的中文按基线对会一高一低，这里上下居中
                 Group {
-                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).launcherTooltip(title) } }
+                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(title) } }
                     else { Text(title).launcherWrap() }
                 }
                 .font(LauncherTheme.TypeStyle.panelTitle).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 badge
                 if !game.isEmpty {
-                    Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).launcherTooltip(game)
+                    Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).launcherTooltipIfCut(game)
                 }
             }
             if !subtitle.isEmpty {   // 自成一行、放不下就折行：不和标题抢宽度，也不截断
@@ -565,7 +585,7 @@ package enum LauncherSheetHeaderKind {
     /// 只有一行标题；标题下还有一句说明；标题下还有切换条（两行之间用 `Space.xSmall`）
     case title, note, tabs
     var top: CGFloat { self == .note ? LauncherTheme.Space.medium : LauncherTheme.Space.large }
-    var bottom: CGFloat { self == .title ? LauncherTheme.Space.large : self == .note ? LauncherTheme.Space.medium : LauncherTheme.Space.small }
+    var bottom: CGFloat { self == .title ? LauncherTheme.Space.large : self == .note ? LauncherTheme.Space.medium : 0 }
 }
 
 package extension View {
@@ -617,11 +637,23 @@ package struct LauncherSheetNote: View {
     }
 }
 
-package struct LauncherSheetFooter<Content: View>: View {
+/// 底栏。左边有说明或按钮、字又放大时，一排放不下就把左边那块移到按钮上面，不缩按钮上的字
+package struct LauncherSheetFooter<Lead: View, Content: View>: View {
+    let lead: Lead
     let content: Content
-    package init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+    package init(@ViewBuilder lead: () -> Lead, @ViewBuilder _ content: () -> Content) { self.lead = lead(); self.content = content() }
+    package init(@ViewBuilder _ content: () -> Content) where Lead == EmptyView { self.init(lead: { EmptyView() }, content) }
+    private var row: some View { HStack(spacing: LauncherTheme.Space.medium) { lead; content } }
+    @ViewBuilder private var fitted: some View {
+        if Lead.self == EmptyView.self || LauncherTextSize.current.control == 0 { row } else {
+            ViewThatFits(in: .horizontal) {
+                row
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.small) { HStack(spacing: LauncherTheme.Space.medium) { lead }; HStack(spacing: LauncherTheme.Space.medium) { content } }
+            }
+        }
+    }
     package var body: some View {
-        HStack(spacing: LauncherTheme.Space.medium) { content }
+        fitted
             .padding(.horizontal, LauncherTheme.Space.page).padding(.vertical, LauncherTheme.Space.small)
             .frame(maxWidth: .infinity)
             .overlay(alignment: .top) { LauncherSheetRule() }
@@ -640,16 +672,19 @@ package struct LauncherScroll<Content: View>: View {
     package static var edge: CGFloat { 40 }
     let axis: Axis
     let indicators: Bool
+    let bar: Bool
     let content: Content
     /// 每次滚动都会变，只拿来算两边还有没有内容，不触发重画
     private final class Extent { var frame = CGRect.zero, size = CGSize.zero }
     @State private var extent = Extent()
+    @StateObject private var thumb = LauncherScrollThumb()
     @State private var space = UUID()
     @State private var before = false
     @State private var after = false
 
-    package init(_ axis: Axis = .vertical, indicators: Bool = true, @ViewBuilder _ content: () -> Content) {
-        self.axis = axis; self.indicators = indicators; self.content = content()
+    /// `bar`：右边一直看得到的细条（4 宽），画在内容右侧的空白里；系统的滚动条就不出了
+    package init(_ axis: Axis = .vertical, indicators: Bool = true, bar: Bool = false, @ViewBuilder _ content: () -> Content) {
+        self.axis = axis; self.indicators = indicators && !bar; self.bar = bar; self.content = content()
     }
 
     package var body: some View {
@@ -673,6 +708,7 @@ package struct LauncherScroll<Content: View>: View {
                 }
             }
         }
+        .overlay(alignment: .topTrailing) { if bar { LauncherScrollBar(thumb: thumb) } }
     }
 
     private func fade(_ more: Bool, _ from: UnitPoint, _ to: UnitPoint) -> some View {
@@ -689,6 +725,28 @@ package struct LauncherScroll<Content: View>: View {
         let past = axis == .vertical ? frame.maxY - size.height : frame.maxX - size.width
         if before != (start < -1) { before = start < -1 }
         if after != (past > 1) { after = past > 1 }
+        if bar { thumb.set(length: size.height, content: frame.height, offset: -frame.minY) }
+    }
+}
+
+/// 细滚动条的位置：只有它自己跟着重画，滚动区里的内容不用
+@MainActor private final class LauncherScrollThumb: ObservableObject {
+    @Published var y: CGFloat = 0
+    @Published var height: CGFloat = 0
+    func set(length: CGFloat, content: CGFloat, offset: CGFloat) {
+        let track = length - LauncherTheme.Space.small * 2
+        let size = content > length + 1 && track > 0 ? max(24, track * length / content) : 0
+        let top = size > 0 ? LauncherTheme.Space.small + (track - size) * min(1, max(0, offset / (content - length))) : 0
+        if abs(size - height) > 0.25 { height = size }
+        if abs(top - y) > 0.25 { y = top }
+    }
+}
+private struct LauncherScrollBar: View {
+    @ObservedObject var thumb: LauncherScrollThumb
+    var body: some View {
+        Capsule(style: .circular).fill(LauncherTheme.Colors.placeholder.opacity(0.74)).frame(width: 4, height: thumb.height)
+            .padding(.trailing, LauncherTheme.Space.small).offset(y: thumb.y)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -799,18 +857,20 @@ package struct LauncherRowActions<Content: View>: View {
 
 /// Symbols of different intrinsic widths occupy an equal slot and share the text's visual centre.
 package struct LauncherLabelStyle: LabelStyle {
-    package var iconSize: CGFloat = 14
+    package var iconSize: CGFloat = 15
     package var spacing: CGFloat = LauncherTheme.Space.small
     /// 会折行的说明：图标对着第一行，不落在两行中间
     package var firstLine = false
-    package init(iconSize: CGFloat = 14, spacing: CGFloat = LauncherTheme.Space.small, firstLine: Bool = false) {
-        self.iconSize = iconSize; self.spacing = spacing; self.firstLine = firstLine
+    /// 图标占多宽按图形本身算：锁头这种窄图标，左边贴齐、离字的距离也和别的图标一样
+    package var hugsIcon = false
+    package init(iconSize: CGFloat = 15, spacing: CGFloat = LauncherTheme.Space.small, firstLine: Bool = false, hugsIcon: Bool = false) {
+        self.iconSize = iconSize; self.spacing = spacing; self.firstLine = firstLine; self.hugsIcon = hugsIcon
     }
     package func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: firstLine ? .firstTextBaseline : .center, spacing: spacing) {
             configuration.icon
                 .font(.system(size: iconSize, weight: .semibold))
-                .frame(width: iconSize + 2, height: iconSize + 2)
+                .frame(width: hugsIcon ? nil : iconSize + 2, height: iconSize + 2)
                 .accessibilityHidden(true)
             configuration.title
         }
@@ -839,7 +899,7 @@ package struct LauncherBadge: View {
             .padding(.trailing, -tracking)   // 字距会在最后一个字母后面多留一份，抵掉它左右才一样宽
             .foregroundStyle(foreground)
             .padding(.horizontal, horizontalPadding)
-            .frame(height: height)
+            .frame(height: height + LauncherTextSize.current.icon)
             .background(background, in: Capsule(style: .circular))
             .overlay(Capsule(style: .circular).strokeBorder(border, lineWidth: 1))
     }
@@ -1034,7 +1094,7 @@ package struct LauncherSearchField: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                         .frame(width: Self.clearWidth, height: 28).contentShape(Rectangle())
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).accessibilityLabel(clearTitle)
+                .controllerButtonStyle(.launcherGlyph(radius: LauncherTheme.Radius.small)).accessibilityLabel(clearTitle)
             }
         }
         .font(LauncherTheme.TypeStyle.detail).modifier(LauncherFieldChrome(focused: focused))
@@ -1054,7 +1114,7 @@ package struct LauncherIconButtonStyle: ButtonStyle {
     private var hovered: Bool { over || lit }
     package func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        configuration.label.font(.system(size: size < 32 ? 12 : 14, weight: .medium))
+        configuration.label.font(.system(size: size < 32 ? 12 : LauncherTheme.IconSize.button, weight: .medium))
             .frame(width: size, height: size)
             .foregroundStyle(enabled ? Color.white.opacity(0.92) : .gray)
             .launcherGlass(configuration.isPressed ? LauncherTheme.Colors.active : hovered ? LauncherTheme.Colors.hover : LauncherTheme.Colors.control,
@@ -1066,9 +1126,30 @@ package struct LauncherIconButtonStyle: ButtonStyle {
     }
 }
 
+/// 步骤的编号圆圈
+package enum LauncherStepState { case pending, current, done }
+private struct LauncherStepMark: View {
+    let number: Int
+    var state = LauncherStepState.current
+    var body: some View {
+        ZStack {
+            if state == .done {   // 做完的步骤，编号换成绿底的勾
+                Circle().fill(LauncherPalette.ready)
+                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.background)
+            } else {
+                Circle().fill(state == .current ? LauncherTheme.Colors.active : LauncherTheme.Colors.control)
+                Text(String(number)).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
+                    .foregroundStyle(state == .pending ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
+            }
+        }
+        .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark)
+        .accessibilityHidden(true)
+    }
+}
+
 /// 全站唯一的步骤样式：左边编号圆圈，一条细线连到下一步，右边是这一步的内容。引导页、表单、照着做的说明都用它
 package struct LauncherStep<Content: View>: View {
-    package enum State { case pending, current, done }
+    package typealias State = LauncherStepState
     let number: Int, state: State, last: Bool, gap: CGFloat
     let content: Content
     /// `gap`：到下一步的距离
@@ -1077,18 +1158,7 @@ package struct LauncherStep<Content: View>: View {
     }
     package var body: some View {
         HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
-            ZStack {
-                if state == .done {   // 做完的步骤，编号换成绿底的勾
-                    Circle().fill(LauncherPalette.ready)
-                    Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.background)
-                } else {
-                    Circle().fill(state == .current ? LauncherTheme.Colors.active : LauncherTheme.Colors.control)
-                    Text(String(number)).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
-                        .foregroundStyle(state == .pending ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
-                }
-            }
-            .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark)
-            .accessibilityHidden(true)
+            LauncherStepMark(number: number, state: state)
             content.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.bottom, last ? 0 : gap)
@@ -1103,34 +1173,32 @@ package struct LauncherStep<Content: View>: View {
     }
 }
 
-/// 一步一步往下填的表单里的一步：比选项大一级的标题，内容缩进到标题下面
-package struct LauncherFormStep<Trailing: View, Content: View>: View {
-    let number: Int, title: String, last: Bool
-    let trailing: Trailing, content: Content
-    /// title 带着编号写（「① 签名方式」「1  Signing」）：编号画成圆圈，文案不用改
-    package init(_ title: String, last: Bool = false, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
+/// 一步一步往下填的表单里的一步：编号和标题放左栏，内容放右栏。几步一起放进 LauncherGroups，步与步之间的线由它画
+package struct LauncherFormStep<Content: View>: View {
+    let number: Int, title: String
+    let accessory: AnyView?, content: Content
+    @Environment(\.launcherGroupLabelWidth) private var column
+    /// title 带着编号写（「① 签名方式」「1  Signing」）：编号画成圆圈，文案不用改。`accessory`：标题旁的 ⓘ
+    package init(_ title: String, accessory: AnyView? = nil, @ViewBuilder content: () -> Content) {
         number = title.first?.wholeNumberValue ?? 0
         self.title = number > 0 ? title.dropFirst().trimmingCharacters(in: .whitespaces) : title
-        self.last = last; self.trailing = trailing(); self.content = content()
+        self.accessory = accessory; self.content = content()
     }
     package var body: some View {
-        LauncherStep(number, last: last) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                HStack(spacing: LauncherTheme.Space.medium) {
-                    HStack(spacing: LauncherTheme.Space.info) {
-                        Text(title).font(LauncherTheme.TypeStyle.card).accessibilityAddTraits(.isHeader)
-                        trailing   // 标题旁的 ⓘ
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: LauncherTheme.Metrics.stepMark)
-                content
+        let width = column ?? LauncherTheme.Metrics.groupLabelWidth
+        HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.section) {
+            HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.medium) {
+                LauncherStepMark(number: number).launcherGroupLine()
+                LauncherGroupTitle(title, accessory: accessory)   // 编号占掉一截，标题和 ⓘ 可以伸进两栏之间 12，少折行
+                    .environment(\.launcherGroupLabelWidth, width - LauncherTheme.Metrics.stepMark)
+                    .padding(.trailing, -LauncherTheme.Space.medium)
             }
+            .frame(width: width, alignment: .leading)
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.launcherGroupLabelWidth, nil)
         }
     }
-}
-extension LauncherFormStep where Trailing == EmptyView {
-    package init(_ title: String, last: Bool = false, @ViewBuilder content: () -> Content) { self.init(title, last: last, trailing: { EmptyView() }, content: content) }
 }
 
 /// 点开网页的文字链接。做成按钮（系统的 Link 手柄走不到、按 A 打不开），看起来还是一行带下划线的字

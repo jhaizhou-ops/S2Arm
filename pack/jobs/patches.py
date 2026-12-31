@@ -233,9 +233,9 @@ def version_key(c, gid, main_bid=""):
     return hashlib.sha256("|".join(f"{k}={(src.get(k) or {}).get('sha256', '')}" for k in keys).encode()).hexdigest()[:12]
 
 
-def sources(c):
-    """（云端清单, 快照清单, 快照取包函数）：一次出包取一次，统一包与管线种子共用（不重复请求下载站清单）"""
-    return (manifest(),) + _snapshot(c)
+def sources(c, local_only=False):
+    """（云端清单, 快照清单, 快照取包函数）：一次出包取一次，统一包与管线种子共用（不重复请求下载站清单）。local_only=True 时跳过联网清单，只读本地快照与缓存"""
+    return (None if local_only else manifest(),) + _snapshot(c)
 
 
 def items_for(c, gid, main_bid, src=None):
@@ -777,12 +777,12 @@ def _version_label(it):
     return found[-1] if found else ""
 
 
-def match(c):
+def match(c, local_only=False):
     """出包页「S 级优化（Beta）」（11-13 维护者）：这款在补丁库里命中了什么 → {build, exact: {类: 条数}, others: [{version, cats}], total}。
     build = 实际运行的主程序构建号前 16 位（解过包才知道；没解过 = ''，exact 为空，出包时再自动匹配，完成页 boost 列实际打进去的）；
     exact = 这个版本命中的各类条数（帧率 / 满屏 / 画面 / 金手指；按构建号精确对，同 pack/cpatch.py）；
     others = 只命中游戏、版本不同的：按上游路径里的版本号归并、各支持哪几类（只告知，不给勾选：版本不对补丁原字节核不上、一个字节都不写）。
-    读本地补丁库、云端增量同出包（items_for）"""
+    读本地补丁库、云端增量同出包（items_for）；local_only=True 时只读本地快照与增量缓存，不阻塞联网"""
     import community
     gid = (c.r.get("gameId") or "").upper()
     game = community.game_of(c, gid)
@@ -790,7 +790,8 @@ def match(c):
     build = cheats.main_build(c, game)
     version = display_version(c, game) if build else ""
     exact, others, foreign_ws = {k: 0 for k in CATS}, {}, False
-    for it, _ in items_for(c, gid, build):
+    local = sources(c, local_only=True) if local_only else None
+    for it, _ in items_for(c, gid, build, src=local):
         if it.get("kind") == "pso":   # 管线种子不是玩家可选的补丁，不列
             continue
         cat = it.get("cat") if it.get("cat") in CATS else "gfx"

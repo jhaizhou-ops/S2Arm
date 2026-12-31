@@ -100,13 +100,18 @@ final class AmbientLight: @unchecked Sendable {
         self.device = device; self.queue = queue; self.pipeline = pipeline
     }
 
-    fileprivate func encode(to texture: MTLTexture, time: Double, loading: Double = 0) -> MTLCommandBuffer? {
+    /// 和 `ArtworkFetchSweep`（封面缩图扫光）共用同一周期与墙钟相位，两道斜光完全同频同位置
+    static let sweepPeriod: Double = 4.2
+
+    fileprivate func encode(to texture: MTLTexture, time: Double, loading: Double = 0, sweepPhase: Double = 0) -> MTLCommandBuffer? {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture; pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
         guard let buffer = queue.makeCommandBuffer(), let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         var frame = SIMD4<Float>(Float(texture.width), Float(texture.height), Float(time), Float(loading))
+        var phase = Float(sweepPhase)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&frame, length: MemoryLayout.size(ofValue: frame), index: 0)
+        encoder.setFragmentBytes(&phase, length: MemoryLayout.size(ofValue: phase), index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return buffer
@@ -174,7 +179,9 @@ final class AmbientLight: @unchecked Sendable {
         }
         private func draw(_ time: Double, _ level: Double) {
             autoreleasepool {
-                guard let drawable = layer.nextDrawable(), let buffer = light.encode(to: drawable.texture, time: time, loading: level) else { return }
+                let phase = CACurrentMediaTime().truncatingRemainder(dividingBy: AmbientLight.sweepPeriod) / AmbientLight.sweepPeriod
+                guard let drawable = layer.nextDrawable(),
+                      let buffer = light.encode(to: drawable.texture, time: time, loading: level, sweepPhase: phase) else { return }
                 buffer.present(drawable)
                 buffer.commit()
             }
@@ -221,25 +228,39 @@ extension AmbientLight {
         return (crest + veil * 0.62 * fold) * along;
     }
 
-    // 一层光尘：每格一粒，跟着一股缓流飘。每粒离镜头远近不同（`near` 是这一层的中间值）：
-    // 对着焦的有清楚的亮心，少数几粒外面带一圈很淡的光晕；越靠近镜头越虚，化成大而淡的光斑，边缘略亮，像镜头拍出来的
-    static float dust(float2 p, float t, float cells, float size, float near, float seed, float amount) {
-        float2 drift = float2(0.012, -0.020) * t * (0.6 + near) + 0.05 * float2(sin(t * 0.07 + p.y * 2.0 + seed), cos(t * 0.05 + p.x * 1.6 + seed));
-        float2 q = (p - drift) * cells + seed * 17.0, cell = floor(q), f = fract(q);
-        if (hash(cell + seed * 3.1) > amount) return 0;
-        float2 r = hash2(cell + seed);
-        float blur = saturate(near + (hash(cell + 4.3) - 0.5) * 0.55);
-        float radius = size * (0.55 + 0.9 * hash(cell + 9.7)) * (1 + 1.6 * blur);
-        float2 at = 0.5 + (r - 0.5) * 0.34 + 0.07 * float2(sin(t * (0.2 + r.x * 0.3) + r.y * 6.3), cos(t * (0.16 + r.y * 0.3) + r.x * 6.3));
-        float d = length(f - at), room = 1 - smoothstep(0.17, 0.26, d);   // 出格之前淡完，光晕不会被切掉一块
-        float twinkle = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(t * (0.35 + 0.9 * r.x) + r.y * 40.0), 2.0);
-        float sharp = 1 - smoothstep(radius * 0.35, radius, d);
-        float halo = r.y > 0.80 ? 0.17 * exp(-d / (radius * 2.0)) : 0;
-        float disc = (1 - smoothstep(radius * (0.92 - 0.35 * blur), radius * (1.0 + 0.35 * blur), d)) * (0.70 + 0.30 * smoothstep(radius * 0.4, radius * 0.95, d));
-        return mix(sharp + halo, disc * (1 - 0.72 * blur), smoothstep(0.30, 0.62, blur)) * twinkle * room;
+    // 细微星尘：只在光带和扫光能量高处亮起，暗区干净；光晕严格收在单格内不切边
+    static float microMotes(float2 p, float t, float cells, float seed, float density) {
+        float2 drift = float2(0.018, -0.024) * t;
+        float2 q = (p - drift) * cells + seed * 19.0;
+        float2 cell = floor(q), f = fract(q);
+        if (hash(cell + seed * 5.7) > density) return 0.0;
+        float2 r = hash2(cell + seed * 1.3);
+        float2 pos = 0.5 + (r - 0.5) * 0.24 + 0.06 * float2(sin(t * (0.28 + r.x * 0.25) + r.y * 6.28), cos(t * (0.22 + r.y * 0.25) + r.x * 6.28));
+        float d = length(f - pos);
+        float room = 1.0 - smoothstep(0.14, 0.28, d);
+        float size = 0.024 + 0.030 * hash(cell + 11.3);
+        float core = exp(-(d * d) / (size * size));
+        float halo = 0.22 * exp(-d / (size * 2.6));
+        float breathe = 0.30 + 0.70 * pow(0.5 + 0.5 * sin(t * (0.45 + 0.85 * r.x) + r.y * 37.0), 2.2);
+        return (core + halo) * breathe * room;
     }
 
-    fragment float4 ambientFragment(V in [[stage_in]], constant float4 &frame [[buffer(0)]]) {
+    // 稀疏柔和近景散景：纯高斯化开，无硬圆斑和格边切痕
+    static float softBokeh(float2 p, float t, float cells, float seed, float density) {
+        float2 drift = float2(0.024, -0.030) * t;
+        float2 q = (p - drift) * cells + seed * 23.0;
+        float2 cell = floor(q), f = fract(q);
+        if (hash(cell + seed * 7.3) > density) return 0.0;
+        float2 r = hash2(cell + seed * 2.1);
+        float2 pos = 0.5 + (r - 0.5) * 0.22 + 0.06 * float2(sin(t * 0.22 + r.y * 6.28), cos(t * 0.18 + r.x * 6.28));
+        float d = length(f - pos);
+        float rad = 0.065 + 0.045 * hash(cell + 3.9);
+        float glow = exp(-(d * d) / (rad * rad)) * (1.0 - smoothstep(0.16, 0.30, d));
+        float pulse = 0.40 + 0.60 * (sin(t * (0.30 + 0.45 * r.x) + r.y * 25.0) * 0.5 + 0.5);
+        return glow * pulse;
+    }
+
+    fragment float4 ambientFragment(V in [[stage_in]], constant float4 &frame [[buffer(0)]], constant float &sweepPhase [[buffer(1)]]) {
         float2 uv = in.position.xy / frame.xy;
         float t = frame.z;
         float2 p = float2((uv.x - 0.5) * frame.x / frame.y, uv.y - 0.5);   // y 往下
@@ -257,16 +278,19 @@ extension AmbientLight {
         float c = silk(s, t * 0.85, 4.3, 0.34, 0.13, 0.16);
         light += a * mix(blue, teal, 0.35) * 0.30 + b * mix(violet, blue, 0.30) * 0.24 + c * mix(blue, violet, 0.55) * 0.26;
 
-        // 光尘四层：远的细而多，中间对着焦、带光晕，近的大而虚；靠近绸缎的更亮，有些带一点奶油色。都压得很淡，不抢字
-        float sweep = fract(t / 6.5) * 3.6 - 1.8 - (p.x + p.y * 0.45);   // 抓图中：一道斜光从左扫到右
-        sweep = exp(-sweep * sweep / (sweep > 0 ? 0.11 : 0.03)) * frame.w;   // 前缘清楚，后面拖得长
-        light += sweep * mix(tone, float3(0.75, 0.86, 1.0), 0.35) * 0.12;
-        float lit = 0.40 + 1.5 * clamp(a + b + c, 0.0, 1.0) + 1.4 * sweep;
-        float3 cream = float3(1.00, 0.88, 0.66), ice = float3(0.72, 0.86, 1.00);
-        light += dust(p, t, 26.0, 0.050, 0.00, 1.0, 0.42) * ice * 0.55 * lit;
-        light += dust(p, t, 11.0, 0.042, 0.10, 2.0, 0.34) * mix(ice, cream, 0.75) * 0.60 * lit;
-        light += dust(p, t * 1.2, 6.5, 0.046, 0.52, 3.0, 0.26) * mix(tone, cream, 0.45) * 0.28 * lit;
-        light += dust(p, t * 1.5, 3.2, 0.058, 0.85, 5.0, 0.22) * mix(tone, cream, 0.30) * 0.20 * lit;
+        // 抓图中：与封面缩图 ArtworkFetchSweep（20°、4.2s、CACurrentMediaTime）完全同频同角度的柔光扫过
+        float sweep = sweepPhase * 3.6 - 1.8 - (p.x + p.y * 0.364);
+        sweep = exp(-sweep * sweep / (sweep > 0.0 ? 0.18 : 0.07)) * frame.w;
+        light += sweep * mix(tone, float3(0.75, 0.86, 1.0), 0.35) * 0.065;
+
+        // 流场群聚星尘三层：细尘、带光晕主尘、极稀疏柔和散景，随绸缎与扫光亮起，暗区干净不抢字
+        float2 flow = float2(noise(p * 1.15 + float2(t * 0.022, -t * 0.014)), noise(p * 1.15 + float2(3.7, 7.1) - float2(t * 0.018, t * 0.020)));
+        float ribbonEnergy = clamp(a + b + c, 0.0, 1.0);
+        float streamEnergy = 0.14 + 1.45 * smoothstep(0.08, 0.72, ribbonEnergy) + 0.55 * sweep * (0.35 + 0.65 * ribbonEnergy);
+        float3 champagne = float3(1.00, 0.90, 0.72), ice = float3(0.76, 0.89, 1.00);
+        light += microMotes(p + (flow - 0.5) * 0.10, t * 0.95, 20.0, 2.1, 0.28) * ice * 0.58 * streamEnergy;
+        light += microMotes(p + (flow - 0.5) * 0.08, t * 0.75, 10.0, 6.4, 0.20) * mix(ice, champagne, 0.68) * 0.68 * streamEnergy;
+        light += softBokeh(p + (flow - 0.5) * 0.06,  t * 1.10,  4.2, 8.9, 0.09) * mix(tone, champagne, 0.42) * 0.18 * (0.20 + 0.80 * streamEnergy);
 
         light *= mix(0.55, 1.0, smoothstep(0.0, 0.55, uv.x));   // 左边是标题和说明，压暗一些
         light += (hash(in.position.xy + fract(t) * 61.0) - 0.5) / 255.0;   // 抖一下，暗部渐层不出一圈圈的边

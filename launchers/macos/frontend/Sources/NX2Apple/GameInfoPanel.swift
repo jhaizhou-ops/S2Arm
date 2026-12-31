@@ -56,15 +56,119 @@ struct GameArtwork: View {
     }
 }
 
-/// 很淡、两边都化开的一道斜光：看得出在动就好，不抢字标
+/// 与背景 `AmbientLight` 完全同一道斜光：同一套非对称高斯曲线（前缘略利、后尾拖长）、同一色温、同一 20° 倾角与窗口坐标
 private struct ArtworkFetchSweep: View {
+    /// 纹理横向对应背景坐标 `u ∈ [-1.2, +1.2]`（总宽 `2.4 * H`），与背景 `exp(-s*s / (s > 0 ? 0.18 : 0.07))` 逐点一致
+    fileprivate static let spanInHeight: CGFloat = 2.4
     @MainActor private static let light: CGImage? = {
-        let tint = Color(red: 0.55, green: 0.70, blue: 1)
-        let band = LinearGradient(stops: [(0.0, 0.0), (0.2, 0.012), (0.4, 0.05), (0.55, 0.085), (0.68, 0.05), (0.82, 0.012), (1, 0)].map { .init(color: tint.opacity($0.1), location: $0.0) },
-                                  startPoint: .leading, endPoint: .trailing)
-        return ImageRenderer(content: band.frame(width: 170, height: 420).rotationEffect(.degrees(20)).frame(width: 256, height: 256).clipped()).cgImage
+        let tint = LauncherPalette.artworkSweep
+        let peak = 0.095
+        let stops: [Gradient.Stop] = (0...24).map { i in
+            let loc = Double(i) / 24.0
+            let u = (loc - 0.5) * Double(spanInHeight)   // u < 0 在左（拖尾），u > 0 在右（前缘）
+            let s = -u                                   // 同 shader 的 sweep = beam - coord（s > 0 为拖尾）
+            let a = exp(-(s * s) / (s > 0 ? 0.18 : 0.07)) * peak
+            return .init(color: tint.opacity(a), location: loc)
+        }
+        let band = LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
+        // 旋转 20° 后水平投影会拉长 1/cos(20°)，先按 cos(20°) 收窄，使水平宽度与背景完全 1:1
+        return ImageRenderer(content: band.frame(width: 481, height: 1024).rotationEffect(.degrees(20)).frame(width: 512, height: 512).clipped()).cgImage
     }()
-    var body: some View { LauncherLoop(image: Self.light, motion: .sweep, period: 3.2).allowsHitTesting(false) }
+    @ObservedObject private var activity = LauncherActivity.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var windowState
+    @State private var globalOrigin = CGPoint.zero
+
+    var body: some View {
+        if let image = Self.light, !reduceMotion, !LauncherMotion.still {
+            SyncedSweepLayer(
+                image: image,
+                period: AmbientLight.sweepPeriod,
+                paused: activity.gameRunning || windowState == .inactive,
+                layoutTick: globalOrigin
+            )
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { globalOrigin = $0 }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 按缩图在窗口中的真实位置换算背景光束的偏移，让卡片与背景合为同一道穿过整窗的光
+private struct SyncedSweepLayer: NSViewRepresentable {
+    let image: CGImage
+    let period: Double
+    let paused: Bool
+    let layoutTick: CGPoint
+    func makeNSView(context: Context) -> Host { Host(image: image, period: period) }
+    func updateNSView(_ view: Host, context: Context) {
+        view.paused = paused
+        view.syncPosition()
+    }
+
+    final class Host: NSView {
+        private let period: Double
+        private let picture = CALayer()
+        private var lastKey = CGRect.zero
+        var paused = false { didSet { if paused != oldValue { hold() } } }
+
+        init(image: CGImage, period: Double) {
+            self.period = period
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.masksToBounds = true
+            picture.contents = image
+            picture.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull()]
+            layer?.addSublayer(picture)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); lastKey = .zero; syncPosition() }
+        override func layout() { super.layout(); syncPosition() }
+
+        func syncPosition() {
+            guard let window, bounds.width > 0, bounds.height > 0 else { return }
+            let winSize = window.contentView?.bounds.size ?? window.frame.size
+            guard winSize.width > 0, winSize.height > 0 else { return }
+            let centerInWin = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil)
+            let key = CGRect(x: centerInWin.x.rounded(), y: centerInWin.y.rounded(), width: winSize.width.rounded(), height: winSize.height.rounded())
+            guard key != lastKey || picture.animation(forKey: "sweep") == nil else { return }
+            lastKey = key
+
+            let W = winSize.width, H = winSize.height
+            let uvX = centerInWin.x / W
+            let uvY = 1.0 - centerInWin.y / H   // AppKit y 往上，shader uv.y 往下
+            let pX = (uvX - 0.5) * (W / H)
+            let pY = uvY - 0.5
+            let cardCoord = pX + pY * 0.364     // 与 AmbientLight 的 20° 斜率完全一致
+
+            let bandSize = max(max(bounds.width, bounds.height) * 2.0, H * ArtworkFetchSweep.spanInHeight)
+            picture.bounds.size = CGSize(width: bandSize, height: bandSize)
+            picture.position = CGPoint(x: bounds.midX, y: bounds.midY)
+
+            let fromX = bounds.midX + (-1.8 - cardCoord) * H
+            let toX = bounds.midX + (1.8 - cardCoord) * H
+            let move = CABasicAnimation(keyPath: "position.x")
+            move.fromValue = fromX
+            move.toValue = toX
+            move.duration = period
+            move.repeatCount = .infinity
+            move.isRemovedOnCompletion = false
+            move.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: period)
+            picture.add(move, forKey: "sweep")
+            if paused { hold() }
+        }
+
+        private func hold() {
+            let now = picture.convertTime(CACurrentMediaTime(), from: nil)
+            if paused { picture.speed = 0; picture.timeOffset = now }
+            else {
+                let at = picture.timeOffset
+                picture.speed = 1; picture.timeOffset = 0; picture.beginTime = 0
+                picture.beginTime = picture.convertTime(CACurrentMediaTime(), from: nil) - at
+            }
+        }
+    }
 }
 
 struct GameInfoPanel: View {
@@ -106,7 +210,7 @@ struct GameInfoPanel: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            Text(value).font(mono ? .mono(11) : LauncherTheme.TypeStyle.detailStrong).monospacedDigit().lineLimit(1).truncationMode(.middle)
+            Text(value).font(mono ? LauncherTheme.TypeStyle.pathSmall : LauncherTheme.TypeStyle.detailStrong).monospacedDigit().lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(value == "-" ? LauncherTheme.Colors.tertiary : LauncherTheme.Colors.text)
         }
         .padding(.vertical, 6)

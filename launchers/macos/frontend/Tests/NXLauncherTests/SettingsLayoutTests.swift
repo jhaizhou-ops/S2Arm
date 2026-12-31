@@ -1701,6 +1701,8 @@ import S2ArmAppleAdapter
             XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "home.search.field" }, "键盘不能使搜索框失焦收起")
             XCTAssertTrue(navigation.activeWindow === keyboard.panel)
             keyboard.value = "Original"
+            XCTAssertFalse(navigation.visible, "键盘打开时没有框")
+            navigation.handle(.down); XCTAssertEqual(navigation.focusedID, "pad.key.q", "第一下让框出现在 q")
             navigation.handle(.confirm)
             XCTAssertEqual(keyboard.value, "Originalq")
             try snapshot(try XCTUnwrap(keyboard.panel.contentView), "search-keyboard-" + language.code)
@@ -2461,7 +2463,7 @@ import S2ArmAppleAdapter
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         for language in [Lang.zh, .en] {
-            let (host, window) = try await render(AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture")),
+            let (host, window) = try await render(AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture", tab: .play)),
                                                 fixture: fixture, language: language)
             defer { window.close() }
             let targets = fixture.navigation.controlTargets(in: window)
@@ -2650,6 +2652,8 @@ import S2ArmAppleAdapter
             let pages: [(String, AnyView)] = [
                 ("settings", AnyView(EnvironmentView(model: fixture.model))),
                 ("launch-settings", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture"))),
+                ("launch-settings-general", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture", tab: .general))),
+                ("launch-settings-play", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture", tab: .play))),
                 ("input-settings", AnyView(InputSettingsSheet(model: fixture.model, gameID: "fixture"))),
                 ("downstream", AnyView(DownstreamConfirmSheet(model: fixture.model, gameID: "fixture", zh: language == .zh))),
                 ("storage", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture"))),

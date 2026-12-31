@@ -72,7 +72,7 @@ struct ExportSheetView: View {
         .onChange(of: model.installMode) { _ in seed() }
         .onExitCommand { dismiss() }
         .appleLoginSheet(model, host: "exportSheet")   // ① 选了 Apple ID 还没登录：就地登录，不离开这页
-        .launcherSheet(.form, height: LauncherTheme.Metrics.tallHeight)
+        .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .font(LauncherTheme.TypeStyle.detail)
         .preferredColorScheme(.dark)
         .tint(LauncherPalette.cream)
@@ -89,21 +89,21 @@ struct ExportSheetView: View {
     // ---- 确认页 ----
 
     private var form: some View {
-            VStack(alignment: .leading, spacing: 0) {
+            LauncherGroups(gap: LauncherTheme.Space.section) {
             LauncherFormStep(t("exportsheet.sign.title")) {
                 ExportSigning(model: model, sign: sign) { sign = $0; seeded = true }
             }
             InstallLayoutRow(model: model, gameId: id, refreshOnAppear: false, selection: $layout, exportSign: sign, title: t("exportsheet.layout.title"))
-            LauncherFormStep(t("exportsheet.devices.title"), last: true) {
+            LauncherFormStep(t("exportsheet.devices.title")) {
                 if model.exportPhones == nil {
-                    HStack(spacing: 8) { LauncherSpinner(); Text(t("exportsheet.devices.loading")).launcherProcessing() }
+                    HStack(spacing: 8) { LauncherSpinner(); Text(t("exportsheet.devices.loading")).launcherProcessing().launcherGroupLine() }
                 }
                 VStack(spacing: 0) {
                     if model.exportPhones?.isEmpty == true { noDeviceRow; CardDivider(full: true) }
                     ForEach(rows) { row in deviceRow(row); CardDivider(full: true) }
                     ExportFolderRow(on: exportsFolder, folder: exportsFolder ? $folder : Binding(get: { nil }, set: { folder = $0 }), home: folderHome, id: "exportsheet.folder") { toFolder = $0 }
                 }
-                .padding(.vertical, -LauncherTheme.Space.small)
+                .padding(.vertical, -LauncherTheme.Space.medium)   // 每行自己的上下留白：第一行对齐左栏标题
             }
             }
     }
@@ -114,7 +114,7 @@ struct ExportSheetView: View {
             HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
                 Image(systemName: "iphone.slash").font(.system(size: LauncherTheme.IconSize.row)).foregroundStyle(LauncherTheme.Colors.secondary).frame(width: 16, height: 20).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t("exportsheet.devices.none")).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text).frame(minHeight: 20)
+                    Text(t("exportsheet.devices.none")).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text).frame(minHeight: 20).launcherGroupLine()
                     Text(loc.t("exportsheet.devices.connect")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
                 Spacer(minLength: 0)
@@ -140,7 +140,7 @@ struct ExportSheetView: View {
     /// 设备自己的提醒：读不出来的单独给重试和复制入口
     @ViewBuilder private func noteView(_ n: ExportDeviceRow.Note) -> some View {
         let key: String? = switch n {
-        case .offline, .deviceAccess: nil
+        case .offline, .deviceAccess: nil   // 各有自己的一行
         case .needCert: "needCert"
         case .launcherSigned: "launcherSigned"
         case .noShell: sign == "none" ? "noShellSelfSign" : "noShell"
@@ -148,7 +148,6 @@ struct ExportSheetView: View {
         case .standaloneSelfSign: "standaloneSelfSign"
         }
         if let key { LauncherWarning(loc.t("exportsheet.warn." + key + ".title"), loc.t("exportsheet.warn." + key)).padding(.top, LauncherTheme.Space.xSmall) }
-        else { Text(t("exportsheet.note.offline")) }
     }
 
     private func linkTitle(_ n: ExportDeviceRow.Note?) -> String {
@@ -165,6 +164,8 @@ struct ExportSheetView: View {
     @ViewBuilder private func deviceRow(_ row: ExportDeviceRow) -> some View {
         if case .deviceAccess = row.note {
             ExportReadFailure(model: model, row: row)
+        } else if row.note == .offline {
+            ExportOfflineRow(model: model, row: row)
         } else {
             checkRow(row)
         }
@@ -238,14 +239,11 @@ struct ExportReadFailure: View {
             HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
                 LauncherCheckmark(false).frame(height: 20).opacity(0.5).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).frame(minHeight: 20).launcherTooltip(name)
+                    Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).frame(minHeight: 20).launcherTooltipIfCut(name)
                     if reading {
-                        HStack(alignment: .top, spacing: LauncherTheme.Space.small) {
-                            LauncherSpinner()
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(text("busy"))
-                                Text(text("keep")).launcherWrap()
-                            }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(text("busy")) }
+                            UnlockHint(text: text("keep"), iconWidth: 16)
                         }
                         .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).padding(.vertical, 2)
                     } else {
@@ -282,6 +280,29 @@ struct ExportReadFailure: View {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(2))
             copied = false
+        }
+    }
+}
+
+/// 没连着的设备：不能勾，写怎么接上；右边只重读这一台，别的行和勾选不动。读到了也不替玩家勾上
+struct ExportOfflineRow: View {
+    let model: S2ArmLauncherModel
+    let row: ExportDeviceRow
+    @EnvironmentObject var loc: Localizer
+    @State private var reading = false
+
+    var body: some View {
+        ExportCheckRow(title: ExportSheetView.deviceLabel(kind: row.kind, name: row.name, language: loc.lang.sharedCode), on: false, enabled: false, dimsText: false,
+                       id: "exportsheet.device." + row.device, toggle: {}) {
+            if reading { Text(loc.t("exportsheet.read.busy")) }
+            else { (Text(loc.t("save.place.offline")).foregroundColor(LauncherPalette.warning) + Text(" · " + loc.t("exportsheet.offline.next"))).launcherWrap() }
+        } trailing: {
+            ExportRefreshButton(title: BackendText.launcherText("export.android.refresh", language: loc.lang.sharedCode), id: "exportsheet.refresh." + row.device, busy: reading) { reading = true }
+        }
+        .task(id: reading) {
+            guard reading else { return }
+            await model.retryExportPhone(row.device)
+            reading = false
         }
     }
 }

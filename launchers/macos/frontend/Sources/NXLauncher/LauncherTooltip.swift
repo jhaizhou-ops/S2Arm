@@ -14,6 +14,48 @@ public extension View {
     }
 }
 
+package extension View {
+    /// 名字、路径、一行说明：真的被截断才有提示，全都看得到时不重复一遍。`scale`：文字放不下先缩到几成（minimumScaleFactor）
+    func launcherTooltipIfCut(_ text: String, scale: CGFloat = 1) -> some View {
+        background(ViewThatFits(in: .horizontal) {
+            LauncherScaledIdeal(scale: scale) { self.fixedSize() }.hidden()
+            Color.clear.launcherTooltip(text)
+        }.accessibilityHidden(true))
+    }
+    /// 最多几行的字：行数在这里给，前面不要再写 lineLimit（里层的会盖掉外层的，量不到全文有多高）
+    func launcherTooltipIfCut(_ text: String, lines: Int) -> some View {
+        lineLimit(lines).background(ViewThatFits(in: .vertical) {
+            fixedSize(horizontal: false, vertical: true).hidden()
+            Color.clear.launcherTooltip(text)
+        }.accessibilityHidden(true))
+    }
+}
+
+/// 写全、缩到最小时有多宽；高度不参与比较
+struct LauncherScaledIdeal: Layout {
+    let scale: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: (subviews.first?.sizeThatFits(.unspecified).width ?? 0) * scale, height: 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .unspecified)
+    }
+}
+
+private struct LauncherTooltipsOffKey: EnvironmentKey { static let defaultValue = false }
+
+package extension EnvironmentValues {
+    var launcherTooltipsOff: Bool {
+        get { self[LauncherTooltipsOffKey.self] }
+        set { self[LauncherTooltipsOffKey.self] = newValue }
+    }
+}
+
+package extension View {
+    /// 这里面的提示都不出、正开着的收掉：同一窗口里有浮层盖着时用在底下那层（提示只看鼠标位置，不知道自己被盖住）。外层关了，里层开不回来
+    func launcherTooltipsOff(_ off: Bool = true) -> some View { transformEnvironment(\.launcherTooltipsOff) { $0 = $0 || off } }
+}
+
 /// ⓘ 里要对照着看的说明：标题（右边可带一个值）、一句用途、几列左右对照、线下一句收尾。`answers`：左问右答，答案加重、用途在线上面；否则是「名目 → 内容」两栏
 public struct LauncherTipContent {
     public var title = "", value = "", lead = "", foot = ""
@@ -21,6 +63,8 @@ public struct LauncherTipContent {
     public var answers = false
     /// 一题一段：题目粗体在上、说明在下，段间一条线
     public var topics = false
+    /// 名称一般粗细，线下逐项列出；只有 `points` 时不画线（同 `init(name:points:)`）
+    public var points: [String]?
     /// 收尾和上面的对照列之间画线
     public var footRule = true
     /// 说明句前面加上标题。每行都是「名目：内容」（开着 / 关着）时排成左右两栏，折行也对得齐
@@ -36,8 +80,14 @@ public struct LauncherTipContent {
     public init(title: String = "", value: String = "", lead: String = "", foot: String = "", rows: [(String, String)] = [], answers: Bool = false, topics: Bool = false, footRule: Bool = true) {
         self.title = title; self.value = value; self.lead = lead; self.foot = foot; self.rows = rows; self.answers = answers; self.topics = topics; self.footRule = footRule
     }
+    /// 放不下的全名（一般粗细）加上逐项说明；`name` 空着 = 只列说明
+    public init(name: String = "", points: [String]) { title = name; self.points = points }
     /// 旁白读的整段
     public var text: String {
+        if let points { return ([title] + points).filter { !$0.isEmpty }.joined(separator: "\n") }
+        return whole
+    }
+    private var whole: String {
         ([value.isEmpty ? title : title + " " + value, lead] + rows.map { $0.0 + " " + $0.1 } + [foot]).filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
@@ -45,7 +95,25 @@ public struct LauncherTipContent {
 public struct LauncherTipView: View {
     public let content: LauncherTipContent
     public init(content: LauncherTipContent) { self.content = content }
-    public var body: some View {
+    public var body: some View { if let points = content.points { named(points) } else { sections } }
+    private func named(_ points: [String]) -> some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+            if !content.title.isEmpty { Text(content.title).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.text) }
+            if !content.title.isEmpty, !points.isEmpty { rule }
+            if !points.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(points.indices, id: \.self) { i in
+                        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+                            Circle().fill(LauncherTheme.Colors.tertiary).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                            Text(points[i]).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.text.opacity(0.9))
+                        }
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    private var sections: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             if !content.title.isEmpty { VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.large) {
@@ -125,9 +193,15 @@ private struct LauncherTooltipTracking: NSViewRepresentable {
     let note: Bool
     let content: LauncherTipContent?
     let delay: Double
+    @Environment(\.launcherTooltipsOff) private var off
     func makeNSView(context: Context) -> LauncherTooltipAnchor { LauncherTooltipAnchor() }
     func updateNSView(_ view: LauncherTooltipAnchor, context: Context) {
         view.text = text; view.placement = placement; view.note = note; view.content = content; view.delay = delay
+        let shown = shown && !off
+        if view.off != off {
+            view.off = off
+            if off { view.cancelPending(); view.presenter?.dismiss(for: view) }
+        }
         view.presenter?.refresh(for: view)
         guard view.shown != shown else { return }
         view.shown = shown
@@ -150,6 +224,8 @@ public final class LauncherTooltipAnchor: NSView {
     public var note = false
     public var content: LauncherTipContent?
     public var delay: Double = 0
+    /// 被浮层盖着，或这里不要提示（launcherTooltipsOff）
+    var off = false
     /// false = 别人决定什么时候出（一面名字墙共用一个），自己不看鼠标
     public var tracks = true
     public weak var presenter: LauncherTooltipPresenter?
@@ -207,7 +283,7 @@ public final class LauncherTooltipPresenter {
 
     public func show(for anchor: LauncherTooltipAnchor) {
         dismiss()
-        guard let window = anchor.window, LauncherWindowPresenter.current.isShown(window), !anchor.isHiddenOrHasHiddenAncestor,
+        guard !anchor.off, let window = anchor.window, LauncherWindowPresenter.current.isShown(window), !anchor.isHiddenOrHasHiddenAncestor,
               !anchor.visibleRect.isEmpty, !anchor.text.isEmpty else { return }
         source = anchor
         func observe(_ name: Notification.Name, object: AnyObject) {
@@ -316,7 +392,7 @@ public final class LauncherTooltipBubble: NSView {
         let parts = note ? [text] : text.split(separator: "\n", maxSplits: 1).map(String.init)
         func style(_ size: CGFloat, _ weight: NSFont.Weight, _ color: Color, _ alignment: NSTextAlignment) -> [NSAttributedString.Key: Any] {
             let lines = NSMutableParagraphStyle(); lines.lineSpacing = 3; lines.paragraphSpacing = 4; lines.alignment = alignment
-            return [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: NSColor(color), .paragraphStyle: lines]
+            return [.font: NSFont.systemFont(ofSize: LauncherTextSize.current.text(size), weight: weight), .foregroundColor: NSColor(color), .paragraphStyle: lines]
         }
         func styled(_ alignment: NSTextAlignment) -> NSAttributedString {
             let whole = NSMutableAttributedString(string: parts.first ?? "", attributes: note ? style(12, .regular, LauncherTheme.Colors.text, alignment)

@@ -71,6 +71,7 @@ struct CreditsSheet: View {
         .onAppear { wheel.moves = moves && !reduceMotion }.onChange(of: reduceMotion) { wheel.moves = moves && !$0 }
         .onChange(of: showDisclaimer) { wheel.covered = $0 }
         .sheet(isPresented: $showDisclaimer) { DisclaimerSheet().environmentObject(loc) }
+        .launcherClickOutsideCloses { dismiss() }
         .launcherSheet(.form)
         .accessibilityIdentifier("credits.sheet")
     }

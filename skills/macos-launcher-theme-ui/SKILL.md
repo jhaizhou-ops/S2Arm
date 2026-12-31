@@ -109,7 +109,7 @@ Use this skill whenever editing SwiftUI views in `launchers/macos/frontend/Sourc
 | Something the user must read or act on | 3 pt bar on the left | — | `.launcherNotice(_:)` |
 | Progress | Straight bar | `4 pt` | `LauncherProgressBar(value:tint:)`, under the text it describes |
 | Busy, amount unknown | Ring | `16 pt` | `LauncherSpinner(size:color:)`; the system spinner is dark grey on this background |
-| Anything done in order | Number circle, thin line, indented content | `24 pt` mark | Form: `LauncherFormStep`; instructions: `LauncherGuideSteps`; otherwise `LauncherStep(_:state:last:gap:content:)` |
+| Anything done in order | Number circle, thin line, indented content | `24 pt` mark | Form: `LauncherFormStep` inside `LauncherGroups(gap:)` (title in the left column, content on the right, no connecting line); instructions: `LauncherGuideSteps`; otherwise `LauncherStep(_:state:last:gap:content:)` |
 | Extra detail nobody has to read | ⓘ beside the title | — | `LauncherInfoTip(text:id:)` |
 | Several groups of settings in one sheet | Group names in a left column, one line between groups | — | `LauncherGroups { CardGroup… }`; if the right column would be under 520 pt, put the name above the group |
 | Text that may wrap | — | — | `.launcherWrap()`: same number of lines, evened out, so the last line never holds one or two characters |

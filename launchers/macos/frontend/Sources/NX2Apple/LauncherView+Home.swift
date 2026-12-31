@@ -132,10 +132,10 @@ extension LauncherView {
                 HeroUpdateButton(model: model, game: game)
                 if Self.homePrimaryID(game) != "hero.exportSheet" {   // 主按钮已经是「导出…」/「续签」的款不重复出
                     Button { model.openExportSheet(game.id) } label: {
-                        fitLabel(txt("exportsheet.open"), "square.and.arrow.up")
+                        fitLabel(txt("exportsheet.open"), LauncherIcon.exportFile)
                     }
                     .controllerButtonStyle(ConsolePillButtonStyle()).controllerID("hero.exportSheet")   // 只开确认页：别的作业在跑也能点，开始后排队
-                    .launcherTooltip(txt("exportsheet.open") + "\n" + txt("exportsheet.open.help"), placement: .above).accessibilityLabel(txt("exportsheet.open"))
+                    .launcherTooltip(txt("exportsheet.open.help"), placement: .above).accessibilityLabel(txt("exportsheet.open"))
                 }
                 // 安卓那一格（0.7.3）：「出安卓包」/ 安卓「更新这款」/「无需更新」同一个位置；放不下时最先收成安卓图标，这一排始终一行、不叠
                 HeroAndroidButton(model: model, game: game).layoutPriority(-1)
@@ -266,7 +266,7 @@ extension LauncherView {
         LauncherTabs(options: HomeGroup.allCases.map { ($0.rawValue, loc.t("home.group." + $0.rawValue)) },
                      selection: home.group.rawValue, idPrefix: "home.group.",
                      symbols: Dictionary(uniqueKeysWithValues: HomeGroup.allCases.map { ($0.rawValue, $0.symbol) }),
-                     compact: compact) { raw in
+                     compact: compact, prominent: true) { raw in
             if let group = HomeGroup(rawValue: raw) { home.group = group }
         }
     }
@@ -305,8 +305,8 @@ extension LauncherView {
                                 ViewThatFits(in: .horizontal) {
                                     updateBadge { Text(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.coverBadge).lineLimit(1).fixedSize() }
                                     updateBadge { Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
+                                        .launcherTooltip(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                 }
-                                    .launcherTooltip(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .accessibilityLabel(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .contentShape(Capsule(style: .circular))
                                     .highPriorityGesture(TapGesture().onEnded { focusUpdate(game) })
@@ -361,7 +361,7 @@ extension LauncherView {
                     .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 3 ? LauncherPalette.warning : .secondary)
                     .accessibilityIdentifier("hero.deviceSigningStatus")
                 if days <= 1, Self.homePrimaryID(game) != "hero.renew" {
-                    Button(txt("library.hero.renew"), icon: "arrow.clockwise") { openRenew(game) }
+                    Button(txt("library.hero.renew"), icon: LauncherIcon.update) { openRenew(game) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .controllerID("hero.deviceRenew")
                 }
@@ -455,7 +455,7 @@ extension LauncherView {
         if let slot = homeReturnSlot(game) { return slot == .game ? "gamecontroller.fill" : "arrow.up.forward.app" }
         if game.playable { return "play.fill" }
         if game.iphoneReady { return "square.and.arrow.up" }
-        return "shippingbox"
+        return LauncherIcon.pack
     }
     func homePrimaryTitle(_ game: GameSummary) -> String {
         if model.sgradeQueued(game.id) { return txt("sgrade.upgrade.queued") }   // 排在队里还没轮到：写「排队中」，不冒充在升
@@ -764,11 +764,11 @@ struct HomeMoreMenu: View {
     var items: [Item] {
         let lang = loc.lang.sharedCode
         return [
-            Item(id: "home.refresh", title: loc.t("s2arm.library.refresh"), symbol: "arrow.clockwise", disabled: model.loading) { [model] in model.refresh() },
+            Item(id: "home.refresh", title: loc.t("s2arm.library.refresh"), symbol: LauncherIcon.retry, disabled: model.loading) { [model] in model.refresh() },
             // 不连手机、不经总控台：组不带游戏的通用 S2Arm.ipa 放进「S2Arm 游戏包」（作业 installUpdate + mode export → export_shell_ipa），
             //   给 LiveContainer / SideStore / AltStore 自签（11-21 维护者；同总控台「别的工具装的」那台手机下的同名按钮）
-            Item(id: "home.batch", title: loc.t("task.batch"), symbol: "shippingbox", disabled: model.games.isEmpty) { [model] in model.openBatchSetup() },
-            Item(id: "home.exportShellIpa", title: BackendText.launcherText("console.button.exportShellIpa", language: lang), symbol: "square.and.arrow.up",
+            Item(id: "home.batch", title: loc.t("task.batch"), symbol: LauncherIcon.pack, disabled: model.games.isEmpty) { [model] in model.openBatchSetup() },
+            Item(id: "home.exportShellIpa", title: BackendText.launcherText("console.button.exportShellIpa", language: lang), symbol: LauncherIcon.exportFile,
                  disabled: false) { [model] in model.updatePhone(acceptStale: false, repack: [], language: lang, mode: "export") },
         ]
     }
@@ -779,7 +779,7 @@ struct HomeMoreMenu: View {
                 Button { dismiss(); item.action() } label: {
                     MoreMenuRowLabel(title: item.title, symbol: item.symbol)
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID(item.id).disabled(item.disabled)
+                .controllerButtonStyle(.launcherMenuRow()).controllerID(item.id).disabled(item.disabled)
             }
         }
         .padding(8).fixedSize().font(LauncherTheme.TypeStyle.body).launcherText().preferredColorScheme(.dark)

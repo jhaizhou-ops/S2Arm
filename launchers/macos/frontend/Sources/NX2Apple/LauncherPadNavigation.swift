@@ -82,7 +82,13 @@ enum LauncherPadSpatial {
 /// accessibility objects are inspected; no Accessibility permission or global events.
 @MainActor final class LauncherPadNavigation: ObservableObject, PadControlRegistry {
     @Published private(set) var focusedID: String?
+    /// 导航框正画着。新开的弹窗、页面一律不自己画框：用方向键走动（或按确认）才出现，见 `prepare`
     @Published private(set) var visible = false
+    /// 正在用手柄 / 键盘操作（点了鼠标就不算）。弹窗刚打开时可以是「在用手柄、但还没有框」
+    private(set) var driving = false
+    /// 一层一层打开的弹窗、页面；关掉回到底下那层时，框回到原来停的地方。`lit` = 离开那层时框画着
+    private var trail: [String] = []
+    private var lit: Set<String> = []
     let source = LauncherPadSource()
     let presentation = PadPresentation()
     var language = "zh-Hans"
@@ -183,7 +189,7 @@ enum LauncherPadSpatial {
         return window.convertToScreen(overlay.convert(target.intersection(overlay.clip ?? overlay.bounds), to: nil))
     }
     private func requestGeometryRefresh() {
-        guard visible, !geometryRefreshPending else { return }
+        guard driving, !geometryRefreshPending else { return }
         geometryRefreshPending = true
         // 焦点在封面上时焦点框由卡片自己画，这里不急：等放大缩小完再扫一遍整窗控件，途中扫会掉格
         let wait = focusedID?.hasPrefix("card.") == true ? 0.4 : 0
@@ -195,10 +201,11 @@ enum LauncherPadSpatial {
     }
     private func focusedControl(in clip: NSClipView) -> PadControl? { known.first { $0.id == focusedID && $0.view.isDescendant(of: clip) } }
     func refreshFocusGeometry() {
-        guard visible, !trackingMenu, let window = activeWindow else { clearRings(); return }
+        guard driving, !trackingMenu, let window = activeWindow else { clearRings(); return }
         let previousID = focusedID, previousScope = scope
         let old = overlays[window.windowNumber]?.screenTarget
         let all = prepare(in: window)
+        guard visible else { clearRings(); return }
         if previousScope == scope, let id = previousID, !id.hasPrefix("card.") {
             let selected = all.first { $0.id == id }
             let complete = selected.map { ($0.clippingFrame ?? window.frame).insetBy(dx: -1, dy: -1).contains($0.unclippedFrame ?? $0.frame) } ?? false
@@ -282,6 +289,12 @@ enum LauncherPadSpatial {
                     MainActor.assumeIsolated { self?.requestGeometryRefresh() }
                 })
             }
+            notifications.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let opened = note.object as? NSWindow, !self.known.contains(where: { $0.view.window === opened }) else { return }
+                    self.nativeButtons.addHandCursors(in: opened)
+                }
+            })
             notifications.append(center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.trackingMenu = true; self?.clearRings() }
             })
@@ -297,7 +310,9 @@ enum LauncherPadSpatial {
                     if closed === self.window { self.detach() }
                     else {
                         self.overlays.removeValue(forKey: closed.windowNumber)?.removeFromSuperview()
-                        self.memories = self.memories.filter { !$0.key.hasPrefix("\(closed.windowNumber):") }
+                        let gone = "\(closed.windowNumber):"
+                        self.memories = self.memories.filter { !$0.key.hasPrefix(gone) }
+                        self.trail.removeAll { $0.hasPrefix(gone) }; self.lit = self.lit.filter { !$0.hasPrefix(gone) }
                     }
                 }
             })
@@ -315,9 +330,13 @@ enum LauncherPadSpatial {
         for overlay in overlays.values { overlay.removeFromSuperview() }; overlays.removeAll()
         onAction = nil; defaultFocus = { nil }; context = { "home" }; text = { $0 }; source.relayPath = { nil }; source.relayAllowed = { true }; source.relayConnected = { false }
         source.assignment = { PlayerAssignment() }; source.faceMapping = { _ in .identity }; source.gen1Sideways = { _ in [] }; source.gen1Paired = { _ in [] }
-        controls.removeAll(); groups.removeAll(); window = nil
+        controls.removeAll(); groups.removeAll(); window = nil; trail = []; lit = []
     }
-    func hide() { visible = false; clearRings() }
+    func hide() { visible = false; driving = false; lit.removeAll(); clearRings() }
+    /// 换了一块内容：框先收起来，下一次走动从这里开始
+    func place(_ id: String) { visible = false; focusedID = id; clearRings() }
+    /// 关掉一块内容，回到原来那颗：用手柄走过来的才画框
+    func restore(_ id: String) { if driving { focus(id) } else { place(id) } }
     func releaseRelay() { source.releaseRelay() }
 
     var activeWindow: NSWindow? {
@@ -400,9 +419,10 @@ enum LauncherPadSpatial {
         return (registered + native).sorted(by: Self.order)
     }
     func focus(_ id: String) {
-        visible = true
-        guard let window = activeWindow else { focusedID = id; return }
+        driving = true
+        guard let window = activeWindow else { visible = true; focusedID = id; return }
         let before = prepare(in: window)
+        visible = true
         focusedID = id
         memories[scope] = id
         reveal(id, in: window)
@@ -414,10 +434,18 @@ enum LauncherPadSpatial {
         let targets = targets(in: window)
         if nextScope != scope {
             if let focusedID { memories[scope] = focusedID }
+            if visible { lit.insert(scope) } else { lit.remove(scope) }
             scope = nextScope
+            if let at = trail.lastIndex(of: scope) {
+                trail.removeSubrange((at + 1)...)
+                if !visible, let back = memories[scope], targets.contains(where: { $0.id == back }) { focusedID = back }   // 上面那层没走动过：两页都有的按钮也不留在那颗
+                visible = driving && lit.contains(scope)
+            } else { trail.append(scope); memories[scope] = nil }   // 新开的（含再打开一次）：不记得上次停在哪
             if !targets.contains(where: { $0.id == focusedID }) { focusedID = memories[scope] }
         }
         if !targets.contains(where: { $0.id == focusedID }) && !(window === self.window && focusedID?.hasPrefix("card.") == true) {
+            // 刚打开，或停着的控件没了：挑好从哪里开始走，但不画框。只是滚出画面的不算，框移到附近那一颗（refreshFocusGeometry）
+            if visible, !known.contains(where: { $0.id == focusedID && $0.enabled && $0.view.window === window && !$0.view.isHiddenOrHasHiddenAncestor }) { visible = false }
             let registeredDefault = known.first { $0.preferred && $0.enabled && $0.view.window === window && !$0.view.visibleRect.isEmpty }?.id
             // 没指定时，焦点先落在这页的确认钮（ZR 那颗，界面显示 A），但带 .back 的关闭/取消钮不自动落焦，避免误触关闭
             let submit = known.first { $0.shortcuts.contains(.rightTrigger) && !$0.shortcuts.contains(.back) && !$0.shortcutsRequireFocus && $0.enabled
@@ -448,7 +476,7 @@ enum LauncherPadSpatial {
     func handle(_ action: LauncherPadAction) {
         guard let currentWindow = activeWindow else { return }
         if !visible, currentWindow === window, let preferred = defaultFocus() { focusedID = preferred }
-        visible = true
+        driving = true
         if trackingMenu {
             switch action {
             case .confirm, .submit: sendKey(36, "\r", in: currentWindow)
@@ -470,6 +498,19 @@ enum LauncherPadSpatial {
         }
         if performShortcut(action, in: currentWindow) { return }
         if inMainContent, onAction?(action) == true { return }
+        if !visible, [.confirm, .left, .right, .up, .down].contains(action) {
+            // 画面上标着 A 的确认钮，没有框时按 A 照样算数。危险的不算：只让框出现
+            if action == .confirm, let marked = known.first(where: { $0.id == focusedID && $0.enabled && $0.view.window === currentWindow }),
+               marked.shortcuts.contains(where: { $0.displayed == .primary }), !marked.shortcutsRequireFocus, marked.ringTint != LauncherPalette.danger {
+                marked.activate(); requestGeometryRefresh(); return
+            }
+            visible = true
+            // 首页选着的卡片、下拉的当前选项本来就看得出来，从那里直接走；别处第一下只让框出现
+            if !hasDropdown, currentWindow !== window || defaultFocus() == nil {
+                if let start = all.first(where: { $0.id == focusedID }) ?? all.first(where: { !$0.id.hasSuffix(".info") }) ?? all.first { focus(start.id) }
+                return
+            }
+        }
         let selected = all.first { $0.id == focusedID }
         switch action {
         case .confirm:
@@ -572,6 +613,7 @@ enum LauncherPadSpatial {
     }
     private func linear(_ step: Int, all: [LauncherPadTarget]) {
         guard !all.isEmpty else { return }
+        if !visible, let focusedID, all.contains(where: { $0.id == focusedID }) { focus(focusedID); return }
         let index = all.firstIndex { $0.id == focusedID } ?? 0
         focus(all[(index + step + all.count) % all.count].id)
     }

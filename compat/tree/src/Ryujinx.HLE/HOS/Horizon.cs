@@ -382,11 +382,9 @@ namespace Ryujinx.HLE.HOS
 
         public void ScanAmiibo(int nfpDeviceId, string amiiboId, bool useRandomUuid)
         {
-            if (VirtualAmiibo.ApplicationBytes.Length > 0)
-            {
-                VirtualAmiibo.ApplicationBytes = [];
-                VirtualAmiibo.InputBin = string.Empty;
-            }
+            // S2Arm: always forget the previous .bin; it used to stay set when that dump had no application data, and later writes landed in it.
+            VirtualAmiibo.ApplicationBytes = [];
+            VirtualAmiibo.InputBin = string.Empty;
 
             if (NfpDevices[nfpDeviceId].State == NfpDeviceState.SearchingForTag)
             {

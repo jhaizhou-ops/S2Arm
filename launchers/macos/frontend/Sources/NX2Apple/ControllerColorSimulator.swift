@@ -13,6 +13,7 @@
 import AppKit
 import SwiftUI
 import NXCore
+import NXLauncher
 
 /// 面板文案：繁中 / 简中 / 英文三种（开发工具，不进全 App 的 l10n 文件）；跟 App 的界面语言（appLanguage），其他语言用英文
 enum SimText {
@@ -449,7 +450,7 @@ private struct SimRow: View {
                 }
             }
             Button(connected ? SimText.pick("斷開", "断开", "Disconnect") : SimText.pick("連上", "连上", "Connect")) { sim.toggleConnected(row) }
-            Button { sim.remove(row) } label: { Image(systemName: "xmark") }.launcherTooltip(SimText.pick("移除", "移除", "Remove"))
+            Button { sim.remove(row) } label: { Image(systemName: LauncherIcon.remove) }.launcherTooltip(SimText.pick("移除", "移除", "Remove"))
         }
         .foregroundStyle(connected ? .primary : .secondary)
         .padding(.horizontal, 8)

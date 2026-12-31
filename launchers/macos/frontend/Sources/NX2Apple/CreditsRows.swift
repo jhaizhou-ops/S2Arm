@@ -187,7 +187,10 @@ private final class CreditsRowStrip: NSView {
     func stale() { strip = nil; needsDisplay = true }
 
     private static let scale: CGFloat = 2
-    private static let font = Typography.manropeFont(size: 13, weight: .regular) ?? CTFontCreateUIFontForLanguage(.system, 13, nil)!
+    private static var font: CTFont {
+        let size = LauncherTextSize.current.text(13)
+        return Typography.manropeFont(size: size, weight: .regular) ?? CTFontCreateUIFontForLanguage(.system, size, nil)!
+    }
     private static let plain = NSColor(LauncherTheme.Colors.secondary).cgColor, bright = NSColor(LauncherTheme.Colors.text).cgColor
     private static let fill = NSColor(LauncherTheme.Colors.hover).cgColor
     private static func line(_ text: String, _ color: CGColor) -> CTLine {

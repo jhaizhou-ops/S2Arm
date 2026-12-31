@@ -361,6 +361,31 @@ import TestPixels
         XCTAssertNil(primary.image, "解绑时恢复原生按钮，不留下测试状态")
     }
 
+    /// 没接手柄也一样：提示框一出现，每颗按钮都换成手指游标，关掉后换回箭头
+    func testNativeAlertButtonsShowTheHandCursor() throws {
+        _ = NSApplication.shared
+        let alert = NSAlert()
+        let buttons = ["Discard", "Keep editing"].map(alert.addButton(withTitle:))
+        alert.layout()
+        let window = alert.window, navigation = LauncherPadNavigation()
+        window.isReleasedWhenClosed = false
+        navigation.source.controllers = { [] }
+        navigation.attach(window)
+        defer { navigation.detach(); window.close(); NSCursor.arrow.set() }
+        for _ in 0..<2 { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window) }
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        for button in buttons {
+            let areas = button.subviews.filter { String(describing: type(of: $0)) == "Host" }
+            XCTAssertEqual(areas.count, 1, "重复通知也只加一次")
+            NSCursor.arrow.set()
+            areas[0].mouseMoved(with: event)
+            XCTAssertEqual(NSCursor.current, .pointingHand)
+            areas[0].mouseExited(with: event)
+            XCTAssertEqual(NSCursor.current, .arrow)
+        }
+    }
+
     /// 三颗以上会竖着排，每颗都标着键，按哪个键就是哪颗
     func testEveryAlertButtonHasItsOwnControllerButton() async throws {
         _ = NSApplication.shared
@@ -421,6 +446,72 @@ import TestPixels
         }
     }
 
+    // 导航框的统一规则：页面、弹窗打开时不自己画框，用方向键走动了才出现
+    func testNothingIsSelectedUntilTheControllerMoves() async throws {
+        let fixture = ScrollFixture(), nav = fixture.navigation
+        defer { fixture.close() }
+        XCTAssertFalse(nav.visible)
+        nav.handle(.down); XCTAssertTrue(nav.visible, "第一下让框出现")
+        let first = nav.focusedID
+        nav.handle(.up); XCTAssertNotEqual(nav.focusedID, first, "第二下才走")
+        nav.hide(); XCTAssertFalse(nav.visible)
+
+        // 换到另一页：不画框；回来：停在原来那颗
+        var page = "a"; nav.context = { page }
+        let view = NSView(frame: CGRect(x: 160, y: 10, width: 80, height: 35)), token = UUID(); fixture.window.contentView?.addSubview(view)
+        let own = PadControl(token: token, id: "page.a.button", scope: "page", view: view, enabled: true, activate: {}, adjust: nil, preferred: false)
+        nav.register(own); nav.focus("page.a.button")
+        page = "b"; nav.removeControl(token); nav.refreshFocusGeometry()
+        XCTAssertFalse(nav.visible, "新开的页面不画框"); XCTAssertNil(nav.presentation.focusedToken)
+        page = "a"; nav.register(own); nav.refreshFocusGeometry()
+        XCTAssertTrue(nav.visible); XCTAssertEqual(nav.focusedID, "page.a.button")
+    }
+    func testDialogOpensWithoutARingAndTheParentGetsItsRingBack() async throws {
+        let fixture = ScrollFixture(), nav = fixture.navigation
+        defer { fixture.close() }
+        nav.focus("row.1"); XCTAssertTrue(nav.visible)
+        for danger in [false, true] {
+            let panel = NSPanel(contentRect: CGRect(x: 120, y: 120, width: 380, height: 180), styleMask: [.titled], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            var submits = 0, cancels = 0
+            func add(_ id: String, x: CGFloat, _ shortcut: PadShortcut, preferred: Bool, tint: Color? = nil, _ run: @escaping () -> Void) -> UUID {
+                let view = NSView(frame: CGRect(x: x, y: 20, width: 120, height: 40)), token = UUID(); panel.contentView?.addSubview(view)
+                nav.register(PadControl(token: token, id: id, scope: "page", view: view, enabled: true, activate: run, adjust: nil, preferred: preferred, shortcuts: [shortcut], ringTint: tint))
+                return token
+            }
+            let tokens = [add("ask.cancel", x: 20, .back, preferred: danger) { cancels += 1 },
+                          add("ask.go", x: 200, .rightTrigger, preferred: false, tint: danger ? LauncherPalette.danger : nil) { submits += 1 }]
+            LauncherWindowPresenter.current.attach(panel, fixture.window); UIStage.show(panel)
+            nav.refreshFocusGeometry()
+            XCTAssertFalse(nav.visible, "弹窗打开时没有框"); XCTAssertNil(nav.presentation.focusedToken)
+            nav.handle(.confirm)
+            if danger {
+                XCTAssertEqual(submits, 0, "没有框时按 A 不能直接删除"); XCTAssertEqual(cancels, 0)
+                XCTAssertTrue(nav.visible); XCTAssertEqual(nav.focusedID, "ask.cancel", "只让框出现，停在取消")
+            } else {
+                XCTAssertEqual(submits, 1, "确认钮标着 A，没有框也照样有效"); XCTAssertFalse(nav.visible)
+                nav.handle(.left); XCTAssertTrue(nav.visible, "走动了才出现"); XCTAssertEqual(nav.focusedID, "ask.go", "第一下只让框出现")
+            }
+            LauncherWindowPresenter.current.detach(panel, fixture.window); LauncherWindowPresenter.current.orderOut(panel); tokens.forEach(nav.removeControl); panel.close()
+            nav.refreshFocusGeometry()
+            XCTAssertTrue(nav.visible, "关掉弹窗，框回来"); XCTAssertEqual(nav.focusedID, "row.1", "停在原来那颗")
+        }
+        XCTAssertEqual(fixture.submits + fixture.cancels + fixture.rowActions, 0)
+    }
+    /// 新画面不自己指定焦点框：要指定从哪里开始走用 place，回到原处用 restore。只有这几处是接着用户刚才的操作，可以直接 focus
+    func testScreensDoNotSelectByThemselves() throws {
+        let allowed: Set<String> = ["LauncherPadNavigation.swift", "LauncherView+Home.swift", "LauncherView+PhoneConsole.swift", "HomeSearchControl.swift", "BatchExportView.swift",
+                                    "TaskPage.swift", "SavesTab.swift", "FreeSpaceView.swift", "LocalPlayersView.swift", "LauncherPadKeyboard.swift"]
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/NX2Apple").standardizedFileURL
+        let raw = try NSRegularExpression(pattern: #"(navigation|gamepad|pad|nav|LauncherPadNavigation\))\??\.focus\("#)
+        var scanned = 0
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
+            scanned += 1
+            let text = try String(contentsOf: file, encoding: .utf8)
+            if raw.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil { XCTAssertTrue(allowed.contains(file.lastPathComponent), "\(file.lastPathComponent) 打开时自己画框，改用 place 或 restore") }
+        }
+        XCTAssertGreaterThan(scanned, 40)
+    }
     func testChildPanelShortcutsDoNotLeakAndParentFocusReturns() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }

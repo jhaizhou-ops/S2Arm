@@ -319,7 +319,7 @@ struct PhoneJobPanel: View {
                 // 还没用 Apple ID 登录 / 登录过期（0.6.0 Mac：S2Arm 自己登录）：就在这里登录，登录好再点一次（RECOVERY 的「登录 Apple ID」指的就是它）
                 if let code = session.failureCode, let reason = S2ArmLauncherModel.appleLoginCodes[code] {
                     Button { model.openAppleLogin(host: model.installViewOpen != nil ? "install" : "main", reason: reason) } label: {
-                        Label(t("install.login.open"), systemImage: "person.crop.circle")
+                        Label(t("install.login.open"), systemImage: LauncherIcon.appleLogin)
                     }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerID("phone.appleLogin").controllerShortcut(.rightTrigger)
                 }
@@ -476,7 +476,7 @@ struct PhoneJobPanel: View {
 private struct NumberMark: View {
     let n: Int
     init(_ n: Int) { self.n = n }
-    var body: some View { Text("\(n)").font(LauncherTheme.TypeStyle.badge).frame(width: 22, height: 22).background(LauncherTheme.Colors.control, in: Circle()) }
+    var body: some View { Text("\(n)").font(LauncherTheme.TypeStyle.badge).frame(width: 22 + LauncherTextSize.current.icon, height: 22 + LauncherTextSize.current.icon).background(LauncherTheme.Colors.control, in: Circle()) }
 }
 
 /// 失败 / 取消的标记：和成功的 SuccessSeal 同尺寸，线条圆圈 + 符号，不垫底色

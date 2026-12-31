@@ -15,7 +15,7 @@ struct Scenario: Identifiable {
 struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
 
 @MainActor enum Scenarios {
-    static let groups = [games, keys, export, sheet, batch, login, console, signing, tv, saves, sgrade, pads, others]
+    static let groups = [games, keys, export, sheet, batch, login, console, signing, tv, saves, sgrade, pads, ingame, others]
     static var all: [Scenario] { groups.flatMap(\.items) }
 
     private static func signedOut(_ d: inout DemoScene) { d.account = ["account": "", "enabled": true] }
@@ -173,6 +173,7 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "sheet-cert", title: "导出，用我的证书", figma: "R03-05", data: { ready(&$0); $0.cert = "dev"; $0.signMode = "devCert" }) { s in s.model.openExportSheet("fixture"); try await s.until("读证书") { s.model.devCert?.imported == true }; try await s.pause(300); try await s.press("exportsheet.sign.devCert") },
         Scenario(id: "sheet-self", title: "导出 IPA，自己签", figma: "R03-06", data: { ready(&$0); $0.signMode = "external" }) { $0.model.openExportSheet("fixture") },
         Scenario(id: "sheet-empty", title: "没登录、没接设备", figma: "R03-07", data: { ready(&$0); signedOut(&$0); $0.phones = []; $0.android = false; $0.tvs = [] }) { $0.model.openExportSheet("fixture") },
+        Scenario(id: "sheet-offline", title: "导出，iPad 没连接", data: { ready(&$0); $0.phones[1]["online"] = NSNull() }) { $0.model.openExportSheet("fixture") },
         Scenario(id: "install", title: "安装中（停住）", figma: "R04-11", data: ready) { try await devices($0, hold: true) },
         Scenario(id: "install-done", title: "两台都装好", figma: "R04-12", data: ready) { try await devices($0) },
         Scenario(id: "install-locked", title: "iPhone 锁定，iPad 装好", figma: "R04-12", data: ready) { try await devices($0, fail: ["install@D1": "device_locked"]) },
@@ -609,7 +610,12 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
             s.model.openAppleLogin(host: "settings"); try await s.until("登录弹窗") { s.window?.attachedSheet?.attachedSheet != nil }
             s.model.checkForUpdatesManually(); try await s.until("查到新版") { s.model.updatePopup != nil }; s.tick()
         },
-        Scenario(id: "launch", title: "启动设置", figma: "R06-02") { $0.model.displayRequest = "fixture" },
+        Scenario(id: "launch", title: "启动设置", figma: "N87-1") { $0.model.displayRequest = "fixture" },
+        Scenario(id: "launch-general", title: "启动设置：通用与联机", figma: "N87-2") { s in s.model.displayRequest = "fixture"; try await s.press("launch.tab.general") },
+        Scenario(id: "launch-relay", title: "启动设置：指定 IP，中继两行标「所有游戏共用」", data: { $0.settings["fixture", default: [:]]["ldnMode"] = "manual" }) { s in
+            s.model.displayRequest = "fixture"; try await s.press("launch.tab.general")
+        },
+        Scenario(id: "launch-play", title: "启动设置：声音与手柄", figma: "N87-3") { s in s.model.displayRequest = "fixture"; try await s.press("launch.tab.play") },
         Scenario(id: "panel-messages", title: "消息面板") { try await $0.press("top.messages"); try await $0.pause(500) },
         Scenario(id: "panel-players", title: "玩家面板") { try await $0.press("top.player"); try await $0.pause(500) },
         Scenario(id: "panel-home-more", title: "首页更多菜单") { try await $0.press("home.more"); try await $0.pause(500) },
@@ -623,5 +629,11 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "space-all", title: "存储总览") { s in s.model.spaceRequest = "fixture"; try await s.press("space.mode.overview") },
         Scenario(id: "update", title: "S2Arm 有新版", figma: "R08-01") { s in s.model.availableUpdate = DemoUpdateDriver.offer; s.model.updatePopup = DemoUpdateDriver.offer.merging(["kind": "update"]) { $1 } },
         Scenario(id: "diag", title: "故障报修", figma: "R07-06") { $0.model.diagUploadFor = "fixture" },
+    ])
+
+    private static let ingame = ScenarioGroup(id: "游戏中面板", items: [
+        Scenario(id: "ingame-cheats", title: "游戏中：金手指面板", figma: "N83") { InGameDemo.shared.openCheats(in: $0) },
+        Scenario(id: "ingame-amiibo", title: "游戏中：amiibo 扫描", figma: "N82") { InGameDemo.shared.openAmiibo(in: $0, waiting: true) },
+        Scenario(id: "ingame-amiibo-idle", title: "游戏中：amiibo（未等待扫描）", figma: "N82") { InGameDemo.shared.openAmiibo(in: $0, waiting: false) },
     ])
 }

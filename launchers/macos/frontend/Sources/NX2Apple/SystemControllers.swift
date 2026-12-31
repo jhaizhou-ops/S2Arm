@@ -351,6 +351,10 @@ final class SystemControllers: ObservableObject {
     static func openBluetoothSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") { NSWorkspace.shared.open(url) }
     }
+
+    static func openControllerSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Game-Controller-Settings.extension") { NSWorkspace.shared.open(url) }
+    }
 }
 
 extension ControllerIcon {

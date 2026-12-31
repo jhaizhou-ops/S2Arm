@@ -18,7 +18,7 @@ package struct PadGlyph: View {
                     PadKeyShape { key.mark(in: $0) }.fill()
                 }
             }
-        } else { Image(systemName: symbol) }
+        } else { Image(systemName: PadKeyArt.drawable(symbol)) }
     }
 }
 private struct PadKeyShape: Shape {
@@ -52,6 +52,10 @@ package struct PadKeyArt: Sendable {
         case "position.left": mark = .position(-1, 0)
         default: return nil
         }
+    }
+    /// 系统画不出来的名字（GameController 会给出系统私有符号）换成通用手柄图示，不留空白
+    package static func drawable(_ symbol: String) -> String {
+        NSImage(systemSymbolName: symbol, accessibilityDescription: nil) == nil ? LauncherIcon.controllerActive : symbol
     }
     /// 占位、取大小用的系统符号
     static func system(_ symbol: String) -> String {
@@ -119,7 +123,7 @@ package struct PadKeyArt: Sendable {
     }
     /// 系统提示框的按钮只收 NSImage；模板图，颜色跟着按钮走
     package static func image(_ symbol: String) -> NSImage? {
-        let system = NSImage(systemSymbolName: system(symbol), accessibilityDescription: nil)
+        let system = NSImage(systemSymbolName: drawable(system(symbol)), accessibilityDescription: nil)
         guard let key = PadKeyArt(symbol: symbol), let system else { return system }
         let image = NSImage(size: system.size, flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }

@@ -89,16 +89,51 @@ static void test_cheat_shortcut(void) {
     NSEventModifierFlags option = NSEventModifierFlagOption;
     NSEvent *plain = key(NSEventTypeKeyDown, 0, NO);
     NSEvent *extra = key(NSEventTypeKeyDown, option | NSEventModifierFlagControl, NO);
-    expect([delegate routeCheatKey:plain] == plain && [delegate routeCheatKey:extra] == extra,
+    expect([delegate routePanelKey:plain] == plain && [delegate routePanelKey:extra] == extra,
            "other Z bindings pass through to the game");
     NSEvent *down = key(NSEventTypeKeyDown, option, NO);
-    expect(![delegate routeCheatKey:down] && cheat_panel.superview == delegate.window.contentView,
+    expect(![delegate routePanelKey:down] && [game_panel isKindOfClass:S2ACheatPanel.class] && game_panel.superview == delegate.window.contentView,
            "Option-Z opens the cheat panel when the generated character is Omega");
-    S2ACheatPanel *opened = cheat_panel;
-    [delegate routeCheatKey:key(NSEventTypeKeyDown, option, YES)];
-    [delegate routeCheatKey:key(NSEventTypeKeyUp, option, NO)];
-    expect(cheat_panel == opened, "repeat and key up leave the panel open");
-    expect(![delegate routeCheatKey:down] && !cheat_panel, "second Option-Z closes the panel");
+    S2AInGamePanel *opened = game_panel;
+    [delegate routePanelKey:key(NSEventTypeKeyDown, option, YES)];
+    [delegate routePanelKey:key(NSEventTypeKeyUp, option, NO)];
+    expect(game_panel == opened, "repeat and key up leave the panel open");
+    expect(![delegate routePanelKey:down] && !game_panel, "second Option-Z closes the panel");
+    [delegate routePanelKey:down];
+    amiibo_reader = [[S2AAmiiboReader alloc] initWithFolder:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] game:@"0"];
+    NSEvent *amiibo = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:option timestamp:0
+        windowNumber:delegate.window.windowNumber context:nil characters:@"å" charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:0];
+    expect(![delegate routePanelKey:amiibo] && [game_panel isKindOfClass:S2AAmiiboPanel.class], "Option-A replaces the cheat panel with the amiibo panel");
+    expect(![delegate routePanelKey:amiibo] && !game_panel, "second Option-A closes it");
+}
+// 读卡状态由测试给（真的在 services/S2A.Services/MacAmiibo.cs）
+static int fake_reader = 4, fake_scan;
+__attribute__((visibility("default"), used)) int S2A_MacAmiiboState(void) { return fake_reader; }
+__attribute__((visibility("default"), used)) int S2A_MacAmiiboScan(const char *id, const char *path) { (void)id; (void)path; if (!fake_scan) fake_reader = 2; return fake_scan; }
+static void test_amiibo_reader(void) {
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    S2AAmiiboReader *reader = [[S2AAmiiboReader alloc] initWithFolder:dir game:@"0"];
+    NSTimeInterval t = NSProcessInfo.processInfo.systemUptime;
+    NSDictionary *(^tag)(int) = ^(int n) { return @{@"key": [NSString stringWithFormat:@"%016d", n], @"id": [NSString stringWithFormat:@"%016d", n], @"file": @"", @"name": @"示例"}; };
+    [reader tick:t]; expect(reader.phase == S2AAmiiboIdle, "reader idle");
+    fake_reader = 1; [reader tick:t + 0.5]; expect(reader.phase == S2AAmiiboIdle, "the reader is asked once a second while nothing is scanned");
+    [reader tick:t + 2]; expect(reader.phase == S2AAmiiboWaiting, "game waits for an amiibo");
+    for (int n = 1; n <= 7; n++) {
+        fake_reader = 1; [reader scan:tag(n == 7 ? 3 : n)]; expect(reader.phase == S2AAmiiboScanning, "tag placed, game has not read it yet");
+        t = NSProcessInfo.processInfo.systemUptime; [reader tick:t + 1]; expect(reader.phase == S2AAmiiboScanning, "still waiting for the game to read");
+        fake_reader = n % 2 ? 3 : 4; [reader tick:t + 1.1]; expect(reader.phase == S2AAmiiboDone, "read, or taken away again within one sample, both count");
+        [reader tick:t + 1.6]; expect(reader.phase == S2AAmiiboDone, "the result stays for a second");
+        fake_reader = 1; [reader tick:t + 2.2]; expect(reader.phase == S2AAmiiboWaiting, "then follows the game again");
+    }
+    NSArray *want = @[tag(3)[@"key"], tag(6)[@"key"], tag(5)[@"key"], tag(4)[@"key"], tag(2)[@"key"]];
+    expect([reader.used isEqual:want] && [[[S2AAmiiboReader alloc] initWithFolder:dir game:@"0"].used isEqual:want], "last five are kept newest first, without repeats, and survive a restart");
+    expect([[S2AAmiiboReader alloc] initWithFolder:dir game:@"1"].used.count == 0, "each game has its own history");
+    [reader scan:tag(1)]; t = NSProcessInfo.processInfo.systemUptime; [reader tick:t + 5.1];
+    expect(reader.phase == S2AAmiiboFailed && [reader.used isEqual:want], "unread for five seconds fails and is not remembered");
+    fake_scan = 1; [reader scan:tag(1)]; expect(reader.phase == S2AAmiiboIdle, "game stopped waiting");
+    fake_scan = 0; fake_reader = 4; [reader clearUsed]; expect(reader.used.count == 0, "history cleared");
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+    puts("Mac amiibo reader: waiting, read, unread, history passed");
 }
 // 跑 runloop 直到条件成立：判的是条件，30 秒只是兜底（原先 2 秒，负载高的门禁机上 runloop 一轮就可能被拖过去，到点没成立就误报红）。
 //   用真实 AppKit 开关与轮询视图；合成服务回写用于验证界面不会用勾选状态冒充生效。
@@ -126,78 +161,70 @@ static void test_cheat_files(void) {
            && write(@"zz-unregistered.txt", @"[Fixture BID=0000000000000000]\n[Unregistered wrong version]\n40000000 00000000 00000003\n")
            && write(@"sources.json", @"{\"matched.txt\":{\"from\":\"library\"},\"outdated.txt\":{\"from\":\"library\"},\"wrong.txt\":{\"from\":\"player\"}}"),
            "write synthetic cheats and source metadata");
-    NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 450, 350)];
-    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir titleID:1 buildID:@"abcdef01234567890011223344556677" close:^{}];
-    panel.frame = container.bounds;
-    [container addSubview:panel];
-    [panel layoutSubtreeIfNeeded];
-    NSTableView *table = nil;
-    for (NSView *child in panel.subviews) if ([child isKindOfClass:NSScrollView.class]) table = ((NSScrollView *)child).documentView;
-    expect(table.numberOfRows == 7, "wrong-build library file and its entries are hidden");
-    NSButton *(^switchAt)(NSInteger) = ^NSButton *(NSInteger row) {
-        return (NSButton *)[table viewAtColumn:0 row:row makeIfNecessary:YES];
+    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir buildID:@"abcdef01234567890011223344556677" close:^{}];
+    NSView *container = [NSView new];
+    [container addSubview:panel];   // 放进视图才会定时重读文件
+    NSDictionary *(^row)(NSString *) = ^NSDictionary *(NSString *name) {
+        for (NSDictionary *group in panel.shown[@"groups"]) for (NSDictionary *item in group[@"rows"]) if ([item[@"name"] isEqual:name]) return item;
+        return nil;
     };
-    expect(table.selectedRow == 1 && [switchAt(1).title isEqual:@"Guest register"] && switchAt(1).enabled,
-           "library entry matches the first 16 build ID digits regardless of case or suffix");
-    [panel toggleSelection];
+    void (^toggle)(NSString *, BOOL) = ^(NSString *key, BOOL on) { [panel event:@{@"type": @"toggle", @"key": key, @"on": @(on)}]; };
+    expect(!row(@"Wrong library version") && row(@"Wrong version") && row(@"Unregistered wrong version"), "wrong-build library file and its entries are hidden");
+    expect([row(@"Guest register")[@"enabled"] boolValue] && !row(@"Guest register")[@"state"],
+           "library entry matches the first 16 build ID digits regardless of case or suffix; off shows no status");
+    toggle(activeKey, YES);
+    expect([row(@"Guest register")[@"busy"] boolValue], "the switch is busy while the file is written");
     expect(run_until(^BOOL{ return [enabled() isEqual:[activeKey stringByAppendingString:@"\n"]]; }), "game toggle writes the shared enabled.txt");
-    NSTextField *(^statusAt)(NSInteger) = ^NSTextField *(NSInteger row) {
-        return (NSTextField *)[table viewAtColumn:1 row:row makeIfNecessary:YES];
-    };
-    expect([statusAt(1).stringValue isEqual:@"Waiting to take effect…"], "checked without engine acknowledgement stays pending");
+    expect(run_until(^BOOL{ return ![row(@"Guest register")[@"busy"] boolValue]; }) && [row(@"Guest register")[@"state"] isEqual:@"Waiting to take effect…"],
+           "checked without engine acknowledgement stays pending");
     expect(write(@"status.txt", [activeKey stringByAppendingString:@"\t生效中\n"]), "simulate engine acknowledgement");
-    expect(run_until(^BOOL{ return [statusAt(1).stringValue isEqual:@"Active"]; }), "UI shows real status after the engine file changes");
+    expect(run_until(^BOOL{ return [row(@"Guest register")[@"state"] isEqual:@"Active"]; }), "UI shows real status after the engine file changes");
     // 启动器保留本条并另开一条；窗口一直开着，界面必须读到新的第二个开关。
     expect(write(@"enabled.txt", [NSString stringWithFormat:@"%@\n%@\n", activeKey, otherKey]), "simulate launcher adding another entry");
-    expect(run_until(^BOOL{
-        return switchAt(2).state == NSControlStateValueOn;
-    }), "open game panel reflects launcher changes");
-    [panel toggleSelection];
+    expect(run_until(^BOOL{ return [row(@"Other entry")[@"on"] boolValue]; }), "open game panel reflects launcher changes");
+    toggle(activeKey, NO);
     expect(run_until(^BOOL{ return [enabled() isEqual:[otherKey stringByAppendingString:@"\n"]]; }), "disabling one item preserves launcher selection");
-    expect(write(@"status.txt", [activeKey stringByAppendingString:@"\t关\n"]), "simulate engine off acknowledgement");
-    expect(run_until(^BOOL{ return [statusAt(1).stringValue isEqual:@"Off"]; }), "off acknowledgement is rendered");
-    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
-    [panel toggleSelection];
-    expect([switchAt(4).title isEqual:@"Wrong version"] && !switchAt(4).enabled &&
-           [statusAt(4).stringValue isEqual:@"Build mismatch"] && ![enabled() containsString:@"Wrong version"],
-           "manually imported wrong build is shown with a disabled switch and cannot turn on");
-    expect([switchAt(6).title isEqual:@"Unregistered wrong version"] && !switchAt(6).enabled &&
-           [statusAt(6).stringValue isEqual:@"Build mismatch"],
-           "unregistered wrong build is treated as a player file");
+    expect(run_until(^BOOL{ return ![row(@"Guest register")[@"on"] boolValue] && [row(@"Guest register")[@"state"] isEqual:@"Waiting to take effect…"]; }),
+           "turned off while the engine still applies it: waiting");
+    expect(write(@"status.txt", [activeKey stringByAppendingString:@"\t关\n"]), "simulate the engine stopping it");
+    expect(run_until(^BOOL{ return !row(@"Guest register")[@"state"]; }), "an entry that is off shows no status");
+    toggle(@"wrong.txt/Wrong version", YES);
+    for (NSString *name in @[@"Wrong version", @"Unregistered wrong version"])
+        expect(![row(name)[@"enabled"] boolValue] && [row(name)[@"state"] isEqual:@"Wrong version"], "a player's file for another build is shown with a disabled switch");
+    expect(![enabled() containsString:@"Wrong version"], "and cannot turn on");
     [panel removeFromSuperview];
     [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
     puts("Mac cheat panel: shared files, readback, build ID and source filtering passed");
 }
 
-static void test_cheat_navigation(void) {
-    NSURL *dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
-    expect([NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil],
-           "create navigation fixture directory");
-    NSMutableString *entries = [NSMutableString string];
-    for (int i = 0; i < 12; i++) [entries appendFormat:@"[Entry %d]\n40000000 00000000 00000000\n", i];
-    expect([entries writeToURL:[dir URLByAppendingPathComponent:@"entries.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil],
-           "write navigation fixture");
-    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir titleID:1 buildID:@"" close:^{}];
-    NSTableView *table = nil;
-    for (NSView *child in panel.subviews) if ([child isKindOfClass:NSScrollView.class]) table = ((NSScrollView *)child).documentView;
-    expect(table != nil && table.selectedRow == 1, "first entry selected after the file heading");
-    [panel navigateHeld:1 atTime:0];
-    [panel navigateHeld:1 atTime:0.25];
-    expect(table.selectedRow == 2, "tap moves immediately and waits before repeating");
-    [panel navigateHeld:1 atTime:0.27];
-    [panel navigateHeld:1 atTime:0.34];
-    expect(table.selectedRow == 4, "held direction advances repeatedly");
-    [panel navigateHeld:1 atTime:1.05];
-    [panel navigateHeld:1 atTime:1.09];
-    expect(table.selectedRow == 6, "long hold accelerates without catching up missed frames");
-    [panel navigateHeld:-1 atTime:1.10];
-    [panel navigateHeld:0 atTime:1.11];
-    [panel navigateHeld:0 atTime:1.9];
-    expect(table.selectedRow == 5, "reversal is immediate and release stops navigation");
-    expect(table.selectedRow == 5, "selection survives idle samples");
-    [panel navigateHeld:-1 atTime:1.91];
-    expect(table.selectedRow == 4, "a fresh tap moves immediately after release");
-    [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+static void test_panel_navigation(void) {
+    void *lib = dlopen("@executable_path/libs2a_ingame.dylib", RTLD_NOW);
+    int *inputs = dlsym(lib, "ingame_fake_inputs"), *count = dlsym(lib, "ingame_fake_count");
+    __strong void (^*event)(NSDictionary *) = (__strong void (^*)(NSDictionary *))dlsym(lib, "ingame_fake_event");
+    expect(inputs && count && event, "fake panel library loads");
+    __block int closed = 0;
+    S2AInGamePanel *panel = [[S2AInGamePanel alloc] initWithKind:@"cheats" config:@{} close:^{ closed++; }];
+    *count = 0;
+    [panel holdDirection:S2APanelDown atTime:0];
+    [panel holdDirection:S2APanelDown atTime:0.25];
+    expect(*count == 1, "tap moves immediately and waits before repeating");
+    [panel holdDirection:S2APanelDown atTime:0.27];
+    [panel holdDirection:S2APanelDown atTime:0.34];
+    expect(*count == 3, "held direction advances repeatedly");
+    [panel holdDirection:S2APanelDown atTime:1.05];
+    [panel holdDirection:S2APanelDown atTime:1.09];
+    expect(*count == 5 && inputs[4] == S2APanelDown, "long hold accelerates without catching up missed frames");
+    [panel holdDirection:S2APanelUp atTime:1.10];
+    [panel holdDirection:S2APanelNone atTime:1.11];
+    [panel holdDirection:S2APanelNone atTime:1.9];
+    expect(*count == 6 && inputs[5] == S2APanelUp, "reversal is immediate and release stops navigation");
+    [panel holdDirection:S2APanelUp atTime:1.91];
+    expect(*count == 7, "a fresh tap moves immediately after release");
+    expect(!panel_stick(9000, -17000) && panel_stick(9000, -20000) == 1u << 15 && panel_stick(0, -14000) == 1u << 15 && !panel_stick(0, -12000),
+           "left stick moves down past the threshold and releases with hysteresis");
+    expect(panel_stick(0, 32767) == 1u << 13 && panel_stick(-32767, 1000) == 1u << 12 && panel_stick(32767, 1000) == 1u << 14 && !panel_stick(0, 0), "stick up, left, right");
+    (*event)(@{@"type": @"close"});
+    expect(closed == 1, "closing from the panel reaches the game window");
 }
 static uint64_t g_fake_mouse_ns;   // #2131 鼠标时间窗的假时钟
 static uint64_t fake_mouse_now(void) { return g_fake_mouse_ns; }
@@ -717,6 +744,8 @@ static void test_capture_key_order(void) {
 @property double lastEventTimestamp;
 @property(copy) void (^valueChangedHandler)(GCExtendedGamepad *, GCControllerElement *);
 @property(weak) FakeController *controller;
+@property(strong) id buttonHome;
+@property(strong) id buttonOptions;
 @end
 @implementation FakePad
 @end
@@ -1736,6 +1765,68 @@ static void test_shared_input_config(void) {
     printf("input_config_apple details: %u/%u checks (actual Mac/iOS readers on macOS, no UI/device/game)\n",n,n);
 #undef CONFIG_EXPECT
 }
+// 提示里的 HOME 图示：跟着手柄换；macOS 27 把这颗键留给系统时（缺省）不写，免得叫人按了却开 Games
+static BOOL g_home_ours;
+static BOOL fake_home_is_ours(void) { return g_home_ours; }
+static void test_panel_home_symbol(void) {
+    BOOL (*real)(void) = read_home_is_ours; read_home_is_ours = fake_home_is_ours;
+    FakePad *pad = [FakePad new]; FakeController *c = fake_controller(pad); GCController *gc = (GCController *)c;
+    g_home_ours = YES; c.productCategory = @"DualSense";
+    expect(panel_home_symbol(gc) == nil && panel_home_symbol(nil) == nil, "no Home button, no symbol");
+    pad.buttonHome = NSNull.null;
+    expect([panel_home_symbol(gc) isEqual:@"logo.playstation"], "DualSense shows the PS logo");
+    c.productCategory = @"Xbox One"; expect([panel_home_symbol(gc) isEqual:@"logo.xbox"], "Xbox pad shows the Xbox logo");
+    c.productCategory = @"Switch Pro Controller"; expect([panel_home_symbol(gc) isEqual:@"house.fill"], "other pads show the house");
+    g_home_ours = NO; expect(panel_home_symbol(gc) == nil, "system keeps the button: not mentioned");
+    expect(home_is_ours_by_setting(1, 0) && home_is_ours_by_setting(NSIntegerMax, 0) && home_is_ours_by_setting(0, NSIntegerMax), "deferred to the app or system response off: ours");
+    expect(!home_is_ours_by_setting(0, 0) && !home_is_ours_by_setting(0, 1) && !home_is_ours_by_setting(-1, -1), "default or unreadable: the system's");
+    pad.buttonOptions = NSNull.null;
+    // 归系统时改写同时按的两颗：任天堂 - +，单只 Joy-Con / 键盘 / 没接手柄不写
+    expect([panel_open_keys(gc, (__bridge const void *)gc) isEqual:(@[@"minus", @"plus"])], "system keeps Home: minus and plus");
+    c.productCategory = @"DualSense"; expect([panel_open_keys(gc, (__bridge const void *)gc) isEqual:(@[@"create", @"line.3.horizontal"])], "DualSense shows its own two icons");
+    c.productCategory = @"Xbox One"; expect([panel_open_keys(gc, (__bridge const void *)gc) isEqual:(@[@"rectangle.on.rectangle", @"line.3.horizontal"])], "Xbox pad shows its own two icons");
+    c.productCategory = @"Switch Pro Controller";
+    expect(!panel_open_keys(nil, NULL).count && !panel_open_keys(nil, &kbd_slot_id).count, "no pad or keyboard: keyboard keys only");
+    expect(panel_open_keys(nil, &ns2_slot_id[1]).count == 0, "a single Joy-Con has only one of the two");
+    GCController *system = [GCController controllerWithExtendedGamepad];
+    expect(panel_open_keys(system, (__bridge const void *)system).count == (system.extendedGamepad.buttonOptions ? 2 : 0), "other pads show their own two buttons");
+    // 系统认不出的通用手柄：四颗用位置（不标可能印错的字母），两颗小键用缺省的 - +
+    static int generic; g_slot0_unknown = YES;
+    expect([panel_glyphs(nil, &generic)[@"a"] hasPrefix:@"position."] && [panel_glyphs(nil, &generic)[@"b"] hasPrefix:@"position."], "unknown pad: positions, not letters");
+    expect([panel_open_keys(nil, &generic) isEqual:(@[@"minus", @"plus"])], "unknown pad: default minus and plus");
+    g_slot0_unknown = NO; expect([panel_glyphs(nil, &generic)[@"a"] hasSuffix:@".circle"], "known pad keeps its letters");
+    g_home_ours = YES; expect([panel_open_keys(gc, (__bridge const void *)gc) isEqual:@[@"house.fill"]], "Home is ours: only Home");
+    for (NSString *name in @[@"minus", @"plus", @"line.3.horizontal", @"rectangle.on.rectangle", @"house.fill", @"logo.playstation", @"logo.xbox"]) expect([NSImage imageWithSystemSymbolName:name accessibilityDescription:nil] != nil, "prompt symbols really draw");
+    read_home_is_ours = real;
+}
+// 整条路走一遍 sample_input：- + 同时短按开、再按关；先松哪颗都行；游戏没在等不开。改前在合成锁里开面板会卡死
+static GCController *g_tap_pad;
+static NSArray *tap_pads(id c, SEL s) { (void)c; (void)s; return @[g_tap_pad]; }
+static void test_pad_tap_opens_panel(void) {
+    g_tap_pad = [GCController controllerWithExtendedGamepad];
+    GCExtendedGamepad *pad = g_tap_pad.extendedGamepad;
+    if (!pad.buttonOptions) { puts("Mac pad tap: no Options on the system's virtual pad, skipped"); return; }
+    Method list = class_getClassMethod(GCController.class, @selector(controllers));
+    IMP real = method_setImplementation(list, (IMP)tap_pads);
+    BOOL (*ours)(void) = read_home_is_ours; read_home_is_ours = fake_home_is_ours; g_home_ours = NO;
+    S2AMacDelegate *delegate = [S2AMacDelegate new], *previous = g_delegate; g_delegate = delegate;
+    delegate.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 900, 700) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    S2AAmiiboReader *reader = amiibo_reader;
+    amiibo_reader = [[S2AAmiiboReader alloc] initWithFolder:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] game:@"0"];
+    focused = YES; g_hq = (s2a_hq_state){0}; g_pad_tap = (s2a_hq_tap_state){0};
+    void (^tap)(void) = ^{
+        [pad.buttonOptions setValue:1]; sample_input(); [pad.buttonMenu setValue:1]; sample_input(); sample_input();
+        [pad.buttonMenu setValue:0]; sample_input(); [pad.buttonOptions setValue:0]; sample_input(); sample_input();
+    };
+    tap(); expect(!game_panel, "game is not waiting: nothing opens");
+    [amiibo_reader setValue:@(S2AAmiiboWaiting) forKey:@"phase"];
+    tap(); expect([game_panel isKindOfClass:S2AAmiiboPanel.class], "minus and plus together open the scan panel");
+    tap(); expect(!game_panel, "pressing them again closes it");
+    [pad.buttonOptions setValue:1]; sample_input(); [pad.buttonOptions setValue:0]; sample_input(); expect(!game_panel, "one of the two alone does nothing");
+    close_panel(); amiibo_reader = reader; g_delegate = previous; read_home_is_ours = ours; method_setImplementation(list, real);
+    sample_input(); reset_input();
+    puts("Mac pad tap: minus and plus open and close the scan panel passed");
+}
 int main(int argc, const char **argv) {
     setenv("S2A_UI_LANGUAGE", "en", 1);
     setenv("S2A_PAD_ORDER_FILE", "/nonexistent/s2arm-pad-order.json", 1);   // 不读本机分配过的顺序表（#520 E）
@@ -2392,7 +2483,10 @@ int main(int argc, const char **argv) {
         expect(width == 640 && height == 360, "view publishes native pixel size");
         expect(fit_w == 640 && fit_h == 360, "view hands the same pixel size to the widen screen (P1-83: the window's aspect follows)");
         test_cheat_shortcut();
-        test_cheat_navigation();
+    test_amiibo_reader();
+    test_panel_home_symbol();
+    test_pad_tap_opens_panel();
+        test_panel_navigation();
         test_cheat_files();
         puts("Mac input/guide: mappings, identity, snapshots and graphics-mode layer checks passed");
     }

@@ -46,6 +46,7 @@ __attribute__((constructor)) static void cheats_register_host(void) { void (*f)(
 #include "../runtime/include/s2a_hud.h"
 #import "perf_brief.h"
 #import "cheat_panel.h"
+#import "amiibo_panel.h"
 #import "dock_icon.h"   // 游戏封面 → Dock / Cmd+Tab 圆角图标（#2675）
 #include "../runtime/include/s2a_native.h"
 #include "../runtime/include/s2a_home_quit.h"
@@ -719,24 +720,44 @@ __attribute__((visibility("default"), used)) int s2a_pad_read_mouse_pair(s2a_pad
 }
 // 实体手柄退出游戏（#276）：决策在 runtime/include/s2a_home_quit.h，界面（提示条、失焦、退出）在 S2AMacDelegate 后面的 home_quit_ui
 static s2a_hq_state g_hq;
-static S2ACheatPanel *cheat_panel;
-static BOOL cheat_wait_release;
-static uint32_t cheat_previous;
-static void close_cheats(void);
-static BOOL cheats_own_input(void) { return cheat_panel != nil || cheat_wait_release; }
+// 游戏窗口里的面板（金手指 / amiibo，同时只开一个）：开着时手柄、键盘只操作面板，游戏照常跑
+static S2AInGamePanel *game_panel;
+static BOOL panel_wait_release;
+static uint32_t panel_previous;
+static S2AAmiiboReader *amiibo_reader;
+static void close_panel(void);
+static void home_tapped(void);
+// 左摇杆在面板里当方向键：推过 0.55 才算（同启动器），退回 0.4 以内才算松开；斜推取大的那一边
+static uint32_t panel_stick(int32_t x, int32_t y) {
+    static uint32_t held;
+    int32_t big = MAX(abs(x), abs(y));
+    if (big < (held ? 13107 : 18022)) return held = 0;
+    if (abs(x) == abs(y) && held) return held;
+    return held = 1u << (abs(x) > abs(y) ? (x < 0 ? 12 : 14) : (y > 0 ? 13 : 15));
+}
+static BOOL panel_owns_input(void) { return game_panel != nil || panel_wait_release; }
 
 // 静音标记跟随 focused / 退出确认条就地刷新（都在主线程）：失焦 / 开条那一拍就生效，不等下一轮 120Hz 定时采样
-static void input_mute_refresh(void) { atomic_store(&input_muted, !pads_live() || g_hq.open || cheats_own_input()); }
+static void input_mute_refresh(void) { atomic_store(&input_muted, !pads_live() || g_hq.open || panel_owns_input()); }
 static void home_quit_ui(s2a_hq_action action);
 static void sample_home_quit(GCExtendedGamepad *pad) {
     if (!pad) return;
-    static __weak GCController *claimed;   // Home 默认归系统（启动台 / 游戏面板）：每个手柄接管一次
-    if (pad.controller != claimed && pad.buttonHome) { pad.buttonHome.preferredSystemGestureState = GCSystemGestureStateDisabled; claimed = pad.controller; }
     // 退出确认与主玩家四键映射相同；原始系统键态只映射一次。
     uint32_t face = (uint32_t)s2a_face_apply(controller_face_bits(pad.controller), controller_face_map(pad.controller));
     BOOL home = pad.buttonHome.isPressed, a = (face & 1) != 0, b = (face & 2) != 0;
     s2a_hq_action act = s2a_hq_step(&g_hq, now_ns(), home || (pad.buttonMenu.isPressed && pad.buttonOptions.isPressed), home, a, b);
     if (act != S2A_HQ_NONE) home_quit_ui(act);
+}
+// 短按 Home，或「-」「+」同时短按（macOS 27 缺省不把 Home 给 App）：游戏在等 amiibo 时开 / 关扫描面板。按满 2 秒仍是上面的退出确认
+static s2a_hq_tap_state g_pad_tap;
+static void claim_tap_keys(GCExtendedGamepad *pad) {
+    static __weak GCController *claimed;   // Home 默认归系统（启动台 / 游戏面板）：每个手柄接管一次
+    static BOOL options;                   // 「-」（Create / Share）上有系统截图手势，会晚到：只在用得到短按时借来
+    BOOL want = amiibo_reader.phase == S2AAmiiboWaiting || [game_panel isKindOfClass:S2AAmiiboPanel.class];
+    if (!pad || (pad.controller == claimed && want == options)) return;
+    pad.buttonHome.preferredSystemGestureState = GCSystemGestureStateDisabled;
+    pad.buttonOptions.preferredSystemGestureState = want ? GCSystemGestureStateDisabled : GCSystemGestureStateEnabled;
+    claimed = pad.controller; options = want;
 }
 // 手柄震动（启动设置「震动」「震动强度」，11-09）：同 iOS ios/controller.m 系统手柄那一支——当前手柄的 GCDeviceHaptics 建一个 CHHapticEngine，
 //   连续事件循环播放、按游戏给的两侧振幅取大调强度，1 秒没新帧自动停；失败退避 / 判死同 ios/haptic_retry.h。
@@ -1166,6 +1187,61 @@ static NSDictionary *face_mapping_cfg(NSDictionary *cfg) {
         NSMutableDictionary *copy = [cfg mutableCopy]; copy[@"gamepad"] = buttons; filtered = [copy copy];
     }
     return filtered;
+}
+// 面板底部的按键图示：玩家 1 这只手柄上，当 A / B / X 用的那颗键印着什么（同启动器 ControllerFaceMapping.symbols）；没接手柄给空的
+static BOOL g_slot0_unknown;   // 玩家 1 是系统认不出、按位置读的通用手柄：不知道键上印什么（同启动器 symbols(unknown:)）
+static BOOL pad_is_single(GCController *controller, const void *owner) {
+    const gen1_unit *unit = gen1_of(owner);
+    BOOL single = controller ? !controller.extendedGamepad : unit ? !unit->pair : NO;
+    for (int p = 0; p < NS2_RELAY_PLAYERS; p++)
+        if (owner == &ns2_slot_id[p]) single = p > 0 || s2a_mac_ns2_kind() == NS2_KIND_JOYCON_L || s2a_mac_ns2_kind() == NS2_KIND_JOYCON_R;
+    return single;
+}
+static NSDictionary *panel_glyphs(GCController *controller, const void *owner) {
+    if (!owner || owner == &kbd_slot_id) return @{};
+    static NSArray *letters, *shapes, *places;
+    if (!letters) {
+        letters = @[@"a.circle", @"b.circle", @"x.circle", @"y.circle"];
+        shapes = @[@"xmark.circle", @"circle.circle", @"square.circle", @"triangle.circle"];
+        places = @[@"position.right", @"position.down", @"position.up", @"position.left"];
+    }
+    // 单只 Joy-Con 横握：印的字母跟着转了方向，用位置
+    NSArray *names = g_slot0_unknown || pad_is_single(controller, owner) ? places : [controller_face_family(controller) isEqual:@"playstation"] ? shapes : letters;
+    int map = controller_face_map(controller);
+    return @{@"a": names[s2a_face_source(map, 0)], @"b": names[s2a_face_source(map, 1)], @"x": names[s2a_face_source(map, 2)]};
+}
+// macOS 27 起中间那颗键归谁由玩家在系统设置里定，缺省归系统（按了开 Games）：preferredSystemGestureState 只在「由 App 决定」（1）时才算数；
+// 这个 App 或整台机器关了系统响应（NSIntegerMax）也归我们；其余（含读不到）都当系统占着。旧系统没有这个设置。
+// 按类名取：旧 SDK 编出来的宿主在 macOS 27 上也要认得
+static BOOL home_is_ours_by_setting(NSInteger inApp, NSInteger system) { return inApp == 1 || inApp == NSIntegerMax || system == NSIntegerMax; }
+static BOOL home_is_ours(void) {
+    static id manager; static BOOL looked;
+    if (!looked) { looked = YES; manager = [NSClassFromString(@"GCControllerHomeButtonSettingsManager") new]; }
+    if (!manager) return YES;
+    NSInteger value[2] = {-1, -1};
+    NSArray *names = @[@"readControllerHomeButtonInAppActionWithError:", @"readControllerHomeButtonSystemActionWithError:"];
+    for (int i = 0; i < 2; i++) {
+        SEL read = NSSelectorFromString(names[i]);
+        if ([manager respondsToSelector:read]) value[i] = ((NSInteger (*)(id, SEL, NSError **))objc_msgSend)(manager, read, NULL);
+    }
+    return home_is_ours_by_setting(value[0], value[1]);
+}
+static BOOL (*read_home_is_ours)(void) = home_is_ours;   // 单测换掉
+// 主手柄中间那颗键上印着什么：PS 键、Xbox 键，其余是 HOME；没有这颗键、或按了归系统，返回 nil（提示里不写）
+static NSString *panel_home_symbol(GCController *controller) {
+    if (!controller.extendedGamepad.buttonHome || !read_home_is_ours()) return nil;
+    NSString *family = controller_face_family(controller);
+    return [family isEqual:@"playstation"] ? @"logo.playstation" : [family isEqual:@"xbox"] ? @"logo.xbox" : @"house.fill";
+}
+// 提示里写哪颗：Home 归我们就写它，否则写同时按的两颗，照手柄上印的样子；单只 Joy-Con 只有其中一颗，不写
+static NSArray<NSString *> *panel_open_keys(GCController *controller, const void *owner) {
+    NSString *home = panel_home_symbol(controller);
+    if (home) return @[home];
+    if (!owner || owner == &kbd_slot_id || pad_is_single(controller, owner)) return @[];
+    if (controller && !controller.extendedGamepad.buttonOptions) return @[];
+    // 照手柄上印的画。GameController 给的图示名是系统私有符号，App 画出来是空的：不用 sfSymbolsName，Create 的三道放射线由面板自己画
+    NSString *family = controller_face_family(controller);
+    return [family isEqual:@"playstation"] ? @[@"create", @"line.3.horizontal"] : [family isEqual:@"xbox"] ? @[@"rectangle.on.rectangle", @"line.3.horizontal"] : @[@"minus", @"plus"];
 }
 static void face_overlay_update(GCController *controller, BOOL chord, BOOL available) {
     if (!g_face_overlay) return;
@@ -1609,10 +1685,13 @@ static void sample_input(void) {
     GCExtendedGamepad *lead = pads_live() && pad_owner[0].extendedGamepad ? pad_owner[0].extendedGamepad : active;
     sample_motion(lead);
     if (lead) rumble_select(lead.controller);   // 失焦不换会话：切回来同一个手柄接着震
-    if (focused && !cheats_own_input()) sample_home_quit(lead);
+    BOOL slot0_unknown = NO;
+    BOOL quit_open = g_hq.open, primary_plus_minus = NO;   // 先记下：取消确认的那一下不算短按
+    if (focused) claim_tap_keys(lead);
+    if (focused && !panel_owns_input()) sample_home_quit(lead);
     // 失焦 / 退出确认条打开：照旧不喂输入（发一份全零）。手柄槽位仍然要扫，否则窗口一失焦服务层就以为只剩 1 只手柄，会把玩家 2 的格子拆掉
     //   关了「切到别的窗口时暂停」：失焦只清键盘 / 鼠标（kbd_muted），手柄照常（muted 只看 pads_live）
-    BOOL overlayMuted = g_hq.open || cheats_own_input();
+    BOOL overlayMuted = g_hq.open || panel_owns_input();
     BOOL muted = !pads_live() || overlayMuted, kbd_muted = !focused || overlayMuted;
     // 键盘 / 鼠标映射：键盘分配成一位玩家时照它那位的键位（顺序表第 i 位 = 玩家 i+1，玩家 2–4 的映射在 player_config_maps[0..2]）；
     //   没分配（并进槽 0 = 玩家 1）就照全局那份
@@ -1835,18 +1914,24 @@ static void sample_input(void) {
             if (slot_sticks[s][1] < -18000) sheet_buttons |= 1u << 15;
             if (s == 0) {
                 primary_available = YES;
+                slot0_unknown = live_hid[j] && !live_hid[j]->pro;
                 GCPhysicalInputProfile *profile = live_ctrls[j].physicalInputProfile;
                 primary_chord = live_ctrls[j]
                     ? profile.buttons[GCInputLeftThumbstickButton].isPressed && profile.buttons[GCInputRightThumbstickButton].isPressed
                     : (raw & 0x30) == 0x30;
+                primary_plus_minus = live_ctrls[j] ? profile.buttons[GCInputButtonMenu].isPressed && profile.buttons[GCInputButtonOptions].isPressed
+                                                   : (raw & 0xc00) == 0xc00;
             }
         }
     }
     for (int i = 0; i < S2A_MAX_PADS; i++) if (pad_id[i] != next_id[i]) pad_id[i] = next_id[i];
-    uint32_t cheatButtons = slot_buttons[0] & (3u | (1u << 13) | (1u << 15));
-    uint32_t cheatPressed = cheatButtons & ~cheat_previous;
-    cheat_previous = cheatButtons;
-    if (!cheats_own_input()) s2a_mac_player_sheet_sample(sheet_buttons);
+    if (!focused) g_pad_tap = (s2a_hq_tap_state){0};
+    BOOL tapped = focused && s2a_hq_tap(&g_pad_tap, now_ns(), lead.buttonHome.isPressed || primary_plus_minus, quit_open);
+    uint32_t panelButtons = slot_buttons[0] & (7u | (15u << 12));   // A B X、左上右下
+    panelButtons |= panel_stick(slot_sticks[0][0], slot_sticks[0][1]);
+    uint32_t panelPressed = panelButtons & ~panel_previous;
+    panel_previous = panelButtons;
+    if (!panel_owns_input()) s2a_mac_player_sheet_sample(sheet_buttons);
     int ns2_style[NS2_RELAY_PLAYERS] = {0};   // 玩家 2 起的单只 Joy-Con 照它占的那一格的样式整形（下一拍读时用；没占格 = 转横握）
     for (int i = 0; i < S2A_MAX_PADS; i++) for (int p = 0; p < NS2_RELAY_PLAYERS; p++) if (pad_id[i] == &ns2_slot_id[p]) ns2_style[p] = atomic_load(&g_slot_style[i]);
     for (int p = 0; p < NS2_RELAY_PLAYERS; p++) s2a_mac_ns2_set_player_style(p, ns2_style[p]);   // 玩家 0 没占格（0）时照游戏给 P1 的样式
@@ -1900,16 +1985,23 @@ static void sample_input(void) {
     publish_keyboard(kbd_muted);   // R5：键盘区原始键态（先落键态再唤醒，泵醒来读到同一拍）
     pthread_mutex_unlock(&g_compose_mu);
     face_overlay_update(pad_owner[0], primary_chord, primary_available && !muted);
+    g_slot0_unknown = slot0_unknown;
+    if (tapped) home_tapped();   // 开面板要拿 g_compose_mu：放开锁才做
     // Consume the release frame too. The fast path resumes on the following sample.
-    NSInteger cheatDirection = 0;
-    if (cheat_wait_release) {
-        if (!cheatButtons) cheat_wait_release = NO;
-    } else if (cheat_panel && focused && !g_hq.open && !cheat_panel.window.attachedSheet) {
-        if (cheatPressed & 2u) close_cheats();
-        else if (cheatPressed & 1u) [cheat_panel toggleSelection];
-        else cheatDirection = !!(cheatButtons & (1u << 15)) - !!(cheatButtons & (1u << 13));
+    S2APanelInput direction = S2APanelNone;
+    if (panel_wait_release) {
+        if (!panelButtons) panel_wait_release = NO;
+    } else if (game_panel && focused && !g_hq.open && !game_panel.window.attachedSheet) {
+        if (panelPressed & 2u) [game_panel send:S2APanelBack];
+        else if (panelPressed & 1u) [game_panel send:S2APanelAccept];
+        else if (panelPressed & 4u) [game_panel send:S2APanelScan];
+        else direction = panelButtons & (1u << 13) ? S2APanelUp : panelButtons & (1u << 15) ? S2APanelDown
+            : panelButtons & (1u << 12) ? S2APanelLeft : panelButtons & (1u << 14) ? S2APanelRight : S2APanelNone;
     }
-    if (cheat_panel) [cheat_panel navigateHeld:cheatDirection atTime:NSProcessInfo.processInfo.systemUptime];
+    if (game_panel) {
+        [game_panel holdDirection:direction atTime:NSProcessInfo.processInfo.systemUptime];
+        [game_panel setGlyphs:panel_glyphs(pad_owner[0], pad_id[0])];
+    }
 }
 // Switch 2 Pro 输入事件化（11-12 延迟管线调研，同 A2 的事件直达）：ns2_controller.c 的报文线程
 //   （直连传输回调 / 通道读线程）发现快照变化就调这里。此前 NS2 输入靠 120Hz 主线程定时器拉取快照，
@@ -2171,7 +2263,7 @@ static void esc_hold_start(NSWindow *window) {
     sample_input();
 }
 - (void)mouseDown:(NSEvent *)e {
-    if (cheats_own_input()) return;
+    if (panel_owns_input()) return;
     if (e.buttonNumber == 0 && !mouse_captured && focused && left_click_touches()) {   // 先于视角锁定：游戏声明触屏配置 + 缺省键位时左键让给触屏
         touch_begin(self.bounds.size, self.window.backingScaleFactor ?: 1, [self convertPoint:e.locationInWindow fromView:nil]); return;
     }
@@ -2278,14 +2370,18 @@ static NSString *lan_warning(void) {
 @property BOOL ns2ReconnectPending;
 @property BOOL ns2RelayWasReady;   // 本局 Switch 2 手柄（Pro / Joy-Con 2）真连上过，断开时才提示
 @property ns2_kind ns2RelayReadyKind;   // 连上时的型号（断开后读不到），横幅标题用
+@property(strong) NSView *notice;   // 面板的提示条（等 amiibo、扫描结果）
+@property(copy) NSDictionary *noticeConfig;
+@property NSTimeInterval noticeUntil;
+@property S2AAmiiboPhase amiiboPhase;
 @property NSRect windowedFrame;   // 进全屏前的窗口位置大小，退全屏时放回
 @end
 static __weak S2AMacDelegate *g_delegate;
 
-static void close_cheats(void) {
-    cheat_wait_release = YES;
-    [cheat_panel removeFromSuperview];
-    cheat_panel = nil;
+static void close_panel(void) {
+    panel_wait_release = YES;
+    [game_panel removeFromSuperview];
+    game_panel = nil;
     input_mute_refresh();
     [g_delegate.window makeFirstResponder:g_delegate.window.contentView];
 }
@@ -2525,41 +2621,99 @@ static void snap_mac_restart(int result, const char *detail, void *ctx) {
 - (void)toggleFullScreenItem:(id)sender { (void)sender; fullscreen_toggle(self.window); }
 // 帧率浮层（#2207，perf_brief.m）：偏好 S2APerfHUD 开关（跨局记住，与 iPhone 齿轮「性能浮层」同一个键）、S2APerfHUDMem 帧率旁带内存（缺省只看帧率）
 - (void)toggleCheats:(id)sender {
-    if (cheat_panel) { close_cheats(); return; }
-    if (!self.window.contentView || g_hq.open || self.window.attachedSheet) return;
+    (void)sender;
+    BOOL opened = [game_panel isKindOfClass:S2ACheatPanel.class];
+    if (game_panel) close_panel();
+    if (opened || !self.panelAllowed) return;
     const char *path = s2a_cheats_dir();
     const char *bid = s2a_main_build_id();
     NSURL *directory = path && *path ? [NSURL fileURLWithPath:@(path) isDirectory:YES] : nil;
-    cheat_panel = [[S2ACheatPanel alloc] initWithDirectory:directory titleID:s2a_program_id()
-                                                  buildID:bid ? @(bid) : @"" close:^{ close_cheats(); }];
-    cheat_wait_release = YES;
+    [self openPanel:[[S2ACheatPanel alloc] initWithDirectory:directory buildID:bid ? @(bid) : @"" close:^{ close_panel(); }]];
+}
+- (void)toggleAmiibo:(id)sender {
+    (void)sender;
+    BOOL opened = [game_panel isKindOfClass:S2AAmiiboPanel.class];
+    if (game_panel) close_panel();
+    if (opened || !self.panelAllowed) return;
+    [amiibo_reader refresh];
+    [self openPanel:[[S2AAmiiboPanel alloc] initWithReader:amiibo_reader close:^{ close_panel(); }]];
+    [self amiiboChanged];
+}
+- (BOOL)panelAllowed { return self.window.contentView && !g_hq.open && !self.window.attachedSheet; }
+- (void)openPanel:(S2AInGamePanel *)panel {
+    if (!panel) {
+        [self showNotice:@{@"icon": @"exclamationmark.triangle", @"tone": @"bad", @"title": s2a_mac_cheat_text(@"ingame.unavailable", @"Couldn’t open the panel"),
+                           @"detail": s2a_mac_cheat_text(@"ingame.unavailable.detail", @"Install S2Arm again, then try")} seconds:6];
+        return;
+    }
+    game_panel = panel;
+    panel_wait_release = YES;
     input_mute_refresh();
     esc_hold_cancel();
     set_mouse_capture(NO);
     reset_input();
     NSView *host = self.window.contentView;
-    cheat_panel.translatesAutoresizingMaskIntoConstraints = NO;
-    [host addSubview:cheat_panel];
-    NSLayoutConstraint *width = [cheat_panel.widthAnchor constraintEqualToConstant:450];
+    panel.translatesAutoresizingMaskIntoConstraints = NO;
+    [host addSubview:panel];
+    NSLayoutConstraint *width = [panel.widthAnchor constraintEqualToConstant:450];
     width.priority = NSLayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
-        width, [cheat_panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:host.leadingAnchor constant:8],
-        [cheat_panel.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-8],
-        [cheat_panel.topAnchor constraintEqualToAnchor:host.topAnchor constant:8],
-        [cheat_panel.bottomAnchor constraintEqualToAnchor:host.bottomAnchor constant:-8]
+        width, [panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:host.leadingAnchor constant:8],
+        [panel.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-8],
+        [panel.topAnchor constraintEqualToAnchor:host.topAnchor constant:8],
+        [panel.bottomAnchor constraintEqualToAnchor:host.bottomAnchor constant:-8]
     ]];
 }
+// 画面顶部的提示条（同一位置只有一条）；seconds = 0 一直留着，等 clearNotice
+- (void)showNotice:(NSDictionary *)config seconds:(NSTimeInterval)seconds {
+    if ([config isEqual:self.noticeConfig]) return;
+    [self clearNotice];
+    NSView *host = self.window.contentView, *notice = s2a_ingame_make(@"banner", config, ^(NSDictionary *event) { (void)event; });
+    if (!notice) { fprintf(stderr, "[s2a] 提示：%s\n", [config[@"title"] UTF8String]); return; }
+    [host addSubview:notice];
+    [NSLayoutConstraint activateConstraints:@[[notice.topAnchor constraintEqualToAnchor:host.topAnchor constant:16], [notice.centerXAnchor constraintEqualToAnchor:host.centerXAnchor]]];
+    self.notice = notice;
+    self.noticeConfig = config;
+    self.noticeUntil = seconds ? NSProcessInfo.processInfo.systemUptime + seconds : 0;
+}
+- (void)clearNotice { [self.notice removeFromSuperview]; self.notice = nil; self.noticeConfig = nil; self.noticeUntil = 0; }
+// 扫描走到下一步：面板开着就更新面板（扫到了停 1 秒自己关），关着就用提示条
+- (void)amiiboChanged {
+    S2AAmiiboPanel *panel = [game_panel isKindOfClass:S2AAmiiboPanel.class] ? (S2AAmiiboPanel *)game_panel : nil;
+    S2AAmiiboPhase phase = amiibo_reader.phase, before = self.amiiboPhase;
+    self.amiiboPhase = phase;
+    [panel readerChanged];
+    if (panel && before == S2AAmiiboDone && phase != S2AAmiiboDone) { close_panel(); panel = nil; }
+    if (!panel && phase != before && (phase == S2AAmiiboDone || phase == S2AAmiiboFailed)) {
+        BOOL done = phase == S2AAmiiboDone;
+        NSString *title = done ? [s2a_mac_cheat_text(@"ingame.amiibo.doneName", @"Scanned %@") stringByReplacingOccurrencesOfString:@"%@" withString:amiibo_reader.name ?: @""]
+                               : s2a_mac_cheat_text(@"ingame.amiibo.unread", @"The game didn’t read it");
+        [self showNotice:@{@"icon": done ? @"checkmark.circle" : @"exclamationmark.circle", @"tone": done ? @"good" : @"bad", @"title": title} seconds:3];
+    }
+    [self refreshAmiiboPrompt];
+}
+- (void)refreshAmiiboPrompt {
+    if (self.noticeUntil) {
+        if (NSProcessInfo.processInfo.systemUptime < self.noticeUntil && !game_panel && self.banner.hidden) return;
+        [self clearNotice];
+    }
+    if (amiibo_reader.phase != S2AAmiiboWaiting || game_panel || !self.banner.hidden) { [self clearNotice]; return; }
+    [self showNotice:@{@"icon": @"dot.viewfinder", @"tone": @"plain", @"title": s2a_mac_cheat_text(@"ingame.amiibo.wants", @"The game is waiting for an amiibo"),
+                       @"detail": s2a_mac_cheat_text(@"ingame.amiibo.wants.detail", @"Choose an amiibo to scan"),
+                       @"keys": @[@"⌥", @"A"], @"pad": panel_open_keys(pad_owner[0], pad_id[0]), @"or": s2a_mac_cheat_text(@"ingame.or", @"or")} seconds:0];
+}
 // Option + 字母可生成普通字符（美式键盘的 ⌥Z 是 Ω），须在游戏视图收键前识别。
-- (NSEvent *)routeCheatKey:(NSEvent *)event {
+- (NSEvent *)routePanelKey:(NSEvent *)event {
     if (event.window != self.window || self.window.attachedSheet || g_hq.open) return event;
     NSEventModifierFlags modifiers = event.modifierFlags &
         (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand);
-    if (modifiers == NSEventModifierFlagOption && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"z"]) {
-        if (event.type == NSEventTypeKeyDown && !event.isARepeat) [self toggleCheats:nil];
+    NSString *key = modifiers == NSEventModifierFlagOption ? event.charactersIgnoringModifiers.lowercaseString : nil;
+    if ([key isEqual:@"z"] || [key isEqual:@"a"]) {
+        if (event.type == NSEventTypeKeyDown && !event.isARepeat) { if ([key isEqual:@"z"]) [self toggleCheats:nil]; else [self toggleAmiibo:nil]; }
         return nil;
     }
-    if (!cheat_panel || (modifiers & NSEventModifierFlagCommand)) return event;
-    if (event.type == NSEventTypeKeyDown) [cheat_panel handleKeyDown:event];
+    if (!game_panel || (modifiers & NSEventModifierFlagCommand)) return event;
+    if (event.type == NSEventTypeKeyDown) return [game_panel handleKeyDown:event] ? nil : event;
     return nil;
 }
 - (void)perfApply { NSUserDefaults *d = NSUserDefaults.standardUserDefaults; s2a_perf_brief_apply(self.window.contentView, [d boolForKey:@"S2APerfHUD"], [d boolForKey:@"S2APerfHUDMem"]); }
@@ -2570,8 +2724,12 @@ static void snap_mac_restart(int result, const char *detail, void *ctx) {
     if (item.action == @selector(togglePerfItem:)) item.state = [d boolForKey:@"S2APerfHUD"] ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action == @selector(togglePerfMemItem:)) { item.state = [d boolForKey:@"S2APerfHUDMem"] ? NSControlStateValueOn : NSControlStateValueOff; return [d boolForKey:@"S2APerfHUD"]; }   // 浮层关着时不可选
     if (item.action == @selector(toggleCheats:)) {
-        item.state = cheat_panel ? NSControlStateValueOn : NSControlStateValueOff;
-        return !g_hq.open && !self.window.attachedSheet;
+        item.state = [game_panel isKindOfClass:S2ACheatPanel.class] ? NSControlStateValueOn : NSControlStateValueOff;
+        return self.panelAllowed;
+    }
+    if (item.action == @selector(toggleAmiibo:)) {
+        item.state = [game_panel isKindOfClass:S2AAmiiboPanel.class] ? NSControlStateValueOn : NSControlStateValueOff;
+        return self.panelAllowed;
     }
     if (item.action == @selector(toggleFullScreenItem:))
         item.title = window_fullscreen(self.window) ? (s2a_ui_zh() ? @"退出全屏幕" : @"Exit Full Screen") : (s2a_ui_zh() ? @"进入全屏幕" : @"Enter Full Screen");
@@ -2589,6 +2747,11 @@ static void snap_mac_restart(int result, const char *detail, void *ctx) {
 - (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; display_focus_publish(game_window_focused(self.window)); focused = self.window.isKeyWindow; input_mute_refresh(); s2a_pad_set_active(pads_live()); }
 @end
 
+static void home_tapped(void) {
+    if (!focused || g_hq.open) return;
+    if ([game_panel isKindOfClass:S2AAmiiboPanel.class]) close_panel();
+    else if (!game_panel && amiibo_reader.phase == S2AAmiiboWaiting) [g_delegate toggleAmiibo:nil];
+}
 // 确认条：打开时游戏失焦（同 Switch 的 HOME 菜单）、不收手柄输入；A / 点「退出」走关窗同一条收尾（等存档写完），B / Home / 点「回到游戏」/ 30 秒没理会收起
 static void home_quit_ui(s2a_hq_action action) {
     S2AMacDelegate *d = g_delegate;
@@ -2728,6 +2891,10 @@ void s2a_front_run(void (*guest_main)(void)) {
                                                     action:@selector(toggleCheats:) keyEquivalent:@"z"];
         cheats.keyEquivalentModifierMask = NSEventModifierFlagOption;
         cheats.target = delegate;
+        NSMenuItem *amiibo = [gameSettings addItemWithTitle:s2a_mac_cheat_text(@"ingame.amiibo.title", @"Scan amiibo")
+                                                    action:@selector(toggleAmiibo:) keyEquivalent:@"a"];
+        amiibo.keyEquivalentModifierMask = NSEventModifierFlagOption;
+        amiibo.target = delegate;
         settingsRoot.submenu = gameSettings; [menu addItem:settingsRoot];
         app.mainMenu = menu;
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1280, 720)
@@ -2804,8 +2971,8 @@ void s2a_front_run(void (*guest_main)(void)) {
         display_focus_publish(game_window_focused(window));
         delegate.inputGuide = [[S2AMacInputGuide alloc] initWithName:window.title gameID:gameIdentity[@"gameId"] mapping:config gameWindow:window];
         controls.target = delegate.inputGuide;
-        delegate.timer = [NSTimer scheduledTimerWithTimeInterval:1.0/120 repeats:YES block:^(NSTimer *t) { (void)t; poll_input(); }];
-        delegate.promptTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { (void)t; if (mouse_release_pending) set_mouse_capture(NO); [delegate pollPrompt]; }];
+        delegate.timer = [NSTimer scheduledTimerWithTimeInterval:1.0/120 repeats:YES block:^(NSTimer *t) { (void)t; poll_input(); [amiibo_reader tick:NSProcessInfo.processInfo.systemUptime]; }];
+        delegate.promptTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { (void)t; if (mouse_release_pending) set_mouse_capture(NO); [delegate pollPrompt]; [delegate refreshAmiiboPrompt]; }];
         const char *relaySocket = getenv("S2A_NS2_SOCKET");
         const char *launcherAutoConnect = getenv("S2A_NS2_AUTOCONNECT");
         BOOL shouldAutoConnect = (relaySocket && *relaySocket) ||
@@ -2815,11 +2982,15 @@ void s2a_front_run(void (*guest_main)(void)) {
             fprintf(stderr, "[Mac NS2] Connecting to the S2Arm controller relay\n");
             s2a_mac_ns2_connect();
         }
-        id cheatKeys = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
-            handler:^NSEvent *(NSEvent *event) { return [delegate routeCheatKey:event]; }];
+        const char *amiiboFolder = getenv("S2A_AMIIBO_DIR");
+        amiibo_reader = [[S2AAmiiboReader alloc] initWithFolder:amiiboFolder ? @(amiiboFolder) : nil game:[NSString stringWithFormat:@"%016llX", (unsigned long long)s2a_program_id()]];
+        amiibo_reader.changed = ^{ [delegate amiiboChanged]; };
+        s2a_ingame_preload();
+        id panelKeys = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
+            handler:^NSEvent *(NSEvent *event) { return [delegate routePanelKey:event]; }];
         [app run];
-        [NSEvent removeMonitor:cheatKeys];
-        if (cheat_panel) close_cheats();
+        [NSEvent removeMonitor:panelKeys];
+        if (game_panel) close_panel();
         s2a_pad_set_active(0);
         display_focus_publish_ex(NO, NO);
         set_mouse_capture(NO); focused = NO; input_mute_refresh(); reset_input(); s2a_mac_ns2_detach(); front_layer_detach();

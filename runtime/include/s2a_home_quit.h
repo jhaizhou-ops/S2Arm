@@ -33,6 +33,15 @@ static inline s2a_hq_action s2a_hq_step(s2a_hq_state *s, uint64_t now, bool trig
     if (now - s->held_since >= S2A_HQ_HOLD_NS) { s->open = true; s->opened_at = now; s->held_since = 0; return S2A_HQ_OPEN; }
     return S2A_HQ_NONE;
 }
+// 同一组键短按（不到 2 秒就松开）：松开那一帧返回真。确认开着时按下的那一下是取消，不算短按；「+」「-」先松哪颗都算松开
+typedef struct { uint64_t since; bool prev; } s2a_hq_tap_state;
+static inline bool s2a_hq_tap(s2a_hq_tap_state *s, uint64_t now, bool trigger, bool confirming) {
+    bool fired = !trigger && s->prev && s->since && now - s->since < S2A_HQ_HOLD_NS;
+    if (trigger && !s->prev) s->since = confirming ? 0 : now ? now : 1;
+    if (!trigger) s->since = 0;
+    s->prev = trigger;
+    return fired;
+}
 // 鼠标点了确认条上的按钮 / 窗口失焦：外部关掉确认时同步状态
 static inline void s2a_hq_close(s2a_hq_state *s) { s->open = false; s->held_since = 0; }
 #endif

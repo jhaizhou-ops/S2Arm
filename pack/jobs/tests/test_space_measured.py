@@ -107,6 +107,22 @@ class SpaceMeasured(JobCase):
         got = library.pack_footprint(c, GID)
         self.assertGreaterEqual(got, 8 * MIB); self.assertLess(got, 8 * MIB + 2 * MIB, got)
 
+    @unittest.skipUnless(sys.platform == "darwin", "APFS 克隆只在 macOS")
+    def test_private_bytes_asked_only_for_clones(self):
+        """独占字节要系统走遍文件的每一段（碎成几万段的 romfs.std 查一次 1 秒多）：族里只有一份的不查（None），有克隆的照查；整批读和逐个读一样"""
+        import subprocess
+        root = Path(tempfile.mkdtemp(dir=self.c.library))
+        alone, src = write(root / "alone.bin", MIB), write(root / "src.bin", MIB)
+        if library._CloneInfo.get(src) is None:
+            self.skipTest("这台机器取不到 APFS 克隆信息（非 APFS 卷）")
+        subprocess.run(["cp", "-c", str(src), str(root / "copy.bin")], check=True)
+        got = {os.path.basename(n[0]): n[6] for n in library._children(str(root))}
+        self.assertEqual((got["alone.bin"][0], got["alone.bin"][2]), (None, 1))
+        for name in ("src.bin", "copy.bin"):
+            self.assertEqual((got[name][0], got[name][2]), (0, 2), name)
+            self.assertEqual(library._CloneInfo.get(root / name), got[name])
+        self.assertEqual(library._CloneInfo.get(alone), got["alone.bin"])
+
     def test_disk_bytes_counts_hardlink_once_skips_symlink_and_other_volume(self):
         root = self.root / "measure"
         a = write(root / "a.bin", MIB)
