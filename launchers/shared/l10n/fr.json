@@ -4913,6 +4913,12 @@
   "玩家标识无效，无法删除存档。": "Identifiant de joueur invalide. Impossible de supprimer les sauvegardes.",
   "删除玩家存档时遇到问题：{0}": "Problème lors de la suppression des sauvegardes du joueur : {0}",
   "删除玩家存档失败。请检查目录、权限和存档完整性后重试。": "Impossible de supprimer les sauvegardes du joueur. Vérifiez le dossier, les autorisations et l’intégrité des sauvegardes, puis réessayez.",
-  "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。": "Le premier joueur utilise aussi cet identifiant de sauvegarde. Vérifiez d’abord à qui elle appartient avant de la supprimer."
+  "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。": "Le premier joueur utilise aussi cet identifiant de sauvegarde. Vérifiez d’abord à qui elle appartient avant de la supprimer.",
+  "玩家存档删除未完成：已改动的部分可按事务记录恢复，请检查存档目录权限与磁盘空间后重试。": "La suppression des sauvegardes du joueur n’est pas terminée : les modifications partielles peuvent être récupérées via le journal de transaction. Vérifiez les autorisations du dossier et l’espace disque, puis réessayez.",
+  "无法删除第一位玩家或默认用户的存档，请重新选择要移除的其他玩家。": "Impossible de supprimer les sauvegardes du premier joueur ou de l’utilisateur par défaut. Choisissez un autre joueur à retirer.",
+  "首位玩家也共用同一存档标识，未删除任何存档；请先在存档页核对归属再操作。": "Le premier joueur partage cet identifiant de sauvegarde ; aucune sauvegarde n’a été supprimée. Vérifiez d’abord la propriété sur la page Sauvegardes.",
+  "删除玩家存档失败": "Échec de suppression des sauvegardes du joueur",
+  "玩家存档标识无效": "Identifiant de sauvegarde du joueur invalide",
+  "玩家存档标识冲突": "Conflit d’identifiant de sauvegarde du joueur"
  }
 }

@@ -4913,6 +4913,12 @@
   "玩家标识无效，无法删除存档。": "ID de jugador no válido. No se pudieron eliminar las partidas.",
   "删除玩家存档时遇到问题：{0}": "Problema al eliminar las partidas del jugador: {0}",
   "删除玩家存档失败。请检查目录、权限和存档完整性后重试。": "No se pudieron eliminar las partidas del jugador. Comprueba el directorio, los permisos y la integridad de las partidas e inténtalo de nuevo.",
-  "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。": "El primer jugador también usa este ID de partida, por lo que no es seguro eliminarla. Comprueba primero a quién pertenece."
+  "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。": "El primer jugador también usa este ID de partida, por lo que no es seguro eliminarla. Comprueba primero a quién pertenece.",
+  "玩家存档删除未完成：已改动的部分可按事务记录恢复，请检查存档目录权限与磁盘空间后重试。": "La eliminación de partidas del jugador no ha terminado: los cambios parciales pueden recuperarse con el registro de transacción. Comprueba los permisos de la carpeta y el espacio en disco, y vuelve a intentarlo.",
+  "无法删除第一位玩家或默认用户的存档，请重新选择要移除的其他玩家。": "No se pueden eliminar las partidas del primer jugador ni del usuario predeterminado. Elige otro jugador para eliminar.",
+  "首位玩家也共用同一存档标识，未删除任何存档；请先在存档页核对归属再操作。": "El primer jugador comparte este ID de partida, por lo que no se eliminó ninguna partida. Comprueba primero la pertenencia en la página de Partidas guardadas.",
+  "删除玩家存档失败": "Error al eliminar partidas del jugador",
+  "玩家存档标识无效": "ID de partida de jugador no válido",
+  "玩家存档标识冲突": "Conflicto de ID de partida del jugador"
  }
 }

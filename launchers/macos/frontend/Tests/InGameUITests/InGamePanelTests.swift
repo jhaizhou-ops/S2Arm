@@ -190,7 +190,8 @@ import XCTest
             let view = NSHostingView(rootView: Color.clear.frame(width: 80, height: 40).launcherHighlight(hovered: hovered, focused: focused))
             view.frame = NSRect(x: 0, y: 0, width: 80, height: 40); view.layoutSubtreeIfNeeded()
             let rep = try XCTUnwrap(TestPixels.render(view, scale: 1))
-            return try XCTUnwrap(rep.colorAt(x: 40, y: 20)).alphaComponent
+            let px = try XCTUnwrap(TestPixels(rep))
+            return try XCTUnwrap(px[40, 20]).alphaComponent
         }
         XCTAssertGreaterThan(try center(hovered: true, focused: false), 0.05)
         XCTAssertEqual(try center(hovered: false, focused: true), 0, accuracy: 0.01)

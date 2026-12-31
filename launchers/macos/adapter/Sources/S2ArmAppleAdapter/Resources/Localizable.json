@@ -11930,5 +11930,17 @@
  {
   "source": "首位玩家也使用这名玩家的存档标识，不能安全删除。请先确认存档归属。",
   "en": "The first player also uses this save ID, so deletion would be unsafe. Check save ownership first."
+ },
+ {
+  "source": "玩家存档删除未完成：已改动的部分可按事务记录恢复，请检查存档目录权限与磁盘空间后重试。",
+  "en": "Player save deletion did not finish: partial changes can be recovered from the transaction record. Check save folder permissions and disk space, then retry."
+ },
+ {
+  "source": "无法删除第一位玩家或默认用户的存档，请重新选择要移除的其他玩家。",
+  "en": "Saves for the first player or default user cannot be deleted. Choose another player to remove."
+ },
+ {
+  "source": "首位玩家也共用同一存档标识，未删除任何存档；请先在存档页核对归属再操作。",
+  "en": "The first player shares this save ID, so no saves were deleted. Check save ownership on the Saves page first."
  }
 ]
