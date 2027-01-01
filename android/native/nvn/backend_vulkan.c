@@ -618,7 +618,14 @@ struct nvn_gpu_cmd_s;
 static void prs_release(struct nvn_gpu_cmd_s *c, int executed);   // 段结束：还原反馈补丁、把回收的整池组放回（finish_cmd 最先一步）
 static void prs_open(void);
 static void prs_close(void);
-// Pool tables are immutable; each slot holds a resource reference, including dummies.
+// 图像表可按页共享未改的槽。页持有每槽（含占位）的引用，页计数与表计数都在 g_mu 下改，发布后内容只读。
+enum { POOL_PAGE = 64 };
+struct pool_image_page {
+    uint32_t refs, ma_seen;   // ma_seen：持 g_mu 普查时，同一页只把槽引用记一次
+    uint64_t live;    // 非占位槽；末页未用的位恒为零
+    void *objects[POOL_PAGE];
+    VkDescriptorImageInfo images[POOL_PAGE];
+};
 struct nvn_gpu_pool_table_s {
     uint32_t kind, count, sampler_integer;
     int released, refs;
@@ -630,6 +637,7 @@ struct nvn_gpu_pool_table_s {
     VkBufferView *tbufs;        // NVN_GPU_POOL_IMAGE_TBUF：每项（含表尾 dummy）的缓冲视图，images 不用
     // 图像池的「按图索引」（建表时一次建好，表不可变）：同一张 VkImage 的视图（按视图指针去重）串成链。
     // 反馈检测只需看和本通道附件同图的那几项，不必每笔绘制逐项扫整表（整池 8448 项）。没有索引（ikey == NULL，宿主夹具手造的表）退回逐项扫。
+    struct pool_image_page **pages;   // 仅分页的采样图像表：替代 objects、images，必有按图索引
     uint32_t nuniq, idx_cap;
     void **uviews;      // 去重后的视图，nuniq 项
     uint32_t *unext;    // uviews[j] 的下一项（同图），UINT32_MAX 结尾
@@ -637,6 +645,9 @@ struct nvn_gpu_pool_table_s {
     uint32_t *ihead;    // 对应槽的链头（uviews 下标）
     struct nvn_gpu_pool_table_s *next;
 };
+static inline void *pool_object_at(const struct nvn_gpu_pool_table_s *t, uint32_t i) {
+    return t->pages ? t->pages[i / POOL_PAGE]->objects[i % POOL_PAGE] : t->objects[i];
+}
 static inline int pool_is_image(uint32_t kind) {
     return kind == NVN_GPU_POOL_IMAGE || kind == NVN_GPU_POOL_STORAGE_IMAGE;
 }
@@ -1193,6 +1204,7 @@ struct nvn_gpu_vk {
     struct nvn_gpu_buf_s *bufs;
     struct nvn_gpu_tex_s *texs;
     struct nvn_gpu_view_s *views;
+    int g2_replay;   // use_g2_replay 的结果，开会话时定
     struct nvn_gpu_view_s *pool_views[POOL_VIEW_BUCKETS];  // g_mu; only a lookup index, owns no views
     int pool_view_lookup_linear;
     struct nvn_gpu_samp_s *samps;
@@ -1270,6 +1282,16 @@ static void pipe_creation_open(const struct s2a_vk_device *dev) {
 }
 
 static struct nvn_gpu_vk g;
+
+// 实测过的 Mali G2（PanVK）：回放的几项缺省值按它选，别的设备一律不变。
+// PanVK 报的 deviceID 只有 GPU ID 的低 32 位，型号和核心数还要核对设备名。开会话时定一次；nvk_g2_replay=0 关。
+static int use_g2_replay(const struct s2a_vk_device *dev) {
+    return dev->driver_id == VK_DRIVER_ID_MESA_PANVK &&
+           dev->properties.vendorID == 0x13b5u && dev->properties.deviceID == 0xf0000103u &&
+           !strcmp(dev->properties.deviceName, "Mali-G2-Ultra-NX MC16") &&
+           nvn_plat_flag("nvk_g2_replay", 1) == 1;
+}
+int nvn_gpu_g2_replay(void) { return g.g2_replay; }
 static _Atomic int g_open;   // 跨线程：close 置 0 后其他线程据此拒收
 // 两个变体共用一份片元 SPIR-V。按仍需原文的用途分别计账，共用期间字节数重叠。
 static _Atomic uint64_t g_float_nan_src_live;
@@ -5268,6 +5290,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     memset(g_sh_ht, 0, sizeof g_sh_ht);
     g_sh_shared = g_sh_made = 0;
     g.dev = dev;
+    g.g2_replay = use_g2_replay(dev);
     g.imageless_fb = dev->imageless_framebuffer_enabled && nvn_plat_flag("nvk_imageless_fb", 1);
     if (s2a_vk_effective_api(dev->properties.apiVersion) >= VK_API_VERSION_1_1)
         g.image_requirements2 = (PFN_vkGetImageMemoryRequirements2)s2a_vk_dev_entry(dev->device, s2a_vk_effective_api(dev->properties.apiVersion),
@@ -15968,12 +15991,17 @@ static int ma_holders_report_locked(char *buf, int maxl) {
     if (!ndang) return 0;
     for (struct nvn_gpu_view_s *v = g.views; v; v = v->all_next) { v->ma_pool = 0; v->ma_seg = 0; }
     for (struct nvn_gpu_pool_table_s *p = g.pools; p; p = p->next) {
-        if (!pool_is_image(p->kind) || !p->objects) continue;
-        int hit[MH_GRP + 1] = {0};
+        if (!pool_is_image(p->kind) || (!p->objects && !p->pages)) continue;
+        int hit[MH_GRP + 1] = {0}, first = 1;
         for (uint32_t i = 0; i <= p->count; i++) {
-            struct nvn_gpu_view_s *v = p->objects[i];
+            if (p->pages && i % POOL_PAGE == 0) {
+                struct pool_image_page *page = p->pages[i / POOL_PAGE];
+                first = !page->ma_seen++;
+                if (page->ma_seen == page->refs) page->ma_seen = 0;
+            }
+            struct nvn_gpu_view_s *v = pool_object_at(p, i);
             if (!v || !v->tex || v->tex->ma_grp == 0xff) continue;
-            if (v->ma_pool < UINT16_MAX) v->ma_pool++;
+            if (first && v->ma_pool < UINT16_MAX) v->ma_pool++;
             hit[v->tex->ma_grp] = 1;
         }
         for (int k = 0; k <= MH_GRP; k++) if (hit[k]) { if (p->released) G[k].pools_rel++; else G[k].pools_live++; }
@@ -19697,6 +19725,7 @@ void nvn_gpu_vk_test_open_pipe_only(struct s2a_vk_device *dev) {
     memset(&g, 0, sizeof g);
     g.rp_dep_narrow = nvn_plat_flag("nvk_rp_dep_narrow", 1) != 0;
     g.dev = dev;
+    g.g2_replay = use_g2_replay(dev);
     g.d = dev->device;
     g.phys = dev->physical;
     g.queue = dev->queue;
