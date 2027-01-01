@@ -645,6 +645,7 @@ static void *warm_main(void *unused) {
     const int first_warm = gate_host_front();
     int settled = !first_warm, helpers = 0;
     if (settled) warm_settle();
+    nvk_gfx_warm_attest();
     g_t0 = warm_now_ms();
     atomic_store(&g_wp_t0, warm_now_ns());
     struct nvk_gfx_warm_plan *gfx = NULL;

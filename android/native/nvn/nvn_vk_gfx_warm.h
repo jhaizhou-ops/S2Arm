@@ -10,6 +10,8 @@ void nvk_gfx_hints_open(void);
 void nvk_gfx_hints_close(void);
 void nvk_gfx_hints_release(void);
 int nvk_gfx_warm_begin(struct nvk_gfx_warm_plan **out, int (*stopping)(void *), void *user);
+// 开局建任何管线之前调一次：核对并记住上一局的预热回执，之后写盘会续期
+void nvk_gfx_warm_attest(void);
 void nvk_gfx_warm_build(struct nvk_gfx_warm_plan *plan, size_t index);
 void nvk_gfx_warm_finished(struct nvk_gfx_warm_plan *plan);
 void nvk_gfx_warm_persist(struct nvk_gfx_warm_plan *plan);

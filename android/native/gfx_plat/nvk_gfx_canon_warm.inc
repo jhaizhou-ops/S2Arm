@@ -20,12 +20,14 @@ struct canon_recipe_key {
 };
 enum canon_result {
     CANON_COMPILED, CANON_MISSING, CANON_REFLECTION, CANON_INTERFACE, CANON_UNSUPPORTED,
-    CANON_STOPPED, CANON_FAILED, CANON_RESULTS,
+    CANON_STOPPED, CANON_FAILED,
+    CANON_CACHE_FULL,   // 缓存快到上限：不再建（再建只会让快照变成部分的、回执全作废）
+    CANON_RESULTS,
     CANON_DEFERRED,   // 大配方让开（canon_heavy_gate）：不计结果，这一次调用改取别的一份
 };
 struct canon_late {
     struct canon_recipe *recipes;
-    size_t count, no_depth;
+    size_t count, no_depth, prior;   // prior：以前各局已经做完的
     _Atomic size_t compiled, unsupported, failed, stopped, pair_unavailable;
     size_t budget_time, cache_full, active;   // Protected by canon_late_mu until workers join.
     uint64_t start, wall_ns;
@@ -69,6 +71,16 @@ struct nvk_gfx_warm_plan {
     uint32_t *cost_ms;
     char cost_path[600];
     size_t cost_rows, cost_known;
+    // 逐份进度（canon_part_*）：每份一字节，跟着驱动管线缓存的回执落盘；以前各局做完的本局不再取
+    _Atomic uint8_t *part;
+    uint8_t *part_snap;            // 等写盘的快照；它那一刻的代际在 part_generation，缓存写到这一代才落盘
+    size_t prior, part_saved, part_snap_n;
+    _Atomic int cache_full;
+    _Atomic unsigned full_tick;
+    _Atomic size_t part_n;
+    uint64_t part_generation;
+    uint8_t part_mark[32], part_keys[32];
+    char part_dir[512];
     _Atomic size_t heavy_by_cost, heavy_by_size, light_by_cost;   // 收尾读数：按实测判大 / 按大小判大 / 程序大但实测快没限
 };
 
@@ -322,6 +334,8 @@ void nvk_gfx_warm_end(struct nvk_gfx_warm_plan *plan) {
     free(plan->pairs);
     free(plan->deferred);
     free(plan->cost_ms);
+    free(plan->part);
+    free(plan->part_snap);
     free(plan);
 }
 
@@ -646,6 +660,134 @@ static void canon_cost_note(struct nvk_gfx_warm_plan *p, size_t index, uint64_t 
     if (!stored) nvn_plat_log(NVN_PLAT_LOG_WARN, "warm", "规范配方实测耗时表写不进（下一局这份没有实测、按程序大小判）");
 }
 
+// 逐份进度：全部做完才有「完成」回执，而一局通常只做得了一小部分，原先每局都从头来过。这里把做完的份记下来，下一局直接跳过。
+//   一份的取值：0 没做；1 上一局失败过；2 做完（含确定做不了的：缺程序、反射不符、不支持；以及两局都失败的）。
+//   进度文件只在驱动管线缓存已把那一刻之前的管线写到盘上之后才写，并另有一张同缓存摘要绑定的回执（与完成回执同一套
+//   续期 / 撤销）：缓存换了、丢了、只剩部分快照，进度一并作废，不会把没进缓存的当做完。
+enum { CANON_PART_NONE, CANON_PART_FAILED, CANON_PART_DONE };
+#define CANON_PART_MAGIC 0x31505443u   // "CTP1"
+struct canon_part_head { uint32_t magic, count; uint8_t keys[32]; };
+static void canon_part_file_key(const struct nvk_gfx_warm_plan *p, uint8_t key[32]) {
+    static const char domain[] = "nvk-libpack-gfx-canon-part-v1/state";
+    s2a_sha256 sha;
+    s2a_sha256_init(&sha);
+    s2a_sha256_update(&sha, domain, sizeof domain);
+    s2a_sha256_update(&sha, p->part_mark, sizeof p->part_mark);
+    s2a_sha256_final(&sha, key);
+}
+// 由完成回执的键派生（同一修订、驱动、编译配置、附加表）；完成回执不可用时进度也不用
+static void canon_part_identity(struct nvk_gfx_warm_plan *p) {
+    static const char domain[] = "nvk-libpack-gfx-canon-part-v1";
+    p->part_dir[0] = 0;
+    if (!p->mark_dir[0]) return;
+    const int n = snprintf(p->part_dir, sizeof p->part_dir, "%s-part", p->mark_dir);
+    if (n < 0 || (size_t)n >= sizeof p->part_dir) { p->part_dir[0] = 0; return; }
+    s2a_sha256 sha;
+    s2a_sha256_init(&sha);
+    s2a_sha256_update(&sha, domain, sizeof domain);
+    s2a_sha256_update(&sha, p->mark, sizeof p->mark);
+    s2a_sha256_final(&sha, p->part_mark);
+}
+static int canon_mark_valid(const char *dir, const uint8_t key[32], const struct nvk_driver_cache_status *before) {
+    return lp_warm_mark_live(dir, key, before->epoch) || lp_warm_mark_hit(dir, key, before);
+}
+// 排好序之后调。没有可用进度时也分配（本局从零记起）；分配不到就不记，照原样整轮做
+static void canon_part_load(struct nvk_gfx_warm_plan *p) {
+    if (!p->part_dir[0] || !(p->part = calloc(p->count, 1))) { p->part_dir[0] = 0; return; }
+    s2a_sha256 sha;
+    s2a_sha256_init(&sha);
+    for (size_t i = 0; i < p->count; ++i) s2a_sha256_update(&sha, p->pairs[i].key, sizeof p->pairs[i].key);
+    s2a_sha256_final(&sha, p->part_keys);
+    if (!canon_mark_valid(p->part_dir, p->part_mark, &p->before)) return;
+    uint8_t key[32], *data = NULL;
+    size_t bytes = 0;
+    canon_part_file_key(p, key);
+    struct canon_part_head head;
+    if (!s2a_program_cache_load(p->part_dir, key, &data, &bytes, NULL, NULL, 0) && bytes == sizeof head + p->count) {
+        memcpy(&head, data, sizeof head);
+        if (head.magic == CANON_PART_MAGIC && head.count == p->count && !memcmp(head.keys, p->part_keys, sizeof head.keys))
+            for (size_t i = 0; i < p->count; ++i) {
+                const uint8_t v = data[sizeof head + i];
+                if (v > CANON_PART_DONE) continue;
+                atomic_store_explicit(&p->part[i], v, memory_order_relaxed);
+                if (v != CANON_PART_DONE) continue;
+                ++p->prior;
+                atomic_store_explicit(&g_canon_state[i], 2, memory_order_relaxed);
+                for (uint32_t k = p->pairs[i].late_first; k; k = p->late.recipes[k - 1].next) ++p->late.prior;
+            }
+    }
+    free(data);
+}
+static void canon_part_note(struct nvk_gfx_warm_plan *p, size_t index, enum canon_result result, int retry) {
+    if (!p->part || result == CANON_STOPPED || retry == 2) return;
+    const int failed = result == CANON_FAILED || retry;
+    const uint8_t was = atomic_load_explicit(&p->part[index], memory_order_relaxed);
+    atomic_store_explicit(&p->part[index], failed && was == CANON_PART_NONE ? CANON_PART_FAILED : CANON_PART_DONE, memory_order_release);
+    atomic_fetch_add_explicit(&p->part_n, 1, memory_order_release);
+}
+// 协调线程每次定期落盘时调：先拍快照记代际，等缓存写到这一代再落盘（先进度、后回执）
+static void canon_part_persist(struct nvk_gfx_warm_plan *p) {
+    if (!p->part || !p->part_dir[0]) return;
+    struct nvk_driver_cache_status now = {0};
+    struct canon_part_head head = {.magic = CANON_PART_MAGIC, .count = (uint32_t)p->count};
+    const size_t bytes = sizeof head + p->count;
+    if (!p->part_snap) {
+        const size_t n = atomic_load_explicit(&p->part_n, memory_order_acquire);
+        if (n == p->part_saved || !(p->part_snap = malloc(bytes))) return;
+        memcpy(head.keys, p->part_keys, sizeof head.keys);
+        memcpy(p->part_snap, &head, sizeof head);
+        for (size_t i = 0; i < p->count; ++i)
+            p->part_snap[sizeof head + i] = atomic_load_explicit(&p->part[i], memory_order_acquire);
+        p->part_snap_n = n;
+        // 快照之后才读代际：快照里做完的份，它们的管线都已计入
+        if (!nvn_gpu_vk_pipe_cache_status(&now, 0)) { free(p->part_snap); p->part_snap = NULL; return; }
+        p->part_generation = now.created;
+    }
+    if (!nvn_gpu_vk_pipe_cache_status(&now, 0) || !lp_warm_receipt_covers(&now, p->before.epoch, p->part_generation)) return;
+    uint8_t key[32];
+    canon_part_file_key(p, key);
+    const int wrote = !s2a_program_cache_store(p->part_dir, key, p->part_snap, bytes, NULL, 0);
+    const int stored = wrote ? lp_warm_mark_store(p->part_dir, p->part_mark, p->before.epoch, p->part_generation) : -1;
+    if (!stored) return;   // 写者刚好又起了：下次再来
+    free(p->part_snap);
+    p->part_snap = NULL;
+    p->part_saved = p->part_snap_n;
+    char b[160];
+    if (stored > 0) snprintf(b, sizeof b, "规范预热进度落盘：本局 %zu 份，连同以前共 %zu / %zu 份", p->part_saved, p->prior + p->part_saved, p->count);
+    else snprintf(b, sizeof b, "规范预热进度写不进（下一局重做这些份）");
+    nvn_plat_log(stored > 0 ? NVN_PLAT_LOG_INFO : NVN_PLAT_LOG_WARN, "warm", b);
+}
+
+// 开局、还没建任何管线时先核一遍两张回执：核过的局中写盘会续期。等清单做完才核的话，缓存往往已写过一次，
+// 旧回执对不上新摘要，「已完成」就此丢掉、整轮重来。
+void nvk_gfx_warm_attest(void) {
+    if (!nvn_plat_flag("nvk_libpack_gfx_warm", 1) || nvn_plat_flag("no_libpack", 0) || shader_enter()) return;
+    const char *root = getenv("S2A_SHADER_REVISION_ROOT");
+    struct nvk_gfx_warm_plan *p = root ? calloc(1, sizeof *p) : NULL;
+    if (p && !s2a_direct_provider_compile_context(&p->pc) && p->pc.profile_hash && p->pc.translator_closure &&
+        nvn_gpu_vk_pipe_cache_status(&p->before, 0)) {
+        lp_warm_marker(p->mark_dir, p->mark, root, "libpack-gfx-canon", "nvk-libpack-gfx-canon-v5", &p->before, &p->pc);
+        const int fd = canon_pairs_open(root, "pso_late.tsv", 1);
+        if (fd >= 0) {
+            size_t bytes = 0;
+            char *data = canon_late_read(fd, &bytes);
+            close(fd);
+            if (data) canon_late_mark(p->mark, data, bytes);
+            else p->mark_dir[0] = 0;
+            free(data);
+        } else if (errno != ENOENT) p->mark_dir[0] = 0;
+        canon_part_identity(p);
+        const int whole = lp_warm_mark_hit(p->mark_dir, p->mark, &p->before);
+        const int part = lp_warm_mark_hit(p->part_dir, p->part_mark, &p->before);
+        char b[128];
+        snprintf(b, sizeof b, "libpack_gfx_canon attest complete=%d partial=%d loaded=%zu committed=%llu", whole, part,
+                 p->before.loaded_bytes, (unsigned long long)p->before.committed);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", b);
+    }
+    free(p);
+    shader_leave();
+}
+
 int nvk_gfx_warm_begin(struct nvk_gfx_warm_plan **out, int (*stopping)(void *), void *user) {
     *out = NULL;
     if (!nvn_plat_flag("nvk_libpack_gfx_warm", 1) || nvn_plat_flag("no_libpack", 0) || shader_enter()) { nvk_gfx_hints_close(); return 0; }
@@ -688,7 +830,8 @@ int nvk_gfx_warm_begin(struct nvk_gfx_warm_plan **out, int (*stopping)(void *), 
     lp_warm_marker(p->mark_dir, p->mark, root, "libpack-gfx-canon", "nvk-libpack-gfx-canon-v5", &p->before, &p->pc);
     if (late_data) canon_late_mark(p->mark, late_data, late_bytes);
     if (p->late.status == LATE_INVALID || (late_data && p->source_errors)) p->mark_dir[0] = 0;
-    if (lp_warm_mark_hit(p->mark_dir, p->mark, &p->before)) {
+    canon_part_identity(p);
+    if (canon_mark_valid(p->mark_dir, p->mark, &p->before)) {
         nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", "libpack_gfx_canon complete=1 source=driver_cache built=0");
         goto skip;
     }
@@ -716,11 +859,25 @@ int nvk_gfx_warm_begin(struct nvk_gfx_warm_plan **out, int (*stopping)(void *), 
     qsort(p->pairs, p->count, sizeof *p->pairs, canon_pair_compare);
     canon_cost_load(p);
     p->keys_owner = canon_install_keys(p);
-    if (p->keys_owner) canon_order_build(p);
-    else if (!atomic_load(&g_canon_nkeys)) nvk_gfx_hints_close();
+    if (p->keys_owner) {
+        canon_order_build(p);
+        canon_part_load(p);
+    } else if (!atomic_load(&g_canon_nkeys)) nvk_gfx_hints_close();
+    if (p->prior) {
+        char b[128];
+        snprintf(b, sizeof b, "规范预热接着做：共 %zu 份，以前已做 %zu 份，本局剩 %zu 份", p->count, p->prior, p->count - p->prior);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", b);
+    }
+    if (p->prior == p->count) {   // 各局加起来做完了，只差完成回执
+        (void)lp_warm_mark_store(p->mark_dir, p->mark, p->before.epoch, 0);
+        nvk_gfx_hints_release();
+        nvk_gfx_warm_end(p);
+        shader_leave();
+        return 0;
+    }
     *out = p;
     shader_leave();
-    return (int)p->count;
+    return (int)(p->count - p->prior);
 skip:
     if (!atomic_load(&g_canon_nkeys)) nvk_gfx_hints_close();
     free(late_data);
@@ -856,6 +1013,7 @@ static enum canon_result canon_compile(struct nvk_gfx_warm_plan *p, const struct
                 atomic_fetch_add(&p->recipe_unsupported, 1);
             } else {
                 atomic_fetch_add(&p->recipe_failed, 1);
+                t_canon_retry = 1;
             }
         }
         if (result == CANON_UNSUPPORTED && !canon_stopping(p)) {
@@ -868,8 +1026,10 @@ static enum canon_result canon_compile(struct nvk_gfx_warm_plan *p, const struct
                     .eq_rgb = NVN_BLEND_EQUATION_ADD, .eq_a = NVN_BLEND_EQUATION_ADD};
                 const nvn_gpu_rc guard = canon_vk_pipeline(&desc, 1);
                 if (nvn_gpu_ok(guard)) atomic_fetch_add(&p->nan_guard, 1);
-                else if (guard.code != NVN_GPU_E_UNSUPPORTED && guard.code != NVN_GPU_E_STOPPED)
+                else if (guard.code != NVN_GPU_E_UNSUPPORTED && guard.code != NVN_GPU_E_STOPPED) {
                     atomic_fetch_add(&p->nan_failed, 1);
+                    t_canon_retry = 1;
+                }
             }
             result = nvn_gpu_ok(r) ? CANON_COMPILED : r.code == NVN_GPU_E_UNSUPPORTED || r.code == NVN_GPU_E_LAYOUT
                 ? CANON_UNSUPPORTED : r.code == NVN_GPU_E_STOPPED ? CANON_STOPPED : CANON_FAILED;
@@ -884,9 +1044,32 @@ static enum canon_result canon_compile(struct nvk_gfx_warm_plan *p, const struct
     return result;
 }
 
+// 驱动缓存到了上限的一半就收手、记为完成（nvk_canon_cache_pct，缺省 50）：缓存整份常驻内存，配方又是按真跑的先后建的，
+//   越往后越用不上；余下的用到时再建，照样进缓存。最多 7/8，余量留给游戏自己新建的。每 32 份量一次
+static int canon_cache_full(struct nvk_gfx_warm_plan *p) {
+    if (atomic_load_explicit(&p->cache_full, memory_order_relaxed)) return 1;
+    if (atomic_fetch_add_explicit(&p->full_tick, 1, memory_order_relaxed) % 32) return 0;
+    struct nvk_driver_cache_status now = {0};
+    const size_t limit = NVK_DRIVER_CACHE_LIMIT();
+    int pct = nvn_plat_flag("nvk_canon_cache_pct", 50);
+    pct = pct < 1 ? 1 : pct > 87 ? 87 : pct;
+    if (!nvn_gpu_vk_pipe_cache_status(&now, 1) || now.live_bytes < limit / 100 * (size_t)pct) return 0;
+    if (!atomic_exchange_explicit(&p->cache_full, 1, memory_order_relaxed)) {
+        char b[160];
+        snprintf(b, sizeof b, "规范预热到此为止：驱动缓存 %zu 字节，上限 %zu 的 %d%%，余下的用到时再建", now.live_bytes, limit, pct);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", b);
+    }
+    return 1;
+}
+
 void nvk_gfx_warm_build(struct nvk_gfx_warm_plan *p, size_t index) {
     if (!p || index >= p->count) return;
     if (shader_enter()) { atomic_fetch_add(&p->results[CANON_STOPPED], 1); return; }
+    if (canon_cache_full(p)) {
+        atomic_fetch_add(&p->results[CANON_CACHE_FULL], 1);
+        shader_leave();
+        return;
+    }
     int hinted, may_defer, along;
     enum canon_result result;
     uint64_t wall_ms, cpu_ms;
@@ -897,6 +1080,7 @@ void nvk_gfx_warm_build(struct nvk_gfx_warm_plan *p, size_t index) {
         pthread_mutex_unlock(&canon_pick_mu);
         // 单份耗时读数：≥2 秒的记一行（取程序 / 搭描述 / 建管线分段）；各档程序大小的份数与耗时收尾报
         t_canon_fetch_ns = t_canon_build_ns = t_canon_vk_ns = t_canon_bytes = 0;
+        t_canon_retry = 0;
         along = atomic_fetch_add_explicit(&g_canon_inflight, 1, memory_order_relaxed);
         const uint64_t w0 = now_ns(), c0 = canon_thread_cpu_ns();
         result = canon_compile(p, &p->pairs[index], may_defer);
@@ -925,6 +1109,7 @@ void nvk_gfx_warm_build(struct nvk_gfx_warm_plan *p, size_t index) {
         nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", b);
     }
     if (p->keys_owner) atomic_store_explicit(&g_canon_state[index], 2, memory_order_relaxed);
+    canon_part_note(p, index, result, t_canon_retry);
     const size_t built = atomic_fetch_add_explicit(&g_canon_next, 1, memory_order_relaxed) + 1;
     if (hinted) {
         pthread_mutex_lock(&canon_pick_mu);
@@ -970,8 +1155,8 @@ void nvk_gfx_warm_finished(struct nvk_gfx_warm_plan *p) {
     for (unsigned i = 0; i < CANON_RESULTS; ++i) attempted += atomic_load(&p->results[i]);
     p->generation = after.created;
     p->finished = 1;
-    p->complete = measured && after.epoch == p->before.epoch && p->generation && attempted == p->count &&
-        atomic_load(&p->results[CANON_COMPILED]) && !atomic_load(&p->results[CANON_FAILED]) &&
+    p->complete = measured && after.epoch == p->before.epoch && p->generation && attempted + p->prior == p->count &&
+        (p->prior || atomic_load(&p->results[CANON_COMPILED]) || atomic_load(&p->results[CANON_CACHE_FULL])) && !atomic_load(&p->results[CANON_FAILED]) &&
         !atomic_load(&p->nan_failed) && !atomic_load(&p->recipe_failed) &&
         !atomic_load(&p->results[CANON_STOPPED]) && after.live_bytes <= NVK_DRIVER_CACHE_LIMIT();
     if (p->late.status == LATE_INVALID) p->complete = 0;
@@ -979,10 +1164,11 @@ void nvk_gfx_warm_finished(struct nvk_gfx_warm_plan *p) {
         struct canon_late *l = &p->late;
         const size_t remaining = canon_late_remaining(l);
         if (canon_stopping(p) || p->results[CANON_STOPPED]) l->stopped += remaining;
+        else if (atomic_load(&p->cache_full)) l->cache_full += remaining;   // 缓存满了没建的：到此为止，不算失败
         else l->failed += remaining;
         p->complete = p->complete && !p->source_errors && !p->bad_rows && !canon_stopping(p) &&
-                      l->compiled + l->unsupported + l->pair_unavailable == l->count &&
-                      !l->failed && !l->stopped && !l->budget_time && !l->cache_full &&
+                      l->prior + l->compiled + l->unsupported + l->pair_unavailable + l->cache_full == l->count &&
+                      !l->failed && !l->stopped && !l->budget_time &&
                       !l->timed_out && !after.partial;
     }
     free(p->late.recipes);
@@ -997,7 +1183,9 @@ void nvk_gfx_warm_finished(struct nvk_gfx_warm_plan *p) {
 }
 
 void nvk_gfx_warm_persist(struct nvk_gfx_warm_plan *p) {
-    if (!p || !p->complete || !p->mark_dir[0] || canon_stopping(p)) return;
+    if (!p || canon_stopping(p)) return;
+    canon_part_persist(p);
+    if (!p->complete || !p->mark_dir[0]) return;
     if (!p->requested) {
         p->requested = 1;
         nvn_gpu_vk_pipe_cache_flush(now_ns() + 250000000ull);

@@ -5051,6 +5051,17 @@ static int plcd_start_locked(int final) {
     return started;
 }
 
+// 局中写盘是整份重写：缓存几十上百 MB 时，为几条新管线每几秒拷一份、写一份，80 秒能写 1.3 GB。按已存大小摊开，
+//   平均不超过每秒 nvk_plc_write_mib 兆（缺省 4，0 = 不限），最长隔 60 秒。退后台、停局不受限；增量段只写新的，也不受限。持 g_plc_mu
+static int plc_write_spaced(uint64_t now) {
+    const uint64_t saved = __atomic_load_n(&g_plc_t_saved, __ATOMIC_RELAXED);
+    const int rate = nvn_plat_flag("nvk_plc_write_mib", 4);
+    if (!saved || rate <= 0 || plc_delta_on()) return 1;
+    uint64_t gap = (uint64_t)g_plc_size_saved * 1000u / ((uint64_t)rate << 20) * 1000000u;
+    if (gap > 60000000000ull) gap = 60000000000ull;
+    return now - saved >= gap;
+}
+
 static int plc_midrun_due(uint64_t made) {
     if (made < __atomic_load_n(&g_plc_made_saved, __ATOMIC_RELAXED) + g_plc_thr_new) return 0;
     uint64_t saved = __atomic_load_n(&g_plc_t_saved, __ATOMIC_RELAXED);
@@ -5074,7 +5085,7 @@ static void plc_created(void) {
     if (!g_plc_dir[0] || (__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) || !plc_midrun_due(made)) return;
     if (pthread_mutex_trylock(&g_plc_mu) != 0) return;
     if (g_plc && !(__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) && !g.device_lost &&
-        plc_midrun_due(__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE)))
+        plc_midrun_due(__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE)) && plc_write_spaced(now_ns()))
         (void)(plc_delta_on() ? plcd_start_locked(0) : plcw_start_locked(1));
     pthread_mutex_unlock(&g_plc_mu);
 }
@@ -6033,12 +6044,13 @@ static void pipe_call_leave(void) {
     pthread_mutex_unlock(&g_mu);
 }
 
-int nvn_gpu_vk_pipe_cache_kick(void) {
+static int plc_kick(int spaced) {
     if (!pipe_call_enter(NULL)) return 0;
     int started = 0;
     if (pthread_mutex_trylock(&g_plc_mu) == 0) {   // 拿不到锁 = 有人在取数 / 收尾：这一轮不抢，下一轮再判
         if (g_plc && g_plc_dir[0] && !g.device_lost && !(__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) &&
-            __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE) > __atomic_load_n(&g_plc_made_saved, __ATOMIC_RELAXED))
+            __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE) > __atomic_load_n(&g_plc_made_saved, __ATOMIC_RELAXED) &&
+            (!spaced || plc_write_spaced(now_ns())))
             started = plc_delta_on() ? plcd_start_locked(0) : plcw_start_locked(1);
         pthread_mutex_unlock(&g_plc_mu);
     }
@@ -6046,13 +6058,15 @@ int nvn_gpu_vk_pipe_cache_kick(void) {
     return started;
 }
 
+int nvn_gpu_vk_pipe_cache_kick(void) { return plc_kick(1); }
+
 // 退后台（bridge.cpp setForeground(false)）：安卓上局几乎从不走停局收尾（玩家划掉 / 系统杀 / 跑局脚本 force-stop），
 //   合并与换下段复核若只在停局做就永远做不到：段越积越多、起局合并越来越慢，段号用完后本局新管线不再落盘。
 //   所以退后台派一个 final 写者（不等）：写本局没写出的段、复核换下的段、合并挂着就把主缓存重写成基础文件并删起局读进来的段。
 //   主缓存起局后只读（新管线编进当前段），这时取它与停局取到的是同一份；身份照常首尾相接（同停局那条回执路径）。
 //   增量模式以外同 kick。返回 1 = 派了写者。
 int nvn_gpu_vk_pipe_cache_background(void) {
-    if (!plc_delta_on()) return nvn_gpu_vk_pipe_cache_kick();
+    if (!plc_delta_on()) return plc_kick(0);
     if (!pipe_call_enter(NULL)) return 0;
     int started = 0;
     if (pthread_mutex_trylock(&g_plc_mu) == 0) {

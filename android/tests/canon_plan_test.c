@@ -50,18 +50,6 @@ static int stage_sets, dynrender, eds;
 static int nvk_gpl_eds_on(void) { return eds; }
 static int nvk_gpl_stage_sets_on(void) { return stage_sets; }
 static int nvk_gpl_dynrender_on(void) { return dynrender; }
-#include "marker.inc"
-
-int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *out) {
-    *out = (struct s2a_direct_compile_context){
-        .direct_abi = 1,
-        .profile_hash = "test-profile",
-        .translator_closure = "test-closure",
-    };
-    return 0;
-}
-static int test_dcc = 1;
-#define nvn_plat_flag(k, d) (d)
 static char summary[1600];
 static unsigned wall_warnings, errors;
 static char order_note[256];
@@ -78,6 +66,18 @@ enum { NVN_PLAT_LOG_INFO, NVN_PLAT_LOG_WARN, NVN_PLAT_LOG_RED };
         errors += (level) == NVN_PLAT_LOG_RED;                                                                    \
         log_plan(text);                                                                                           \
     } while (0)
+#include "marker.inc"
+
+int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *out) {
+    *out = (struct s2a_direct_compile_context){
+        .direct_abi = 1,
+        .profile_hash = "test-profile",
+        .translator_closure = "test-closure",
+    };
+    return 0;
+}
+static int test_dcc = 1;
+#define nvn_plat_flag(k, d) (d)
 #define shader_enter() 0
 #define shader_leave() ((void)0)
 #define depth_clip_cap() test_dcc
@@ -89,7 +89,7 @@ static uint64_t clock_ns = 1;
 #define S2A_LIBPACK_ROOT_OPEN 1
 #define s2a_libpack_counts(lp, r, s, n) ((void)(lp), *(r) = *(s) = *(n) = 0)
 #define s2a_libpack_open_root(lp, root, dir, cap, why, whycap) ((void)(dir), 1)
-static int calls, reply;
+static int calls, reply, warm_reply;
 static uint64_t build_ns;
 static nvn_gpu_pipe_desc submitted;
 static struct fd_program input;
@@ -132,7 +132,7 @@ static nvn_gpu_rc fake_warm(const nvn_gpu_pipe_desc *d, int guard) {
     if (d->late_depth) clock_ns += build_ns;
     submitted = *d;
     calls++;
-    return (nvn_gpu_rc){d->late_depth ? reply : 0};
+    return (nvn_gpu_rc){d->late_depth ? reply : warm_reply};
 }
 #define nvn_gpu_vk_gfx_warm_pipeline(d, g, e) fake_warm(d, g)
 // Keep canon_compile and the job/receipt paths intact. Inject failures only
@@ -308,6 +308,128 @@ static void *hint_reader(void *arg) {
     return NULL;
 }
 
+// 模拟驱动缓存写盘：摘要换新，并照后端的顺序通知回执续期
+static void commit(int continued) {
+    uint8_t previous[32];
+    memcpy(previous, receipt.saved_digest, 32);
+    ++receipt.saved_digest[1];
+    receipt.committed = receipt.created;
+    nvk_shader_driver_cache_saved(receipt.epoch, receipt.committed, previous, receipt.saved_digest, continued);
+}
+// 新的一局：缓存从盘上整份载入，进程内的回执记录清空
+static void relaunch(void) {
+    memset(&g_lp_warm_mark, 0, sizeof g_lp_warm_mark);
+    memset(&g_lp_warm_mark_part, 0, sizeof g_lp_warm_mark_part);
+    g_lp_warm_broken_epoch = 0;
+    ++receipt.epoch;
+    receipt.committed = receipt.created = 0;
+    receipt.loaded_bytes = receipt.saved_bytes;
+    nvk_gfx_hints_release();
+    nvk_gfx_hints_open();
+}
+static void build(struct nvk_gfx_warm_plan *p, int n) {
+    for (int i = 0; i < n; ++i) { nvk_gfx_warm_build(p, i); ++receipt.created; }
+}
+static void test_progress(void) {
+    enum { N = 8 };
+    char data[N * 868] = "", one[868];
+    for (int i = 0; i < N; ++i) { row(one, i + 1, 252, 0); strcat(data, one); }
+    put("pso_manifest.tsv", data);
+    receipt.created = receipt.committed = 0;
+    receipt.loaded_bytes = receipt.saved_bytes;
+    nvk_gfx_warm_attest();
+    struct nvk_gfx_warm_plan *p = begin(N);
+    build(p, 3);
+    nvk_gfx_warm_persist(p);            // 缓存还没写到这一代：不落
+    nvk_gfx_warm_end(p);
+    relaunch();
+    p = begin(N);                       // 所以全部重来
+    build(p, 3);
+    nvk_gfx_warm_persist(p);
+    commit(1);
+    build(p, 1);                        // 快照之后做的第 4 份不在这次落盘里
+    nvk_gfx_warm_persist(p);
+    assert(p->part_saved == 3);
+    commit(1);
+    nvk_gfx_warm_end(p);
+    relaunch();
+    nvk_gfx_warm_attest();
+    ++receipt.created;
+    commit(1);                          // 清单预热先写了一次缓存，才轮到规范预热
+    calls = 0;
+    p = begin(N - 3);
+    assert(p->prior == 3);
+    reply = 0;
+    shader_case = NO_ENTRY;             // 确定做不了的也算做完
+    build(p, 1);
+    shader_case = VALID;
+    build(p, N - 4);
+    assert(calls == N - 4);
+    nvk_gfx_warm_finished(p);
+    assert(p->complete);
+    commit(1);
+    nvk_gfx_warm_persist(p);
+    nvk_gfx_warm_persist(p);
+    assert(!p->mark_dir[0]);
+    nvk_gfx_warm_end(p);
+    relaunch();
+    nvk_gfx_warm_attest();
+    ++receipt.created;
+    commit(1);
+    assert(!begin(0));                  // 完成回执熬过了开局的写盘
+    relaunch();
+    receipt.saved_digest[5] ^= 1;       // 换了一份缓存：进度与完成都作废
+    nvk_gfx_warm_attest();
+    p = begin(N);
+    // 缓存快满：不再建，记为完成
+    receipt.live_bytes = nvk_driver_cache_limit_of(0);
+    calls = 0;
+    build(p, N);
+    assert(!calls);
+    nvk_gfx_warm_finished(p);
+    assert(p->complete && p->results[CANON_CACHE_FULL] == N);
+    receipt.live_bytes = 4096;
+    commit(1);
+    nvk_gfx_warm_persist(p);
+    nvk_gfx_warm_end(p);
+    relaunch();
+    assert(!begin(0));
+    // 失败的份下一局只重试它，再失败就不再试
+    relaunch();
+    receipt.saved_digest[6] ^= 1;
+    p = begin(N);
+    warm_reply = NVN_GPU_E_OOM;
+    build(p, 1);
+    warm_reply = 0;
+    build(p, N - 1);
+    nvk_gfx_warm_finished(p);
+    assert(!p->complete);
+    nvk_gfx_warm_persist(p);
+    commit(1);
+    nvk_gfx_warm_persist(p);
+    nvk_gfx_warm_end(p);
+    relaunch();
+    p = begin(1);
+    warm_reply = NVN_GPU_E_OOM;
+    build(p, 1);
+    warm_reply = 0;
+    nvk_gfx_warm_finished(p);
+    nvk_gfx_warm_persist(p);
+    commit(1);
+    nvk_gfx_warm_persist(p);
+    nvk_gfx_warm_end(p);
+    relaunch();
+    assert(!begin(0));
+    // 缓存的连续性断了：本局回执撤销，下一局重来
+    relaunch();
+    nvk_gfx_warm_attest();
+    ++receipt.created;
+    commit(0);
+    relaunch();
+    nvk_gfx_warm_end(begin(N));
+    puts("PASS progress survives restarts, early saves, failures and a full cache; revoked with the cache");
+}
+
 int main(int argc, char **argv) {
     test_overlap();
     assert(argc == 2);
@@ -345,6 +467,10 @@ int main(int argc, char **argv) {
         } else if (!strcmp(hint_case, "unsupported")) {
             char record[868]; row(record, 1, 252, 0); put("pso_manifest.tsv", record);
             supported = 0;
+        } else if (!strcmp(hint_case, "progress")) {
+            test_progress();
+            free(input.stage[0].spirv); free(input.stage[1].spirv);
+            return 0;
         } else if (!strcmp(hint_case, "receipt")) {
             char record[868];
             row(record, 1, 252, 0);
@@ -605,7 +731,7 @@ int main(int argc, char **argv) {
         if (mode != PENDING) nvk_gfx_warm_build(p, 0);
         receipt.partial = mode == PARTIAL;
         nvk_gfx_warm_finished(p);
-        assert(p->complete == (mode == NORMAL || mode == UNSUPPORTED || mode == OLD_LIMIT));
+        assert(p->complete == (mode == NORMAL || mode == CACHE || mode == UNSUPPORTED || mode == OLD_LIMIT));
         assert(p->late.budget_time == (mode == TIME) && p->late.cache_full == (mode == CACHE));
         assert(wall_warnings == (mode == TIME || mode == LAST_TIME) && errors == wall_warnings);
         assert(p->late.stopped == (mode == STOP) && p->late.failed == (mode == FAILED || mode == PENDING));

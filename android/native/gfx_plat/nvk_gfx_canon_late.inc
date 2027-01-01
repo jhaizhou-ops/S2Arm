@@ -128,6 +128,9 @@ static void canon_late_check_time(struct canon_late *l, uint64_t now) {
     }
 }
 
+// 本线程这一份有没有没做完的部分：1 = 有失败的，下一局再试一次；2 = 晚深度变体没轮到（本局时限用完），不算试过
+static _Thread_local int t_canon_retry;
+
 static int canon_late_admit(struct nvk_gfx_warm_plan *p) {
     struct canon_late *l = &p->late;
     pthread_mutex_lock(&canon_late_mu);
@@ -161,7 +164,10 @@ static void canon_late_build(struct nvk_gfx_warm_plan *p, const struct canon_pai
             ++l->stopped;
             continue;
         }
-        if (!canon_late_admit(p)) continue;
+        if (!canon_late_admit(p)) {
+            if (!l->cache_full) t_canon_retry = 2;
+            continue;
+        }
         struct nvk_driver_cache_status cache = {0};
         // Leave 1/8 of the persistence cap for in-flight and runtime work.
         if (!nvn_gpu_vk_pipe_cache_status(&cache, 1) || cache.epoch != p->before.epoch || cache.partial ||
@@ -189,15 +195,17 @@ static void canon_late_build(struct nvk_gfx_warm_plan *p, const struct canon_pai
                 ++l->compiled;
             else if (r.code == NVN_GPU_E_UNSUPPORTED || r.code == NVN_GPU_E_LAYOUT)
                 ++l->unsupported;
-            else
+            else {
                 ++l->failed;
+                if (!t_canon_retry) t_canon_retry = 1;
+            }
         }
         canon_late_leave(l, 0);
     }
 }
 
 static size_t canon_late_remaining(const struct canon_late *l) {
-    size_t done = l->compiled + l->unsupported + l->pair_unavailable + l->failed + l->stopped + l->budget_time +
+    size_t done = l->prior + l->compiled + l->unsupported + l->pair_unavailable + l->failed + l->stopped + l->budget_time +
                   l->cache_full;
     return done < l->count ? l->count - done : 0;
 }

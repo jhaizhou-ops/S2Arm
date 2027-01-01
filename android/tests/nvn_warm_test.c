@@ -222,6 +222,7 @@ static int g_gfx_test, g_gfx_stop;
 static atomic_int g_gfx_begun, g_gfx_built, g_gfx_finished, g_gfx_persisted, g_gfx_ended, g_prog_loaded;
 
 static void warm_list_done_check(void);
+void nvk_gfx_warm_attest(void) {}
 int nvk_gfx_warm_begin(struct nvk_gfx_warm_plan **out, int (*stopping)(void *), void *user) {
     *out = NULL;
     if (!g_gfx_test) return 0;

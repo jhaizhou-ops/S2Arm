@@ -223,6 +223,24 @@ static void run_races(void) {
     idle();
     CHECK(saved(9) && !g_plcw_failed, "failed capture retried despite same size");
 
+    // 局中整份重写按大小摊开：40 MiB 隔 10 秒，再大也不超过 60 秒；小缓存和退后台不受限。
+    tail++;
+    plc_created();
+    pthread_mutex_lock(&g_plc_mu);
+    const size_t real = g_plc_size_saved;
+    const uint64_t t0 = now_ns();
+    __atomic_store_n(&g_plc_t_saved, t0, __ATOMIC_RELAXED);
+    CHECK(plc_write_spaced(t0 + 1000000), "small caches are not spaced");
+    g_plc_size_saved = (size_t)40 << 20;
+    CHECK(!plc_write_spaced(t0 + 9900000000ull) && plc_write_spaced(t0 + 10000000000ull), "40 MiB every 10 s");
+    g_plc_size_saved = (size_t)500 << 20;
+    CHECK(!plc_write_spaced(t0 + 59000000000ull) && plc_write_spaced(t0 + 60000000000ull), "capped at 60 s");
+    pthread_mutex_unlock(&g_plc_mu);
+    CHECK(!nvn_gpu_vk_pipe_cache_kick(), "kick waits for its turn");
+    CHECK(nvn_gpu_vk_pipe_cache_background(), "background does not");
+    idle();
+    CHECK(saved(10) && g_plc_size_saved == real, "background saved everything");
+
     // 模拟写者第一次拿锁前已切会话。旧写者不得触碰新缓存，也不能污染新会话的失败状态。
     const int before = atomic_load(&queries);
     pthread_mutex_lock(&g_plc_mu);

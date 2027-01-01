@@ -12,7 +12,7 @@ d="$PWD/build/vk-canon-plan/work"
 rm -rf "$d"
 mkdir -p "$d"
 awk '/^static void lp_warm_marker\(/{keep=1}
-     /^void nvk_shader_driver_cache_saved\(/{keep=0}
+     /^#include "nvk_gfx_canon_warm.inc"/{keep=0}
      keep' android/native/gfx_plat/nvk_shader.c > "$d/marker.inc"
 # Test the production link, padding and reflection branches with one failed allocation.
 awk '/^static int spv_io_locations\(/{keep=1}
@@ -38,7 +38,7 @@ if [[ -n ${SANITIZE:-} ]]; then flags+=("-fsanitize=$SANITIZE" -fno-omit-frame-p
     -I"$d" -Iandroid/native -Iandroid/native/gfx_plat -Igraphics/nvn/replay -Igraphics/nvn/gfx/nvn \
     -Igraphics/nvn/gfx/nvn/include -Iruntime/include -Iruntime/src android/tests/canon_plan_test.c \
     runtime/src/s2a_sha256.c android/native/direct/program_cache.c -pthread -o "$d/test"
-for kind in missing unsupported dedup receipt; do
+for kind in missing unsupported dedup receipt progress; do
     mkdir "$d/$kind"
     cp "$d/"*.spv "$d/$kind/"
     NVK_TEST_HINT="$kind" "$d/test" "$d/$kind"

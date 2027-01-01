@@ -6425,11 +6425,13 @@ struct lp_warm_attested {
 static pthread_mutex_t g_lp_warm_marks_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct lp_warm_attested g_lp_warm_mark;
 static struct lp_warm_attested g_lp_warm_mark_gpl;
+static struct lp_warm_attested g_lp_warm_mark_part;   // 规范预热没做完时的逐份进度（nvk_gfx_canon_warm.inc）
 static uint64_t g_lp_warm_broken_epoch;
 
 static struct lp_warm_attested *lp_warm_mark_slot_locked(const char *dir) {
     const char *name = strrchr(dir, '/');
     if (name && !strcmp(name + 1, "libpack-gpl-warm")) return &g_lp_warm_mark_gpl;
+    if (name && !strcmp(name + 1, "libpack-gfx-canon-part")) return &g_lp_warm_mark_part;
     return &g_lp_warm_mark;
 }
 
@@ -6462,6 +6464,20 @@ static int lp_warm_mark_hit(const char *dir,
     return same;
 }
 
+// 开局核过的回执，局中写盘后由 nvk_shader_driver_cache_saved 续到新摘要：本局里一直有效，不必再是「载入后没写过」。
+static int lp_warm_mark_live(const char *dir, const uint8_t key[32], uint64_t epoch) {
+    if (!dir[0]) return 0;
+    pthread_mutex_lock(&g_lp_warm_marks_mu);
+    const struct lp_warm_attested *m = lp_warm_mark_slot_locked(dir);
+    struct nvk_driver_cache_status now = {0};
+    const int live = m->epoch == epoch && epoch && epoch != g_lp_warm_broken_epoch && !strcmp(m->dir, dir) &&
+        !memcmp(m->key, key, sizeof m->key) && nvn_gpu_vk_pipe_cache_status(&now, 0) && now.epoch == epoch &&
+        nvk_driver_cache_blob_complete(&now) &&
+        (now.saving || !memcmp(m->digest, now.saved_digest, sizeof m->digest));   // 写者在写：续期可能刚好还没轮到
+    pthread_mutex_unlock(&g_lp_warm_marks_mu);
+    return live;
+}
+
 static int lp_warm_receipt_covers(const struct nvk_driver_cache_status *cache, uint64_t epoch,
                                   uint64_t generation) {
     return cache->epoch == epoch && !cache->saving && cache->committed >= generation &&
@@ -6489,8 +6505,8 @@ void nvk_shader_driver_cache_saved(uint64_t epoch, uint64_t generation,
     unsigned renewed = 0, revoked = 0;
     pthread_mutex_lock(&g_lp_warm_marks_mu);
     if (!continued) g_lp_warm_broken_epoch = epoch;
-    struct lp_warm_attested *marks[2] = {&g_lp_warm_mark, &g_lp_warm_mark_gpl};
-    for (unsigned i = 0; i < 2; ++i) {
+    struct lp_warm_attested *marks[3] = {&g_lp_warm_mark, &g_lp_warm_mark_gpl, &g_lp_warm_mark_part};
+    for (unsigned i = 0; i < 3; ++i) {
         struct lp_warm_attested *m = marks[i];
         if (m->epoch != epoch) continue;
         if (!continued) {
