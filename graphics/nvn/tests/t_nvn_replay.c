@@ -6430,6 +6430,20 @@ static void t_buf_untracked_once(void) {
     rp_buf_gpu_write_land(key2, id2, 1);
     g_nbw = 0;
     CHECK(rp_buf_resolve(&g_fake_cmd, base + 256, 16, NULL, NULL) == 1 && g_nbw == 0);                       // 写入那一份：免传（另一份 wr 才要补）
+    // 同页的 CPU 改写先把写它的那份置旧：落地时免传，不能把这条旧位也清掉
+    const uint64_t id3 = rp_buf_gpu_write_note(base + 320, 16, &key2); CHECK(id3 && key2 == base);
+    memset(other->cpu + 320, 0x77, 16); memset(g_pmem + 300, 0x99, 4); rp_write_note(base + 300, 4);
+    rp_buf_gpu_write_land(key2, id3, 1);
+    g_nbw = 0; g_land_capture = 1; memset(g_land_mask, 0, sizeof g_land_mask);
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 300, 4, NULL, NULL) && g_nbw > 0); g_land_capture = 0;
+    CHECK(g_land_mask[300] && g_land_staged[300] == 0x99);
+    // 从暂存落回：暂存可以和镜像不同，写它的那份也要重新同步
+    const uint64_t id4 = rp_buf_gpu_write_note(base + 384, 16, &key2); CHECK(id4 && key2 == base);
+    uint8_t staged[16]; memset(staged, 0xcc, sizeof staged);
+    rp_buf_gpu_write_land_from(key2, id4, 1, staged);
+    g_nbw = 0; g_land_capture = 1; memset(g_land_mask, 0, sizeof g_land_mask);
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 384, 16, NULL, NULL) && g_nbw > 0); g_land_capture = 0;
+    CHECK(g_land_mask[384] && g_land_staged[384] == 0xcc);
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
     nvn_be_pool_del(g_pmem); rp_buf_frame_flip();
 #endif
@@ -15329,6 +15343,7 @@ static void t_mirror_disjoint(void) {
             // the paused callback below). The current range union cannot see it.
             // Test adjacency and an overlap outside the new draw's binding.
             const uint64_t write_at = target + PG - (pending_overlap ? 16 : 0);
+            if (landing) memset(b->cpu + write_at - base, 0x44, 16);   // 内容真变了才会走到落地拷贝的暂停钩子（没变的不写）
             pending = rp_buf_gpu_write_note(write_at, 16, &key);
             CHECK(pending != 0);
         }

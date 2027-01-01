@@ -110,6 +110,36 @@ MUTANTS = [
         'enum { RP_BUF_LOG_RUN_MAX_PAGES = 1000000u };',
         '5000 页按上限 4096 精确拆成 2 段',
     ),
+    (
+        '落回不比较内容，整段照写',
+        'if (!memcmp(rp_rw_ptr(dst + at, (size_t)(end - at)), src + at, (size_t)(end - at))) {',
+        'if (0) {',
+        '登记 4 页、只有 1 页变了：只写 1 页',
+    ),
+    (
+        '落回省写后仍整段置旧',
+        'int keep = same;',
+        'int keep = 0;',
+        '另一份镜像只补变了的 1 页',
+    ),
+    (
+        '省写不看在途同步（页内一段）',
+        'if (inside) { s->nskip++; a = skip_to; continue; }',
+        'if (inside) { a = skip_to; continue; }',
+        '在途同步绕开页内一段后，没变的内容也要补传',
+    ),
+    (
+        '省写不看在途同步（整页）',
+        'skipped += bytes; s->nskip++;',
+        'skipped += bytes;',
+        '在途同步绕开整页后，没落地的页也要补传',
+    ),
+    (
+        '段数满了不往后盖',
+        'if (w->n && (w->r[w->n - 1].hi == lo || w->n == LAND_RUNS)) { w->r[w->n - 1].hi = hi; return; }',
+        'if (w->n && w->r[w->n - 1].hi == lo) { w->r[w->n - 1].hi = hi; return; } if (w->n == LAND_RUNS) return;',
+        '段数满了，最后一段盖到最后写过的页',
+    ),
 ]
 
 

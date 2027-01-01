@@ -8,7 +8,8 @@
 //   4. 跨字合并段内某页未落保护（nvn_dirty_page_armed==0）留旧并推进 rp_buf_epoch()；
 //   5. 跨字合并段内 GPU 写覆盖页跳过同步且按 k>>6 精确查 stale（抓「误查 run_hi>>6 单字」变异）；
 //   6. 超过单次合并上限（5000 页 > RP_BUF_LOG_RUN_MAX_PAGES=4096）正确按上限分段且字节等价；
-//   7. 脏页追加日志分两段报出跨字相邻页时，仍合并成 1 次同步。
+//   7. 脏页追加日志分两段报出跨字相邻页时，仍合并成 1 次同步；
+//   8. 落回省写（nvk_land_same）：和游戏内存相同的页不写、不置旧；在途期间有同步绕开过这段登记时照旧整段置旧。
 #ifndef BUF_COALESCE_SOURCE
 #define BUF_COALESCE_SOURCE "rp_buf.c"
 #endif
@@ -371,7 +372,9 @@ static void test_mixed_armed_runs(void) {
 }
 
 void rp_test_pool_gone(void) {}
+static size_t g_copied;   // 落地真正写进游戏内存的字节
 void rp_test_land_copy(void *dst, const void *src, size_t len) {
+    g_copied += len;
     if (g_check_landing == 1) {
         g_check_landing = 0;
         nvn_gpu_buf buf = NULL, buf2 = NULL;
@@ -488,6 +491,79 @@ static void test_log_adjacent_events_coalesce(void) {
           "相邻日志事件跨字边界字节等价");
 }
 
+// 用例 8：落回省写（nvk_land_same）
+static void test_land_diff(void) {   // 首尾都不齐页：只写有变化的首、尾残页
+    _Alignas(PAGE) static uint8_t dst[4 * PAGE], src[4 * PAGE];
+    struct land_runs wrote = {0};
+    src[0] = src[sizeof src - 1] = 7;   // 落在区间外，不许碰
+    src[PAGE - 1] = src[3 * PAGE + 15] = 1;
+    g_copied = 0;
+    land_diff(dst + 1, src + 1, 9, sizeof dst - 2, &wrote);
+    check(g_copied == 2 * PAGE - 2 && wrote.n == 2 &&
+          wrote.r[0].lo == 9 && wrote.r[0].hi == PAGE + 8 &&
+          wrote.r[1].lo == 3 * PAGE + 8 && wrote.r[1].hi == sizeof dst + 7 &&
+          !memcmp(dst + 1, src + 1, sizeof dst - 2) && !dst[0] && !dst[sizeof dst - 1],
+          "只落回有变化的首尾残页，跳过中间相同的页");
+    g_copied = wrote.n = 0;
+    land_diff(dst + 1, src + 1, 9, sizeof dst - 2, &wrote);
+    check(!g_copied && !wrote.n, "内容相同不拷贝，也不记写入区间");
+    // 隔页变化共 100 段，超过 LAND_RUNS：最后一段要盖到最后写过的页
+    enum { N = 200 };
+    uint8_t *a = aligned_alloc(PAGE, N * PAGE), *b = aligned_alloc(PAGE, N * PAGE);
+    memset(a, 0, N * PAGE); memset(b, 0, N * PAGE);
+    for (int p = 0; p < N; p += 2) b[p * PAGE] = 1;
+    memset(&wrote, 0, sizeof wrote); g_copied = 0;
+    land_diff(a, b, 0, N * PAGE, &wrote);
+    check(g_copied == N / 2 * PAGE && wrote.n == LAND_RUNS && wrote.r[LAND_RUNS - 1].lo == 2 * (LAND_RUNS - 1) * PAGE &&
+          wrote.r[LAND_RUNS - 1].hi == (N - 1) * PAGE && !memcmp(a, b, N * PAGE), "段数满了，最后一段盖到最后写过的页");
+    free(a); free(b);
+}
+static void test_land_same(void) {
+    nvn_gpu_buf buf0 = NULL, buf1 = NULL, buf = NULL; uint64_t key = 0;
+    // 两份镜像都同步过，GPU 登记写 4 页、实际只改第 2 页：只写这一页；写它的那份不用重传，另一份只补这一页
+    g_compat_m2 = 1; reset_session(4); g_fast_arm = 1;
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 4 * PAGE, &buf0, NULL), "省写：m[0] 解析成功");
+    rp_buf_frame_flip();
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 4 * PAGE, &buf1, NULL) && buf1 != buf0, "省写：m[1] 解析成功");
+    rp_buf_frame_flip();
+    uint64_t id = rp_buf_gpu_write_note((uintptr_t)g_pool, 4 * PAGE, &key);
+    ((uint8_t *)buf0)[2 * PAGE + 5] ^= 0xff;
+    g_copied = 0;
+    rp_buf_gpu_write_land(key, id, 1);
+    check(id && g_copied == PAGE && !memcmp(g_pool, buf0, 4 * PAGE), "登记 4 页、只有 1 页变了：只写 1 页");
+    reset_rec(); g_sub_ser++;
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 4 * PAGE, &buf, NULL) && buf == buf0 && g_nupload == 0, "写它的那份镜像不重传");
+    rp_buf_frame_flip(); reset_rec();
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 4 * PAGE, &buf, NULL) && buf == buf1 && g_nupload == 1 &&
+          g_upload[0].off == 2 * PAGE && g_upload[0].len == PAGE && !memcmp(buf, g_pool, 4 * PAGE), "另一份镜像只补变了的 1 页");
+    // 在途期间另一份镜像同步了登记所在的页、绕开登记段：它缺这段字节。GPU 写出的内容没变、一个字节都不落，也必须补传
+    reset_session(2); g_fast_arm = 1;
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 2 * PAGE, &buf0, NULL), "绕开页内一段：第一份解析成功");
+    id = rp_buf_gpu_write_note((uintptr_t)g_pool + 32, 16, &key);
+    rp_buf_frame_flip();
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool + PAGE / 2, PAGE, &buf1, NULL) && buf1 != buf0 &&
+          memcmp((uint8_t *)buf1 + 32, g_pool + 32, 16), "绕开页内一段：另一份缺登记段的字节");
+    g_copied = 0;
+    rp_buf_gpu_write_land(key, id, 1);
+    reset_rec(); g_sub_ser++;
+    check(id && !g_copied && rp_buf_resolve(NULL, (uintptr_t)g_pool, PAGE, &buf, NULL) && buf == buf1 && !memcmp(buf, g_pool, PAGE),
+          "在途同步绕开页内一段后，没变的内容也要补传");
+    // 登记整页、游戏随后改了这页：写它的那份同步时整页绕开并清旧位。掩码说 GPU 没写过它，落地什么都不写，游戏的新内容仍要补传
+    g_compat_m2 = 0; reset_session(2); g_fast_arm = 1;
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 2 * PAGE, &buf0, NULL), "绕开整页：解析成功");
+    id = rp_buf_gpu_write_note((uintptr_t)g_pool, PAGE, &key);
+    fill_page_pattern(0, 3); queue_log_pages(0, 0); g_sub_ser++;
+    check(rp_buf_resolve(NULL, (uintptr_t)g_pool, 2 * PAGE, &buf, NULL) && buf == buf0 && !verify_mirror_page((const uint8_t *)buf, 0),
+          "绕开整页：在途时不拿游戏内容盖 GPU 写");
+    const uint32_t none[1] = {0};
+    const nvn_gpu_readback_mask mask = {.bits = none};
+    g_copied = 0;
+    rp_buf_gpu_write_land_masked(key, id, 1, NULL, &mask);
+    reset_rec(); g_sub_ser++;
+    check(id && !g_copied && rp_buf_resolve(NULL, (uintptr_t)g_pool, 2 * PAGE, &buf, NULL) && buf == buf0 &&
+          verify_mirror_page((const uint8_t *)buf, 0), "在途同步绕开整页后，没落地的页也要补传");
+}
+
 int main(void) {
     test_cross_word_coalesce();
     test_clean_gap_splits();
@@ -496,6 +572,8 @@ int main(void) {
     test_gpu_covered_page_in_coalesced_run();
     test_mixed_armed_runs();
     test_incomplete_upload();
+    test_land_diff();
+    test_land_same();
     test_run_cap_split();
     test_log_adjacent_events_coalesce();
     rp_buf_reset();
