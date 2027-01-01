@@ -7258,7 +7258,17 @@ static void xfer_batch_flush(struct nvn_gpu_cmd_s *c) {
     }
 }
 
+// 暂存内容的拷贝：调用者给了登记回调（nvn_gpu_buf_write_fill）且够大时排进录制队列，由录制线程按序拷，否则就地拷。小块排队的开销比拷贝大。
+enum { STG_FILL_MIN = 4096 };
+static void stg_fill(void *d, const uint8_t *s, uint64_t n, nvn_gpu_fill_note note) {
+    const uint64_t t = note && n >= STG_FILL_MIN ? vk_dq_fill(d, s, n) : 0;   // 队列关着时它自己就地拷完，返回 0
+    if (!(note && n >= STG_FILL_MIN)) memcpy(d, s, (size_t)n);
+    else if (t) note(s, n, t);
+}
 void nvn_gpu_buf_write(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, const void *src, uint64_t bytes) {
+    nvn_gpu_buf_write_fill(ch, bh, off, src, bytes, NULL);
+}
+void nvn_gpu_buf_write_fill(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, const void *src, uint64_t bytes, nvn_gpu_fill_note note) {
     { struct nvn_gpu_cmd_s *cc = ch; if (cc && cc->in_pass && rc_is(cc->sticky, NVN_GPU_OK)) { set_sticky(cc, NVN_GPU_E_ORDER, "传输操作在通道内"); return; } }
     if (!ch) return;
     struct nvn_gpu_cmd_s *c = ch;
@@ -7306,7 +7316,7 @@ void nvn_gpu_buf_write(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, const void 
                 set_sticky(c, e.rc.code, "buf_write 暂存：%s", e.why);
                 return;
             }
-            memcpy(sl.cpu, (const uint8_t *)src + done, (size_t)n);
+            stg_fill(sl.cpu, (const uint8_t *)src + done, n, note);
             xfer_batch_push_copy(c, sl.buf->buffer, b->buffer, sl.off, off + done, n);
             done += n;
         }
@@ -7334,7 +7344,7 @@ void nvn_gpu_buf_write(nvn_gpu_cmd ch, nvn_gpu_buf bh, uint64_t off, const void 
             set_sticky(c, e.rc.code, "buf_write 暂存：%s", e.why);
             return;
         }
-        memcpy(sl.cpu, (const uint8_t *)src + done, (size_t)n);
+        stg_fill(sl.cpu, (const uint8_t *)src + done, n, note);
         VkBufferCopy bc = {sl.off, off + done, n};
         vkCmdCopyBuffer(c->cb, sl.buf->buffer, b->buffer, 1, &bc);
         __atomic_add_fetch(&g_stg_wr[2], 1, __ATOMIC_RELAXED);

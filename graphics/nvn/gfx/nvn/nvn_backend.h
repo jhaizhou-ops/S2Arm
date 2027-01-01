@@ -219,6 +219,10 @@ uint64_t nvn_gpu_arena_fill_wait(uint64_t ticket);
 // （要「≤ ticket 全部做完」用 nvn_gpu_arena_fill_wait），nvn_gpu_arena_fill_wait(0) 的返回值仍是「≤ 它的全部做完」的水位，可能小于 ticket。
 // 返回 0 = 早已做完（ticket = 0 同此）；1 = 本线程拷的；2 = 别的线程正在拷、等到它拷完。线程：[提交]。
 int nvn_gpu_arena_fill_take(uint64_t ticket);
+// 同 nvn_gpu_buf_write，但暂存内容可由后端稍后再拷（契约同 nvn_gpu_arena_fill：c 提交或放弃之前拷完，之前 src 内容不变）。
+// 每一笔挪后的拷贝在返回前调一次 note(来源, 字节, 票号)；note 为 NULL 时与 nvn_gpu_buf_write 相同。
+typedef void (*nvn_gpu_fill_note)(const void *src, uint64_t bytes, uint64_t ticket);
+void nvn_gpu_buf_write_fill(nvn_gpu_cmd c, nvn_gpu_buf b, uint64_t off, const void *src, uint64_t bytes, nvn_gpu_fill_note note);
 
 // ---------- 贴图、视图、采样器 ----------
 enum {   // 用途创建时给全（Vulkan 的 usage 与可变格式事后补不了）

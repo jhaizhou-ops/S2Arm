@@ -23,6 +23,7 @@
 #include "../replay/nvn_plat.h"
 #include "../replay/rp_pipe_memo.h"   // 回放私有管线备忘的键（t_pipe_memo ⑤）
 static int g_flag_pipe_memo;   // --pipe-memo 档设 1：回放私有管线备忘（产品缺省开）；其余档关，旧用例照旧从替身后端看每次取管线的描述
+void rp_buf_write_fill(nvn_gpu_cmd c, nvn_gpu_buf b, uint64_t off, const void *guest, const void *src, uint64_t n);   // rp_draw.c
 #include <fcntl.h>
 #include <pthread.h>
 #include "../../../runtime/include/s2a_mono_wait.h"   // 测试里的等待截止按单调钟（12-22 去墙钟：WSL 墙钟约每 33 秒被校快 2 秒，按墙钟算的截止时刻会提前到）
@@ -139,6 +140,7 @@ static int g_flag_mirror2_max_mb = -1;
 static int g_flag_land_check = -1;   // 用例设：开关 nvk_land_check 的值（-1 = 没设，取产品缺省）
 static int g_flag_vf_key = 1;      // 用例设：开关 nvk_vf_key 的值（缺省同产品：视图表按存储认视图）；每 256 次取视图重读一次，换值后要用 vf_push() 推一下
 static int g_flag_vf_sets = 1024;   // 用例设：视图表组数（复位时读；钉满整表的用例设 128 = 旧容量，3000 个视图才填得满）
+static int g_flag_buf_fill = -1;  // 用例设：开关 nvk_buf_fill（-1 = 缺省）
 static int g_flag_ub_steal = -1;   // 用例设：开关 nvk_ub_fill_steal（-1 = 缺省）；rp_draw 缓存它，换值后要 pass_fresh（会话重开清缓存）
 static int g_flag_plan_full;
 static int g_flag_misc_fast = -1;
@@ -254,6 +256,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_bind_part")) { g_bind_part_dflt = dflt; const char *e = getenv("T_BIND_PART"); return e ? atoi(e) : dflt; }   // 2 = 沿用项再按原路构造一遍逐项比对
     if (!strcmp(name, "nvk_view_memo_ways")) { g_vw_dflt = dflt; const char *e = getenv("T_VIEW_WAYS"); return e ? atoi(e) : dflt; }   // 2 = 两路组相联：整套用例照跑，取到的视图与直接映射相同
     if (!strcmp(name, "nvk_view_reuse")) { g_vr_dflt = dflt; const char *e = getenv("T_VIEW_REUSE"); return e ? atoi(e) : dflt; }   // 2 = 沿用一次、按原路再取一次逐次比对：整套用例跑一遍，期望不一致 0 次
+    if (!strcmp(name, "nvk_buf_fill")) return g_flag_buf_fill < 0 ? dflt : g_flag_buf_fill;
     if (!strcmp(name, "nvk_ub_fill_steal")) return g_flag_ub_steal < 0 ? dflt : g_flag_ub_steal;
     if (!strcmp(name, "nvk_ub_opt")) return g_flag_ub_opt < 0 ? dflt : g_flag_ub_opt;
     if (!strcmp(name, "nvk_split_pass")) return g_flag_split_pass < 0 ? dflt : g_flag_split_pass;
@@ -729,6 +732,16 @@ void nvn_gpu_buf_write(nvn_gpu_cmd c, nvn_gpu_buf dst, uint64_t off, const void 
 #endif
     if (g_nbw == 32) return;
     g_bw[g_nbw].off = off; g_bw[g_nbw].len = bytes; g_bw[g_nbw].pre = c->is_pre; memcpy(g_bw[g_nbw].head, src, bytes < 8 ? bytes : 8); g_nbw++; }
+// 暂存可稍后再拷的写缓冲（rp_draw.c rp_buf_write_fill）。g_bwf_defer = 0 时同 nvn_gpu_buf_write；= 1 时每笔占一块暂存，
+// 交给上面的挂起填充（fill_reset(1) 之后才真挂起），有票号就调登记回调——与 Vulkan 后端同一约定
+static int g_bwf_defer, g_bwf_n; static uint8_t g_bwf_stg[4][4096];
+void nvn_gpu_buf_write_fill(nvn_gpu_cmd c, nvn_gpu_buf dst, uint64_t off, const void *src, uint64_t bytes, nvn_gpu_fill_note note) {
+    nvn_gpu_buf_write(c, dst, off, src, bytes);
+    if (!g_bwf_defer || !note || g_bwf_n == 4 || bytes > sizeof g_bwf_stg[0]) return;
+    const nvn_gpu_slice sl = { .cpu = g_bwf_stg[g_bwf_n++] };
+    const uint64_t t = nvn_gpu_arena_fill(c, &sl, src, bytes);
+    if (t) note(src, bytes, t);
+}
 // 页级脏账替身：4096 字节一页，g_pmem 这个池每页的写代号由用例设
 static _Alignas(4096) uint8_t g_pmem[PG * NPG]; static uint64_t g_pg_gen[NPG]; static int g_pg_tracked = 1;
 int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
@@ -8475,6 +8488,38 @@ static void t_storage_sync_before_pass(void) {
     g_pg_tracked = tracked; pass_fresh();
     nvn_be_pool_del(g_pmem);   // 用例自己注销（原来漏删，靠框架代注销）
 }
+// 池镜像的暂存拷贝挪后（rp_buf.c sync_write_ex → rp_draw.c rp_buf_write_fill）：替身挂起，到代拷 / 提交才拷。
+//   第 2 页全 0x11：第一笔绘制读它，整页同步进镜像，拷贝挂着 → OP_UPDATE_UB 改这页第 8–15 字节为 0xB2 → 第二笔再读，又同步一次
+//   → 改第 3 页（与挂着的第二笔不相交）。
+// 期望（手算）：挂起 2 笔，代拷恰好 1 笔（第一笔，改内存之前）、等 0 次；第一份暂存整页 0x11，第二份第 8–15 字节 0xB2、其余 0x11。
+//   不登记来源的话，第一笔拖到提交才拷，那 8 字节也成了 0xB2。开关关着：一笔都不挂。
+static void buf_write_fill_run(int on) {
+    g_flag_buf_fill = on;
+    for (int i = 0; i < 300; i++) rp_buf_write_fill(&g_fake_cmd, NULL, 0, g_pmem, g_pmem, 0);   // 开关每 256 次重读，先让它读到这次的值
+    pass_fresh(); g_gdraws = g_resolves = g_resolve_rc = 0; g_arena_used = 0; g_nbw = 0;
+    memset(g_pmem, 0x11, sizeof g_pmem); nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    const uint64_t pg = (uint64_t)(uintptr_t)g_pmem + 2 * PG; const int tracked = g_pg_tracked; g_pg_tracked = 0;
+    stream s = {0}; q_env(&s);
+    g_fprog.nent[1] = 1; g_fprog.ent[1][0].cls = NVN_GPU_RES_SSBO; g_fprog.ent[1][0].src_kind = NVN_RB_SBUFP;
+    g_fprog.ent[1][0].src_reg = 0; g_fprog.ent[1][0].access = NVN_GPU_ACC_R;
+    { p_bind_buf *sb = put(&s, OP_BIND_SSBO, sizeof *sb); sb->stage = 1; sb->index = 0; sb->addr = pg; sb->size = 64; }
+    for (int k = 0; k < 2; k++) {
+        q_draw(&s);
+        uint8_t *r = put(&s, OP_UPDATE_UB, 16 + 8); uint64_t d = k ? pg + PG : pg + 8, n = 8; memcpy(r, &d, 8); memcpy(r + 8, &n, 8); memset(r + 16, 0xB2, 8);
+    }
+    end(&s);
+    fill_reset(1); g_bwf_defer = 1; g_bwf_n = 0; memset(g_bwf_stg, 0, sizeof g_bwf_stg);
+    submit1(&s);
+    const int takes = g_fill_takes, waits = g_fill_waits, left = g_fill_nq - g_fill_head, n = g_bwf_n;
+    fake_complete(NVN_GPU_DONE_OK); g_bwf_defer = 0; fill_reset(0);
+    CHECK(g_gdraws == 2 && g_nbw == 2 && left == 0);
+    CHECK(n == (on ? 2 : 0) && takes == (on ? 1 : 0) && waits == 0);
+    int first = 0, second = 0;
+    for (int i = 0; i < PG; i++) { first += g_bwf_stg[0][i] == 0x11; second += g_bwf_stg[1][i] == (i >= 8 && i < 16 ? 0xB2 : 0x11); }
+    CHECK(first == (on ? PG : 0) && second == (on ? PG : 0));
+    g_pg_tracked = tracked; pass_fresh(); nvn_be_pool_del(g_pmem);
+}
+static void t_buf_write_fill(void) { buf_write_fill_run(1); buf_write_fill_run(0); buf_write_fill_run(1); g_flag_buf_fill = -1; }
 // A buffer texture reads the registered pool range directly, with no sampler.
 // A second untracked use must synchronize before its render pass is reopened.
 // A sampled c2 image-table word must resolve the same handle as the driver table.
@@ -19224,7 +19269,7 @@ int main(int argc, char **argv) {
     CASE(t_state_reserved_bits);
     CASE(t_pipe_fail_table);
     CASE(t_gs_dirty_and_topology);
-    CASE(t_gs_bind); CASE(t_tessellation); CASE(t_ub_fill_async); CASE(t_ub_fill_steal_all); CASE(t_ub_fill_hot_predictor); CASE(t_storage_null_binding); CASE(t_storage_sync_before_pass); CASE(t_vtx_store_war); CASE(t_stage_dropped_clears_binds); CASE(t_gmem_lookup); CASE(t_sbuf_window); CASE(t_sbuf_past_pool_end);
+    CASE(t_gs_bind); CASE(t_tessellation); CASE(t_ub_fill_async); CASE(t_ub_fill_steal_all); CASE(t_ub_fill_hot_predictor); CASE(t_storage_null_binding); CASE(t_storage_sync_before_pass); CASE(t_buf_write_fill); CASE(t_vtx_store_war); CASE(t_stage_dropped_clears_binds); CASE(t_gmem_lookup); CASE(t_sbuf_window); CASE(t_sbuf_past_pool_end);
     CASE(t_graphics_high_slots);
     CASE(t_graphics_pool);
     CASE(t_tbuf_replay);

@@ -1224,6 +1224,29 @@ void rp_ub_fill_fence(uint64_t addr, uint64_t len) {
     }
     if (hit) rp_perf_add(RP_PERF_UBO_FILL_WAIT_N, 1);   // 与关着时同口径：碰上相交、没填完的改内存次数
 }
+static void ubf_note(uint64_t src, uint64_t n, uint64_t t) {   // 登记一笔挪后的拷贝：来源区间与票号
+    const uint32_t cap = ubf_cap();
+    const uint32_t i = g_ubf_w++ & (cap - 1);
+    if (g_ubf[i].t > g_ubf_done) {   // 表满：挤掉的那条必须已经填完，否则相交的写就漏等了
+        if (ubf_steal_on()) ubf_take(i); else g_ubf_done = nvn_gpu_arena_fill_wait(g_ubf[i].t);
+    }
+    g_ubf[i].lo = src; g_ubf[i].hi = src + n; g_ubf[i].t = t;
+    if (t > g_ubf_top_t) g_ubf_top_t = t;
+    rp_perf_add(RP_PERF_UBO_FILL_N, 1);
+}
+#pragma weak nvn_gpu_buf_write_fill   // 宿主单测的假后端没有这个入口
+#pragma weak rp_in_submit   // 只链绘制、不链 rp_exec.c 的夹具没有这个入口
+// 池镜像的脏页录成 GPU 拷贝时（rp_buf.c sync_write_ex），暂存内容也交给录制线程拷：前提①②③与常量缓冲相同。
+// 账本只归回放线程：段内的解析才走这里，别的线程照旧就地拷。开关 nvk_buf_fill（缺省开；0 = 就地拷）。
+static int64_t g_buf_fill_bias;   // 来源走别名映射时，别名地址 − 游戏地址；账本按游戏地址记
+static void buf_fill_note(const void *src, uint64_t n, uint64_t t) { ubf_note((uint64_t)((int64_t)(uintptr_t)src - g_buf_fill_bias), n, t); }
+void rp_buf_write_fill(nvn_gpu_cmd c, nvn_gpu_buf b, uint64_t off, const void *guest, const void *src, uint64_t n) {
+    static int on = -1; static unsigned k;
+    if (on < 0 || !(++k & 255)) on = nvn_plat_flag("nvk_buf_fill", 1) != 0;
+    if (!on || !nvn_gpu_buf_write_fill || !ubf_on() || !rp_in_submit || !rp_in_submit() || ubf_is_hot(guest)) { nvn_gpu_buf_write(c, b, off, src, n); return; }
+    g_buf_fill_bias = (int64_t)((uintptr_t)src - (uintptr_t)guest);
+    nvn_gpu_buf_write_fill(c, b, off, src, n, buf_fill_note);
+}
 static int alloc_fill(nvn_gpu_cmd c, uint64_t n, const void *src, nvn_gpu_slice *sl) {
     if (src && rp_xq_gate_active && rp_xq_gate_active() && !(rp_xq_gate_try_release && rp_xq_gate_try_release()) && rp_xq_gate_defer_copy) {
         const uint32_t align = caps_cached()->min_ubo_align ? caps_cached()->min_ubo_align : 256;
@@ -1241,16 +1264,7 @@ static int alloc_fill(nvn_gpu_cmd c, uint64_t n, const void *src, nvn_gpu_slice 
     const uint64_t a1 = g_btm ? dt_now() : 0;
     if (!nvn_gpu_ok(rc) || !sl->cpu) { arena_fail_detail(rc, &err, n); return 0; }
     const uint64_t t = nvn_gpu_arena_fill(c, sl, src, n);
-    if (t) {
-        const uint32_t cap = ubf_cap();
-        const uint32_t i = g_ubf_w++ & (cap - 1);
-        if (g_ubf[i].t > g_ubf_done) {   // 表满：挤掉的那条必须已经填完，否则相交的写就漏等了
-            if (ubf_steal_on()) ubf_take(i); else g_ubf_done = nvn_gpu_arena_fill_wait(g_ubf[i].t);
-        }
-        g_ubf[i].lo = (uint64_t)(uintptr_t)src; g_ubf[i].hi = g_ubf[i].lo + n; g_ubf[i].t = t;
-        if (t > g_ubf_top_t) g_ubf_top_t = t;
-        rp_perf_add(RP_PERF_UBO_FILL_N, 1);
-    }
+    if (t) ubf_note((uint64_t)(uintptr_t)src, n, t);
     if (a0) { const uint64_t a2 = dt_now(); g_bt[6] += a1 - a0; g_bt[7] += a2 - a1; }
     return 1;
 }

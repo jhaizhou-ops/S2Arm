@@ -699,6 +699,7 @@ nvn_gpu_cmd rp_xq_gate_pre_cmd(void) __attribute__((weak));
 int rp_xq_gate_write_touched(uint64_t addr, uint64_t len) __attribute__((weak));
 void rp_xq_gate_defer_copy(void *dst, const void *src, uint64_t len) __attribute__((weak));
 void rp_xq_gate_wait_early(void) __attribute__((weak));
+void rp_buf_write_fill(nvn_gpu_cmd c, nvn_gpu_buf b, uint64_t off, const void *guest, const void *src, uint64_t n) __attribute__((weak));   // rp_draw.c
 #pragma weak nvn_gpu_arena_alloc   // 门控延拷才用（rp_xq_gate_* 在时后端必在）；只链 rp_buf.c 的宿主单测没有后端（--gc-sections 下 sync_write_ex 会留下）
 // ignore_sub 非 0 时（门控期录进前置段 g_pre，或门控后置补脏写入前置段 g_pre，均严格先于本次提交 g_cmd 执行）：
 // 本次提交自己登记的 GPU 写（g->sub == ignore_sub）尚未执行，不能跳过——否则 g_cmd 里读写型 SSBO 拿不到 CPU_SIG 落地前的初值/清零值；
@@ -739,7 +740,8 @@ static int sync_write_ex(nvn_gpu_cmd xc, uint8_t *direct, struct shadow *s, stru
                 rp_xq_gate_defer_copy(sl.cpu, source, bytes);
                 nvn_gpu_copy_buf(xc, sl.buf, sl.off, m->buf, a, bytes);
             } else {
-                nvn_gpu_buf_write(xc, m->buf, a, source, bytes);
+                if (rp_buf_write_fill) rp_buf_write_fill(xc, m->buf, a, s->mem + a, source, bytes);
+                else nvn_gpu_buf_write(xc, m->buf, a, source, bytes);
             }
         } else return 0;
         mirror_touch(m, a, stop);
