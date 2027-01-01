@@ -8131,6 +8131,7 @@ uint64_t nvn_vk_dbg_created(int which);
 uint64_t nvn_vk_dbg_objs(int k, int which);   // 驱动侧对象计数（backend_vulkan_objcount.inc）：k 4 视图 5 帧缓冲 6 渲染通道
 uint64_t nvn_vk_dbg_dpk(int which);   // 描述符池复用对照：0 命中 1 放进空闲表 2 空闲表现存
 long long nvn_vk_kgsl_map_kb(const char *path, unsigned *nmap);   // tick「kgsl 映射」：smaps 里路径含 kgsl 的映射 Rss 合计（KiB）
+int nvn_vk_kgsl_map_wanted(uint32_t vendor);
 // smaps 读法：只合计 kgsl 映射段的 Rss，别的段（含 Pss / Rss 行、名字里没有 kgsl 的）不算；读不了回 -1
 static void t_kgsl_map_kb(void) {
     char path[] = "/tmp/s2a_smaps_XXXXXX"; const int fd = mkstemp(path);
@@ -8149,6 +8150,9 @@ static void t_kgsl_map_kb(void) {
     CHECK(kb == 324 && nm == 2, "kgsl map rss: expected 324 KiB / 2 maps, got %lld / %u", kb, nm);
     unlink(path);
     CHECK(nvn_vk_kgsl_map_kb("/nonexistent/smaps", NULL) == -1, "kgsl map rss: unreadable file expected -1");
+    // 只有高通（0x5143）的驱动有 kgsl：Mali（0x13B5）、英伟达（0x10DE）、软件实现（0x10005）都不扫
+    CHECK(nvn_vk_kgsl_map_wanted(0x5143u) == 1, "kgsl scan: expected on for Adreno");
+    CHECK(!nvn_vk_kgsl_map_wanted(0x13B5u) && !nvn_vk_kgsl_map_wanted(0x10DEu) && !nvn_vk_kgsl_map_wanted(0x10005u), "kgsl scan: expected off elsewhere");
     printf("kgsl 映射 Rss 读法：期望 324 KiB / 2 段，读到 %lld / %u\n", kb, nm);
 }
 static void c197_pass_cache(int imageless) {

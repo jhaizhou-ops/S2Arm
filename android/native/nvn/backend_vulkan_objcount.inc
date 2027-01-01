@@ -513,7 +513,7 @@ static _Atomic uint64_t g_dpk_hit, g_dpk_kept, g_dpk_fit, g_dpk_evict, g_dpk_ove
 static int g_dpk_closed;   // 会话收尾已排空空闲表（dpk_drain）到下一会话开（dpk_open）之间：删池一律真删，不再放进空闲表（否则收尾后才删的池留在表里，关设备时漏）
 static int g_dpk_breach;   // 越顶已报红：回落顶下之前不再报（持 g_dpk_mu）
 uint64_t g_dpk_cap_test;   // 用例改封顶（字节，0 = 不改）
-static uint64_t dpk_cap(void) { if (g_dpk_cap_test) return g_dpk_cap_test; static uint64_t cap; if (!cap) { int mb = nvn_plat_flag("nvk_dpool_cap_mb", 384); if (mb < 16 || mb > 65536) mb = 384; cap = (uint64_t)mb << 20; } return cap; }
+static uint64_t dpk_cap(void) { if (g_dpk_cap_test) return g_dpk_cap_test; static _Atomic uint64_t cap; if (!cap) { int mb = nvn_plat_flag("nvk_dpool_cap_mb", 384); if (mb < 16 || mb > 65536) mb = 384; cap = (uint64_t)mb << 20; } return cap; }   // 提交线程和记账线程都会首次进来，各算各的、值相同
 static _Atomic uint64_t g_dpk_est_live, g_dpk_est_free;   // 估算字节：表内现存池 / 空闲表（持 g_dpk_mu 改；tick 原子读、不拿锁）
 static int dpk_key_of(const VkDescriptorPoolCreateInfo *ci, dpk_key *k) {
     if (!ci || ci->pNext || ci->poolSizeCount > DPK_NSZ || (ci->poolSizeCount && !ci->pPoolSizes)) return 0;

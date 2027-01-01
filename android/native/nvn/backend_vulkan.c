@@ -19066,6 +19066,9 @@ long long nvn_vk_kgsl_map_kb(const char *path, unsigned *nmap) {
     if (nmap) *nmap = n;
     return kb;
 }
+// kgsl 只有高通的驱动在用。读它要内核把本进程的映射全走一遍（smaps），别家驱动上读出来恒是 0 段，不读。
+int nvn_vk_kgsl_map_wanted(uint32_t vendor);
+int nvn_vk_kgsl_map_wanted(uint32_t vendor) { return vendor == 0x5143u; }
 static void ma_tick_rates(uint64_t now) {
     static uint64_t last_ns, l_oc[OC_N], l_pn[PN_N], l_why[4], l_ev;
     uint64_t oc[OC_N], pn[PN_N], why[4];
@@ -19137,7 +19140,7 @@ static void ma_tick(void) {
         //   进程内没有别的驱动用量来源，明写不可得，比账靠外部 dumpsys 对时
         at += snprintf(line + at, sizeof line - (size_t)at, " | heaps 驱动用量不可得（无 VK_EXT_memory_budget）");
     if (at > 0 && (size_t)at < sizeof line) at += obj_line(line + at, sizeof line - (size_t)at);
-    if (at > 0 && (size_t)at < sizeof line) {
+    if (at > 0 && (size_t)at < sizeof line && g.dev && nvn_vk_kgsl_map_wanted(g.dev->properties.vendorID)) {
         unsigned nm = 0; const long long kk = nvn_vk_kgsl_map_kb(NULL, &nm);
         at += kk < 0 ? snprintf(line + at, sizeof line - (size_t)at, " | kgsl 映射 读不了")
                      : snprintf(line + at, sizeof line - (size_t)at, " | kgsl 映射 Rss %.1fMiB（%u 段；驱动对象：命令缓冲 / 管线 / 查询，不含显存与描述符池）", (double)kk / 1024.0, nm);
