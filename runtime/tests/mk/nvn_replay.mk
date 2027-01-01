@@ -46,6 +46,8 @@ native-test-nvn_replay:
 	timeout 30 $(BUILD)/tests/t_nvn_replay --dirty-log-serial-skip   # 弱序号符号缺席，仍逐次读日志
 	timeout 30 $(BUILD)/tests/t_nvn_replay --alias-pool-index
 	python3 graphics/nvn/tests/alias_pool_index_mutation_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
+	timeout 30 $(BUILD)/tests/t_nvn_replay --gmem-carry   # 裸池表的快照槽跨提交沿用、就地转可写（nvk_gm_carry / nvk_gm_arm）
+	python3 graphics/nvn/tests/gm_carry_mutation_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_nvn_replay --split-pass-occl
 	python3 graphics/nvn/tests/split_pass_occl_mutation_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_nvn_replay --park-byres   # 通道外操作按资源落地挂起清除（nvk_park_byres）

@@ -189,7 +189,10 @@ static int g_vw_dflt = -1, g_vr_dflt = -1;
 static int vw_eff(void) { const char *e = getenv("T_VIEW_WAYS"); return e ? atoi(e) : g_vw_dflt == 2 ? 2 : 1; }
 static int vr_eff(void) { const char *e = getenv("T_VIEW_REUSE"); return e ? atoi(e) : g_vr_dflt > 0 ? g_vr_dflt : 0; }
 static int g_cbuf_gwp_flag;
+static int g_flag_gm_carry = -1, g_flag_gm_arm = -1;   // 用例设：开关 nvk_gm_carry / nvk_gm_arm（-1 = 缺省）
 int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_gm_carry")) return g_flag_gm_carry < 0 ? dflt : g_flag_gm_carry;
+    if (!strcmp(name, "nvk_gm_arm")) return g_flag_gm_arm < 0 ? dflt : g_flag_gm_arm;
     if (!strcmp(name, "nvk_pipe_memo")) { const char *e = getenv("T_PIPE_MEMO"); return e ? atoi(e) : g_flag_pipe_memo; }   // 负对照：--pipe-memo 档设 T_PIPE_MEMO=0 必须红
     if (!strcmp(name, "nvk_split_pass_occ") && g_test_occ >= 0) return g_test_occ;
     if (!strcmp(name, "nvk_split_seg_draws")) return g_test_seg;
@@ -11338,6 +11341,62 @@ static void gm_test_producers(void) {
     }
     g_caps_extra = extra; g_caps_min_texel = texel; g_pg_tracked = 1;
 }
+// 只读的提交沿用上一次的槽（nvk_gm_carry）：不换槽、不整块拷，改过的页照常补上；核对转可写前后的槽和回写字节
+static void t_gmem_carry(void) {
+    pass_fresh();
+    g_gm_test = g_buf_cpu_auto = g_pg_tracked = 1;
+    g_caps_max_ssbo = 1 << 20; g_caps_writable_stages = 1 << NVN_GPU_SH_CS;
+    for (int mode = 3; mode >= 0; --mode) {
+        const int on = mode & 1, arm = mode >> 1;
+        g_flag_gm_arm = arm;
+        g_flag_gm_carry = on;
+        rp_draw_reset();
+        memset(g_pmem, 0, sizeof g_pmem); memset(g_pg_gen, 0, sizeof g_pg_gen);
+        g_cresolve_rc = 0; g_dirty_written = 0;
+        memset(&g_cprog, 0, sizeof g_cprog); g_cprog.is_compute = 1; g_cprog.sh[0] = &g_fsh[0];
+        g_cprog.nent[0] = 1;
+        g_cprog.ent[0][0] = (nvn_gpu_layout_ent){.cls = NVN_GPU_RES_SSBO, .src_kind = NVN_RB_GMEM, .access = NVN_GPU_ACC_R, .count = 1};
+        nvn_be_pool_add(g_pmem, sizeof g_pmem);
+        nvn_be_sub_begin();
+        gm_test_dispatch()[GM_TEST_TABLE] = 1;   // 第一次还不知道着色器会读哪片，下一个槽才装上
+        gm_test_next();
+        uint8_t *const first = gm_test_dispatch();
+        first[GM_TEST_TABLE] = 1;
+        int moved = 0, stale = 0;
+        for (int i = 1; i <= 64; i++) {
+            gm_test_next();
+            g_pmem[PG + 3] = (uint8_t)i; g_pg_gen[1] = g_dirty_written = ++g_dirty_now;
+            uint8_t *const t = gm_test_dispatch();
+            t[GM_TEST_TABLE] = 1;
+            moved += t != first; stale += t[GM_TEST_HEADER + PG + 3] != (uint8_t)i;
+        }
+        printf("GMEM 沿用%s：64 次提交换槽 %d 次、旧内容 %d 次\n", on ? "开" : "关", moved, stale);
+        CHECK(stale == 0 && (on ? moved == 0 : moved > 0));
+        gm_test_next();
+        CHECK(!on || gm_test_dispatch() != first);   // 沿用满 64 次：换一次槽，让久不访问的片退出去
+        gm_test_next();
+        uint8_t *const before = gm_test_dispatch();
+        gm_test_next();
+        g_cprog.nent[0] = 2;
+        g_cprog.ent[0][0].access = NVN_GPU_ACC_RW;
+        g_cprog.ent[0][1] = (nvn_gpu_layout_ent){.cls = NVN_GPU_RES_SSBO, .src_kind = NVN_RB_GMEML, .access = NVN_GPU_ACC_RW, .count = 1};
+        uint8_t *const writable = gm_test_bind();
+        CHECK((writable == before) == (on && arm));
+        CHECK(writable[GM_TEST_HEADER + PG + 3] == 64);
+        writable[GM_TEST_HEADER + 128] = 0xa5;
+        writable[GM_TEST_TABLE + 1024] |= 1u << 1;
+        gm_test_next();
+        CHECK(g_pmem[128] == 0xa5 && g_pmem[PG + 3] == 64);
+        g_cprog.nent[0] = 1;
+        g_cprog.ent[0][0].access = NVN_GPU_ACC_R;
+        uint8_t *const next = gm_test_dispatch();
+        CHECK(next != writable && next[GM_TEST_HEADER + 128] == 0xa5);
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        nvn_be_pool_del(g_pmem);
+    }
+    g_flag_gm_carry = g_flag_gm_arm = -1;
+    g_gm_test = g_buf_cpu_auto = 0;
+}
 static void t_gmem_pending(void) {
     extern uint64_t rp_cpu_write_gen;
     static _Alignas(4096) uint8_t other[2 * PG];
@@ -11413,7 +11472,7 @@ static void t_gmem_pending(void) {
     gm_test_next();
     g_gm_copies = g_gm_inherit = 0;
     hot = gm_test_dispatch() + GM_TEST_HEADER;
-    CHECK(g_gm_inherit == 1 && g_gm_copies == 0 && hot[128] == 0x52);
+    CHECK(g_gm_inherit == 0 && g_gm_copies == 0 && hot[128] == 0x52);   // 只读、池没变：接着用上一次提交的槽，不换槽也不整块拷
     // 换槽后按上一槽的戳补游戏写、回放自写、GPU 新写，映射变即使没有缺页也要重取。
     gm_test_next();
     g_pmem[2 * PG] = 0x61; g_pg_gen[2] = g_dirty_written = ++g_dirty_now;
@@ -18896,6 +18955,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--gpu-land-count")) { t_gpu_land_count_cleanup(); printf("gpu land count: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gpu-land-destroy")) { t_gpu_land_destroy(); printf("gpu land destroy: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gmem-ownership")) { CASE(t_gmem_ownership); printf("GMEM 归属: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
+    if (argc > 1 && !strcmp(argv[1], "--gmem-carry")) { CASE(t_gmem_carry); printf("t_gmem_carry: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gmem-pending")) { CASE(t_gmem_pending); printf("GMEM: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gpu-land")) { t_gpu_land_concurrent(); printf("gpu land: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gpu-land-merge")) { t_gpu_land_merge(); printf("gpu land merge: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
@@ -19070,6 +19130,7 @@ int main(int argc, char **argv) {
     CASE(t_decl_array_numeric);
     CASE(t_stencil_sample_mode);
 #ifdef S2A_GPU_LAND_TEST
+    CASE(t_gmem_carry);
     CASE(t_gmem_pending);
     CASE(t_gmem_ownership);
     CASE(t_gpu_land_concurrent);

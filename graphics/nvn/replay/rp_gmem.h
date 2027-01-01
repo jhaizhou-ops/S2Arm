@@ -67,6 +67,7 @@ struct gm_slot {
     uint64_t serial;   // 建表次序
     uint64_t seq;      // 最近一次同步取登记区间时的先后号
     uint64_t armed_at;   // 这一支最近一次可写的建表次序
+    uint32_t carried;    // 建表之后又沿用了几次提交（gm_carry）；非 0 = 更早的提交可能还在读
     int count, unarmed, armed, based;   // armed：做完要写回；based：有底本的片数
     uint8_t wb;   // gm_mu：写回回调还没跑完，底本要留着
     struct rp_gm_spans own;   // 没有底本的片从镜像取过的在途写，写回时让开
@@ -313,6 +314,16 @@ static uint64_t gm_wait_fence(uint64_t cur) {
 }
 // 加一个槽（全零：没缓冲、没片表，gm_prepare 照首次建）；到 GM_SLOTS_MAX 返回 NULL，照旧具名跳过
 static struct gm_slot *gm_grow(void) { return gm_nslots < GM_SLOTS_MAX ? &gm_slots[gm_nslots++] : NULL; }
+// 把槽里着色器访问过的片记进热度。槽还在飞也能看：位只会从 0 变 1，漏看的下次再看
+static void gm_learn(const struct gm_slot *s) {
+    const uint8_t *bits = nvn_gpu_buf_cpu(s->buf) + GM_TABLE;
+    int k = 0;
+    for (int j = 1; j <= s->count; j++) {
+        if (!(bits[(j-1)/8] & (1u << ((j-1)%8)))) continue;
+        while (k < gm_count && gm_history[k+1].r.guest < s->pieces[j].r.guest) k++;
+        if (k < gm_count && gm_same(&gm_history[k+1].r, &s->pieces[j].r)) gm_history[k+1].seen = gm_serial;
+    }
+}
 static struct gm_slot *gm_take(const struct gm_slot *avoid) {
     struct gm_slot *free_slot = NULL, *fallback = NULL;
     for (int i = 0; i < gm_nslots; i++) {
@@ -321,13 +332,7 @@ static struct gm_slot *gm_take(const struct gm_slot *avoid) {
         if (s == avoid) { if (!fallback) fallback = s; }
         else if (!free_slot) free_slot = s;
         if (!s->fence) continue;
-        const uint8_t *bits = nvn_gpu_buf_cpu(s->buf) + GM_TABLE;
-        int k = 0;
-        for (int j = 1; j <= s->count; j++) {
-            if (!(bits[(j-1)/8] & (1u << ((j-1)%8)))) continue;
-            while (k < gm_count && gm_history[k+1].r.guest < s->pieces[j].r.guest) k++;
-            if (k < gm_count && gm_same(&gm_history[k+1].r, &s->pieces[j].r)) gm_history[k+1].seen = gm_serial;
-        }
+        gm_learn(s);
         s->fence = 0;
     }
     return free_slot ? free_slot : fallback;
@@ -338,7 +343,7 @@ static struct gm_slot *gm_take(const struct gm_slot *avoid) {
 enum { GMW_PIECE, GMW_PAGE, GMW_BYTES, GMW_SKIP, GMW_BLIND, GMW_GONE, GMW_N };
 static _Atomic uint64_t gmw[GMW_N];   // 写回：片 / 落页 / 落字节 / CPU 写过跳过的页 / 盲拷片 / 池已退役的片（完成回调 gm_writeback 累加，gms_flush 读走）
 enum { GMS_CALL, GMS_EVAL, GMS_FULL, GMS_FULL_B, GMS_RUN, GMS_RUN_B, GMS_OLD, GMS_OLD_B, GMS_GPU, GMS_GPU_B,
-       GMS_F_FIRST, GMS_F_UNARMED, GMS_F_MAP, GMS_F_UNREL, GMS_INH, GMS_INH_B, GMS_INH_CP, GMS_MIX, GMS_MIX_B, GMS_N };
+       GMS_F_FIRST, GMS_F_UNARMED, GMS_F_MAP, GMS_F_UNREL, GMS_INH, GMS_INH_B, GMS_INH_CP, GMS_MIX, GMS_MIX_B, GMS_CARRY, GMS_N };
 static uint64_t gms[GMS_N], gms_at;
 static void gms_flush(void) {
     const uint64_t now = rp_fu_now();
@@ -347,13 +352,13 @@ static void gms_flush(void) {
     char b[560];
     snprintf(b, sizeof b, "池表同步 %.1f 秒：调用 %llu 次、看片 %llu 次；整片拷 %llu 次 %.1f MB，按页拷 %llu 段 %.1f MB；"
              "旧判法会整片拷、现在跳过 %llu 片 %.1f MB；GPU 在途拷 %llu 次 %.1f MB；整片原因 首次 %llu 未布防 %llu 映射变 %llu 跟踪不可靠 %llu；"
-             "新槽继承 %llu 片 %.1f MB（%llu 次 GPU 拷）；按位图补 %llu 片 %.1f MB", (double)(now - gms_at) / 1e9,
+             "新槽继承 %llu 片 %.1f MB（%llu 次 GPU 拷）；按位图补 %llu 片 %.1f MB；沿用上一槽 %llu 次", (double)(now - gms_at) / 1e9,
              (unsigned long long)gms[GMS_CALL], (unsigned long long)gms[GMS_EVAL], (unsigned long long)gms[GMS_FULL], (double)gms[GMS_FULL_B] / 1048576.0,
              (unsigned long long)gms[GMS_RUN], (double)gms[GMS_RUN_B] / 1048576.0, (unsigned long long)gms[GMS_OLD], (double)gms[GMS_OLD_B] / 1048576.0,
              (unsigned long long)gms[GMS_GPU], (double)gms[GMS_GPU_B] / 1048576.0,
              (unsigned long long)gms[GMS_F_FIRST], (unsigned long long)gms[GMS_F_UNARMED], (unsigned long long)gms[GMS_F_MAP], (unsigned long long)gms[GMS_F_UNREL],
              (unsigned long long)gms[GMS_INH], (double)gms[GMS_INH_B] / 1048576.0, (unsigned long long)gms[GMS_INH_CP],
-             (unsigned long long)gms[GMS_MIX], (double)gms[GMS_MIX_B] / 1048576.0);
+             (unsigned long long)gms[GMS_MIX], (double)gms[GMS_MIX_B] / 1048576.0, (unsigned long long)gms[GMS_CARRY]);
     nvn_plat_log(NVN_PLAT_LOG_INFO, "draw", b);
     uint64_t w[GMW_N]; int any = 0;
     for (int k = 0; k < GMW_N; k++) { w[k] = atomic_exchange_explicit(&gmw[k], 0, memory_order_relaxed); any |= w[k] != 0; }
@@ -1074,6 +1079,25 @@ static const char *gm_arm_writeback(struct gm_slot *s, uint64_t sub) {
     return NULL;
 }
 
+// 上一次提交的槽能不能接着用：池范围没变、这个槽没写过、着色器没碰到槽里没装的片。能用就不换槽、不整块拷，只按命令顺序补脏页
+//   （同一提交里第二次同步走的就是这条路；录拷贝前的屏障按提交次序也等更早的提交读完）。
+//   沿用 GM_CARRY_MAX 次换一次槽，让久不访问的片退出去。开关 nvk_gm_carry，缺省 1；0 = 每次提交换槽。
+// 沿用下来的槽遇到会写的提交就地转成可写（开关 nvk_gm_arm，缺省 1；0 = 要写就换槽）：更早的提交可能还在读它，但提交按次序做，
+//   和同一提交里先读后写一样由录好的屏障排开；写回只读这一次提交做完时的内容，之后的提交见它写过就换槽。
+enum { GM_CARRY_MAX = 64 };
+static int gm_arm_carried(void) { return nvn_plat_flag("nvk_gm_arm", 1); }
+static int gm_carry(struct gm_slot *s, uint64_t epoch, int writes) {
+    if (!s || !s->buf || s->epoch != epoch || (writes && !gm_arm_carried()) || s->armed || s->carried >= GM_CARRY_MAX || !nvn_plat_flag("nvk_gm_carry", 1)) return 0;
+    const uint8_t *bits = nvn_gpu_buf_cpu(s->buf) + GM_TABLE;
+    for (int j = 1; j <= s->count; j++) {
+        if (!((j-1) & 7) && !bits[(j-1)/8]) { j += 7; continue; }
+        if ((bits[(j-1)/8] >> ((j-1)%8) & 1) && !s->pieces[j].offset) return 0;
+    }
+    // 没有版本的在途片（未跟踪的池）只在一次提交里能靠自写日志判：换了提交就重取，也不走整槽早退
+    for (int j = 1; j <= s->count; j++) if (s->pieces[j].gpu && !s->pieces[j].gpu_ver) { s->pieces[j].gpu = 0; s->unarmed = 1; }
+    return 1;
+}
+
 static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
     const nvn_gpu_caps *caps = caps_cached();
     if (!(caps->storage_stages & (1u << st))) return "pool_map_stage_atomics_unsupported";
@@ -1082,14 +1106,22 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
         !rp_buf_gpu_pending_gmem || !rp_buf_gmem_pool || !rp_buf_gpu_changed || !rp_buf_copy_gmem || !rp_buf_gmem_spans)
         return "pool_map_optional_hooks_missing";
     uint64_t sub = rp_sub_serial(), epoch = rp_pool_mirror_epoch(NULL, 0);
-    if (gm_current && gm_current->sub == sub && gm_current->epoch == epoch) {
+    if (gm_current && gm_current->sub == sub && gm_current->epoch == epoch && !(writes && gm_current->carried && !gm_arm_carried())) {
         const char *why = gm_sync(c, gm_current, 0, writes || gm_current->armed);   // 写过的槽到提交结束都按可写同步
         return why || !writes ? why : gm_arm_writeback(gm_current, sub);
     }
 
     struct gm_slot *const prev = gm_current;
     gm_current = NULL;
+    if (gm_carry(prev, epoch, writes)) {
+        prev->sub = sub; prev->fence = rp_sub_fence(); prev->carried++; gms[GMS_CARRY]++;
+        const char *why = gm_sync(c, prev, 0, writes);
+        if (!why && writes) why = gm_arm_writeback(prev, sub);
+        if (!why) gm_current = prev;
+        return why;
+    }
     gm_serial++;
+    if (prev && prev->carried && prev->fence && gm_history) gm_learn(prev);
     struct gm_slot *s = gm_take(prev);
     if (!s) {   // 没有空槽：等最早一个已交出的槽做完再取，不整笔跳过（原先这里直接 pool_map_in_flight，一局跳过 25–162 笔）
         const uint64_t f = gm_wait_fence(rp_sub_fence());
@@ -1097,7 +1129,7 @@ static const char *gm_prepare(nvn_gpu_cmd c, unsigned st, int writes) {
     }
     if (!s) s = gm_grow();   // 全被本次提交占着：加槽
     if (!s) return "pool_map_in_flight";
-    gm_clear_base(s); s->serial = gm_serial;
+    gm_clear_base(s); s->serial = gm_serial; s->carried = 0;
     if (!s->pieces) s->pieces = calloc(GM_ENTRIES, sizeof *s->pieces);
     if (!gm_history) gm_history = calloc(GM_ENTRIES, sizeof *gm_history);
     if (!gm_ranges) gm_ranges = malloc(GM_ENTRIES * sizeof *gm_ranges);
