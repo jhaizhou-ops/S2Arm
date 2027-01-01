@@ -302,8 +302,10 @@ static int rp_fu_storage_bound(void) {
 #define g_sbo_n    (R->sbo_n)
 #define g_sbo_wany (R->sbo_wany)
 static uint64_t sb_len(const p_bind_buf *sb, int ssbo);
+// GMEM 不算：反射里它一律带写位（池表里有访问位图），真写游戏内存的程序另有写日志 GMEML（gm_prepare 也按它判）。
+//   当成写的话，每一笔用全局内存取数的顶点着色器都会先结束通道。
 static inline int shader_writes_entry(const nvn_gpu_layout_ent *e) {
-    return (e->access & NVN_GPU_ACC_W) && (e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_GMEM || e->src_kind == NVN_RB_GMEML || e->src_kind == NVN_RB_SBUFQ);
+    return (e->access & NVN_GPU_ACC_W) && (e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_GMEML || e->src_kind == NVN_RB_SBUFQ);
 }
 static void store_facts_fill(struct rp_prog *p) {
     p->sbo_ssbo_stages = p->sbo_wany = p->shader_writes = 0;

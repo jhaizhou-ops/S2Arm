@@ -10459,7 +10459,7 @@ static void t_pass_store_facts(void) {
                 pg.ent[st][0] = store_binding(kinds[i], 0, w ? NVN_GPU_ACC_W : NVN_GPU_ACC_R);
                 pg.nent[st] = 1;
                 if (ready) rp_prog_read_mask_update(&pg);
-                const int writes = i < 6 && w;
+                const int writes = i > 0 && i < 6 && w;   // GMEM 的写位只是访问位图，真写看 GMEML
                 store_check(rp_test_pass_store_order(&pg, 0, NULL, NULL) == writes, "shader-writes");
                 store_check(rec->sbo_n == 0 && rec->sbo_wany == (writes && st == 0), "unknown-write");
                 pg.nent[st] = 0;
