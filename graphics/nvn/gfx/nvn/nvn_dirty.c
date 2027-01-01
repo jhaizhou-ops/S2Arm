@@ -1880,6 +1880,18 @@ static uintptr_t rearm_widen_forward(range_t *r, uintptr_t fp, uintptr_t lq, uin
     atomic_store_explicit(&r->rearm_chunks, win, memory_order_relaxed);
     return end;
 }
+// 从 *i 起跳过整组 8 页都是 PG_PROT 的段；跳过了就把 *i 停在最后跳过的那一页（调用方的 i++ 接着走），返回 1。
+// 对齐的 8 字节读是一次原子读，每页看到的仍是它自己某一刻的状态，与逐页读一样。
+static inline int pages_all_prot8(const range_t *r, uintptr_t *i, uintptr_t last) {
+    typedef uint64_t __attribute__((may_alias)) word_t;
+    const uint8_t *const s = (const uint8_t *)(const void *)r->state;
+    uintptr_t k = *i;
+    if ((uintptr_t)(s + k) & 7) return 0;
+    while (k + 8 <= last + 1 && __atomic_load_n((const word_t *)(const void *)(s + k), __ATOMIC_ACQUIRE) == PG_PROT * 0x0101010101010101ull) k += 8;
+    if (k == *i) return 0;
+    *i = k - 1;
+    return 1;
+}
 // Set read-only: mark the pages BUSY first and mark them PROT only after mprotect has landed (for the order and the invariant see the state notes at the top of the file)
 int nvn_dirty_protect_armed(const void *addr, size_t len) {
     range_t *r = len ? find_span((uintptr_t)addr, len) : NULL;
@@ -1892,6 +1904,8 @@ int nvn_dirty_protect_armed(const void *addr, size_t len) {
     uintptr_t run = 0; int open = 0;
     int all_armed = 1;
     for (uintptr_t i = fp; i <= lq + 1; i++) {
+        // 已经全是 PG_PROT 的段一次看 8 页：池表同步每帧要问几百万页，几乎都已加过保护
+        if (!open && pages_all_prot8(r, &i, lq)) continue;
         int took = 0;
         if (i <= lq) {
             uint8_t cur = atomic_load_explicit(&r->state[i], memory_order_acquire);

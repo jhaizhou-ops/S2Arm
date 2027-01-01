@@ -71,6 +71,20 @@ MUTANTS = [
         'mprotect 失败时 protect_armed 必须返回 0',
     ),
     (
+        'nvn_dirty.c',
+        '一次看 8 页只核前 7 页',
+        '__ATOMIC_ACQUIRE) == PG_PROT * 0x0101010101010101ull',
+        '__ATOMIC_ACQUIRE) << 8 == PG_PROT * 0x0101010101010100ull',
+        '逐页打洞：每个没锁的页都重新加上保护',
+    ),
+    (
+        'nvn_dirty.c',
+        '跳过整组后多跳一页',
+        '    *i = k - 1;',
+        '    *i = k;',
+        '逐页打洞：每个没锁的页都重新加上保护',
+    ),
+    (
         'rp_buf.c',
         '批量清零漏更新 stale_sum',
         'm->stale[w] &= ~mask;\n        if (!m->stale[w]) m->stale_sum[w >> 6] &= ~(1ull << (w & 63));',

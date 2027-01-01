@@ -210,6 +210,25 @@ static void test_dirty_protect_armed_core(void) {
     const void *sp = nvn_dirty_span(m, np * pg);
     check(sp && nvn_dirty_page_armed(sp, m + 63 * pg) == 1, "末页已落锁 PG_PROT");
 
+    // 1d2. 一次看 8 页的快路：任意一页没锁都不能被整组跳过；起点、终点不落在 8 页边界上也一样
+    int holes = 0, extra = 0, tail = 0;
+    for (size_t h = 0; h < np; h++) {
+        g_dirty_prep_hook(m + h * pg, pg);
+        const size_t lo = h < 3 ? h : 3, hi = h > 60 ? h : 60;
+        atomic_store(&g_mp_hook_calls, 0);
+        const int ok = nvn_dirty_protect_armed(m + lo * pg, (hi - lo + 1) * pg);
+        holes += ok == 1 && nvn_dirty_page_armed(sp, m + h * pg) == 1;
+        extra += atomic_load(&g_mp_hook_calls) != 1;
+    }
+    for (size_t h = 1; h < np; h++) {   // 洞在请求范围之后：不许顺带加保护
+        g_dirty_prep_hook(m + h * pg, pg);
+        tail += nvn_dirty_protect_armed(m, h * pg) == 1 && nvn_dirty_page_armed(sp, m + h * pg) == 0;
+        (void)nvn_dirty_protect_armed(m + h * pg, pg);
+    }
+    check(holes == (int)np, "逐页打洞：每个没锁的页都重新加上保护");
+    check(extra == 0, "逐页打洞：每次只发 1 次 mprotect");
+    check(tail == (int)np - 1, "范围之后没锁的页保持不动");
+
     // 1e. 并发 PG_BUSY 竞态：先把第 2 页解保护到 PG_NONE，线程 T2 把第 2 页停在 PG_BUSY，
     //     主线程对 [0..7] 调 nvn_dirty_protect_armed → 必须返回 0！
     g_dirty_prep_hook(m + 2 * pg, pg);
