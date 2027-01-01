@@ -52,9 +52,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                         if (propVar.Defs.Count == 1 && isWorthPropagating)
                         {
                             int effects = GetMemoryEffects(assignment.Source);
+                            bool readsReassigned = ReadsReassigned(assignment.Source) && !IsUsedBeforeReassigned(assignment, propVar, occurrences);
                             if ((effects & (MemoryEffect | LaneDependent)) == 0 &&
-                                ((effects & MutableRead) == 0 ||
-                                    (memoryPropagation ??= new(mainBlock)).CanPropagate(assignment, propVar)))
+                                (((effects & MutableRead) == 0 && !readsReassigned) ||
+                                    (memoryPropagation ??= new(mainBlock)).CanPropagate(assignment, propVar, (effects & MutableRead) != 0, readsReassigned)))
                             {
                                 PropagateExpression(propVar, assignment.Source);
                             }
@@ -127,6 +128,82 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
             }
 
             return effects;
+        }
+
+        // S2Arm：算式里的局部变量只要不止一处赋值（拆 phi 留下的），搬到使用处之前就要确认路上没有重新赋值。
+        //   循环 { P = tmp; x = f(P); tmp = 新值; } 之后用 x：P 只用一次先换成 tmp，x = f(tmp) 再搬出循环，读到的就是新值
+        private static bool ReadsReassigned(IAstNode node)
+        {
+            if (node is AstOperand operand)
+            {
+                return operand.Type == OperandType.LocalVariable && operand.Defs.Count > 1;
+            }
+
+            if (node is AstOperation operation)
+            {
+                for (int index = 0; index < operation.SourcesCount; index++)
+                {
+                    if (ReadsReassigned(operation.GetSource(index)))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // 最常见的情形不用走图：唯一的使用处就在同一块里、中间全是直线代码且没有重新赋值
+        private static bool IsUsedBeforeReassigned(AstAssignment definition, AstOperand operand, int occurrences)
+        {
+            if (occurrences != 1)
+            {
+                return false;
+            }
+
+            for (IAstNode node = Next(definition); node != null; node = Next(node))
+            {
+                if (node is AstBlock block)
+                {
+                    // If 的条件在进块之前求值；循环的条件在块末尾
+                    return block.Type == AstBlockType.If && ContainsOperand(block.Condition, operand);
+                }
+
+                if (ContainsOperand(node is AstAssignment assignment ? assignment.Source : node, operand))
+                {
+                    return true;
+                }
+
+                if (Reassigns(node, definition.Source))
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        // node 给 source 里的某个局部变量赋值（调用的输出参数是变量的地址，一并算）
+        private static bool Reassigns(IAstNode node, IAstNode source)
+        {
+            if (node is AstAssignment assignment)
+            {
+                return (assignment.Destination is AstOperand { Type: OperandType.LocalVariable } dest && ContainsOperand(source, dest)) ||
+                    Reassigns(assignment.Source, source);
+            }
+
+            if (node is AstOperation { Inst: Instruction.Call } call)
+            {
+                for (int index = 1; index < call.SourcesCount; index++)
+                {
+                    if (call.GetSource(index) is AstOperand { Type: OperandType.LocalVariable } argument && ContainsOperand(source, argument))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private static bool ContainsOperand(IAstNode node, AstOperand operand)
@@ -245,7 +322,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                 return next;
             }
 
-            public bool CanPropagate(AstAssignment definition, AstOperand operand)
+            public bool CanPropagate(AstAssignment definition, AstOperand operand, bool readsMemory = true, bool readsReassigned = false)
             {
                 // Same answer as walking every (node, dirty) state from the definition and failing at a use reached dirty or with a
                 // nested memory effect: containment is only looked up where it can change the answer, and a node already reached
@@ -276,12 +353,12 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                         // Root Store/Call effects happen after evaluating their
                         // operands. Nested effects have backend-dependent operand
                         // order, so do not move reads into those expressions.
-                        if ((dirty || nestedMem) && ContainsOperand(ExpressionOf(node), operand))
+                        if ((dirty || (nestedMem && readsMemory)) && ContainsOperand(ExpressionOf(node), operand))
                         {
                             return false;
                         }
 
-                        dirty |= mem;
+                        dirty |= (mem && readsMemory) || (readsReassigned && Reassigns(node, definition.Source));
                     }
 
                     foreach (IAstNode next in _successors[node])

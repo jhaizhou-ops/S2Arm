@@ -10,11 +10,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
     // S2A（#2918）：宿主子组窄于 32 道（天玑 Mali 固定 16 道、lavapipe 4 道）时，计算着色器按 32 道 warp 精确模拟。
     //   Switch 着色器按 32 道 warp 写（shuffle 取别的车道、ballot / vote 看整个 warp）；窄子组上 warp 后半在另一个子组，原生子组运算取到的是自己子组的值。
     //   warp 号与车道号改由工作组内线性序号算（flat >> 5、flat & 31），不依赖驱动怎么划分子组；跨车道交换走一块共享内存 + 工作组屏障。
-    //   屏障要求工作组每个线程都到：含交换的块必须在所在函数里恰好执行一次（不在循环里、函数每条出口都经过它），调用链上同理；
-    //   有一处不满足就整支不改、照旧出原生子组运算（不让着色器翻译失败、整支绘制被跳过）；机上 warp_on_narrow_subgroup 照报。
+    //   屏障要求工作组每个线程都到：含交换的块在所在函数里恰好执行一次（不在循环里、函数每条出口都经过它），调用链上同理，就地改写；
+    //   有一处不满足就先由 S2AWarpLinear 把主函数改成全体一起走的形式。
     //   图形阶段没有共享内存，同样不改、照报。
     //   Ampere 张量指令的 HMMA 辅助函数（Vulkan 直出、无 IR 块）经共享块交换：算交换，调用处同样要一致；改写时它的块屏障换成工作组屏障。
-    //   返回：模拟成立（改写了，或本来就没有要模拟的）为真；不适用（非计算阶段 / 宿主 ≥ 32 道）或发散控制流整支不改为假。
+    //   返回：模拟成立（改写了，或本来就没有要模拟的）为真；不适用（非计算阶段 / 宿主 ≥ 32 道）或 S2AWarpLinear 改不了（跳转的目标不在块序里）为假。
     //   hostLanes 是出码用的宿主宽度（TranslatorContext.S2AWarpLanes：诊断开关 S2A_WARP32_EMULATE 下计算阶段按 16 道）
     static class S2ANarrowWarp
     {
@@ -37,7 +37,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
             {
                 if (exchanges[i] && !IsUniform(funcs, i, exchanges))
                 {
-                    return false;
+                    if (!S2AWarpLinear.Run(funcs, definitions, resourceManager, threads, exchanges))
+                    {
+                        return false;
+                    }
+
+                    break;
                 }
             }
 
@@ -342,7 +347,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
                 {
                     Operand word = Local();
                     ops.Add(new Operation(Instruction.Load, StorageKind.SharedMemory, word, Const(id), Emit(Instruction.BitwiseOr, warpBase, Const(l))));
-                    mask = Emit(Instruction.BitwiseOr, mask, word);
+                    // 末尾不满的 warp：不存在的车道没人写，那个字是未定义的，只取本车道那一位
+                    mask = Emit(Instruction.BitwiseOr, mask, (threads & 31) == 0 ? word : Emit(Instruction.BitwiseAnd, word, Const(1 << l)));
                 }
 
                 // 末尾不满的 warp：不存在的车道不算（Switch 上它们不活跃）

@@ -408,6 +408,49 @@ static class Program
             f.Retained(assignment, f.Main, source);
             Check(ReferenceEquals(use.GetSource(0), assignment.Destination), "continue backedge write crossed");
         });
+        // 算式里的局部变量有不止一处赋值：搬到使用处的路上又赋了一次就要留在原处，没有就照常传播
+        static (Fixture F, AstOperand P, AstAssignment X) Reassigned(AstBlock block)
+        {
+            Fixture f = new();
+            AstAssignment p = f.Define(Const(1));
+            if (block != null) f.Main.Add(block);
+            return (f, (AstOperand)p.Destination, f.Define(new AstOperation(Instruction.Add, p.Destination, Const(3)), block));
+        }
+        Run("reassigned/straight-line", () =>
+        {
+            (Fixture f, AstOperand p, AstAssignment x) = Reassigned(null);
+            IAstNode source = x.Source;
+            f.Main.Add(new AstAssignment(p, Const(2)));
+            AstOperation use = Sink(x.Destination);
+            f.Main.Add(use);
+            f.Optimize();
+            f.Retained(x, f.Main, source);
+            Check(ReferenceEquals(use.GetSource(3), x.Destination), "use reads the new value");
+        });
+        Run("reassigned/loop-carried-use-after-loop", () =>
+        {
+            AstBlock loop = new(AstBlockType.DoWhile, Const(0));
+            (Fixture f, AstOperand p, AstAssignment x) = Reassigned(loop);
+            IAstNode source = x.Source;
+            loop.Add(new AstAssignment(p, Const(2)));
+            AstOperation use = Sink(x.Destination);
+            f.Main.Add(use);
+            f.Optimize();
+            f.Retained(x, loop, source);
+            Check(ReferenceEquals(use.GetSource(3), x.Destination), "use after the loop reads the new value");
+        });
+        Run("reassigned/after-the-use", () =>
+        {
+            (Fixture f, AstOperand p, AstAssignment x) = Reassigned(null);
+            IAstNode source = x.Source;
+            AstOperation use = Sink(x.Destination);
+            f.Main.Add(use);
+            f.Main.Add(new AstAssignment(p, Const(2)));
+            f.Main.Add(Sink(p));
+            f.Optimize();
+            f.Removed(x);
+            Check(ReferenceEquals(use.GetSource(3), source), "expression not propagated");
+        });
         static (BasicBlock A, BasicBlock B, BasicBlock L, bool Removed) RunBranchElim(Operand aSrc, Operand bSrc)
         {
             BasicBlock a = new(0), b = new(1), l = new(2);

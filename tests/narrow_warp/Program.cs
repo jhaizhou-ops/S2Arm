@@ -8,7 +8,7 @@ using Ryujinx.Graphics.Shader.Translation;
 using Ryujinx.Graphics.Shader.Translation.Transforms;
 using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
 
-static class Program
+static partial class Program
 {
     const int Sx = 16, Sy = 5, Threads = Sx * Sy;   // 80 线程：两个满 warp + 一个 16 道的半 warp
 
@@ -194,8 +194,8 @@ static class Program
 
     static int CountNative(List<Function> funcs) => funcs.SelectMany(f => f.Blocks).SelectMany(b => b.Operations).OfType<Operation>().Count(S2ANarrowWarp.IsExchange);
 
-    // 交换不是「每个线程恰好一次」的形状：整支不改（原生运算一个不少、不抛），不能让着色器翻译失败
-    static void KeepsNative(string name, Action<EmitterContext> body, bool want)
+    // 分支、循环、提前退出里的交换也模拟：原生子组运算一个不剩
+    static void Emulates(string name, Action<EmitterContext> body)
     {
         EmitterContext c = new();
         body(c);
@@ -204,14 +204,14 @@ static class Program
         int before = CountNative(funcs);
         bool emulated = S2ANarrowWarp.Run(funcs, new ShaderDefinitions(ShaderStage.Compute, 64, 1, 1), new ResourceManager(ShaderStage.Compute, new Accessor(16)), 16);
         int after = CountNative(funcs);
-        Check(before > 0 && after == (want ? before : 0), $"{name}: native ops {before} → {after}, must be {(want ? "kept" : "replaced")}");
+        Check(before > 0 && after == 0, $"{name}: native ops {before} → {after}, must be replaced");
         // 返回值是翻译器具名拒绝 Ampere warp 指令的依据（TranslatorContext.S2AAmpereNarrowWarp）：整支不改 = 假
-        Check(emulated == !want, $"{name}: Run returns {emulated}, must be {!want}");
+        Check(emulated, $"{name}: Run returns {emulated}, must be True");
         Console.WriteLine($"{name}: native ops {before} → {after}");
     }
 
     // Ampere HMMA.16816 的有序辅助函数（Vulkan 直出、IR 里没有块，块屏障在 SPIR-V 生成里）：调用它算交换。
-    //   直线调用 → 模拟成立、它的块屏障标成工作组屏障；调用落在按车道分支里 → 整支不改、返回假（翻译器据此具名拒绝），也不标
+    //   直线调用、按车道分支里的调用都模拟，它的块屏障标成工作组屏障
     static void VectorHmma()
     {
         foreach (bool divergent in new[] { false, true })
@@ -223,15 +223,16 @@ static class Program
                 c.BranchIfTrue(skip, c.ICompareEqual(c.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(0)), Const(3)));
             }
             Operand lane = c.Load(StorageKind.Input, IoVariable.SubgroupLaneId);
-            c.Call(1, true, lane);
+            // 10 个输入（第一个是车道号）和 1 个输出，与真的辅助函数一样
+            c.Call(1, true, [lane, .. Enumerable.Repeat(Const(0), 9), Local()]);
             c.MarkLabel(skip);
             c.Return();
             Function helper = new([], "dmsh_hmma16816_f16_ordered", true, 10, 1) { HmmaVectorScratch = 0 };
             List<Function> funcs = [new Function(ControlFlowGraph.Create(c.GetOperations()).Blocks, "main", false, 0, 0), helper];
             bool emulated = S2ANarrowWarp.Run(funcs, new ShaderDefinitions(ShaderStage.Compute, 64, 1, 1), new ResourceManager(ShaderStage.Compute, new Accessor(16)), 16);
             string name = divergent ? "HMMA helper called under a lane-dependent branch" : "HMMA helper called in straight-line code";
-            Check(emulated == !divergent && helper.S2AWorkgroupBarrier == !divergent,
-                $"{name}: Run returns {emulated}, helper workgroup barrier {helper.S2AWorkgroupBarrier}; must both be {!divergent}");
+            Check(emulated && helper.S2AWorkgroupBarrier,
+                $"{name}: Run returns {emulated}, helper workgroup barrier {helper.S2AWorkgroupBarrier}; must both be True");
             Console.WriteLine($"{name}: emulated {emulated}, helper workgroup barrier {helper.S2AWorkgroupBarrier}");
         }
     }
@@ -250,32 +251,32 @@ static class Program
 
         Operand V(EmitterContext c) => c.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(0));
 
-        KeepsNative("shuffle under a lane-dependent branch", c =>
+        Emulates("shuffle under a lane-dependent branch", c =>
         {
             Operand skip = Label();
             c.BranchIfTrue(skip, c.ICompareEqual(V(c), Const(3)));
             c.Shuffle(V(c), Const(1));
             c.MarkLabel(skip);
-        }, true);
+        });
 
-        KeepsNative("ballot inside a loop", c =>
+        Emulates("ballot inside a loop", c =>
         {
             Operand top = Label();
             c.MarkLabel(top);
             c.Ballot(c.ICompareEqual(V(c), Const(3)), 0);
             c.BranchIfTrue(top, c.ICompareEqual(V(c), Const(3)));
-        }, true);
+        });
 
-        KeepsNative("shuffle after an early exit of some lanes", c =>
+        Emulates("shuffle after an early exit of some lanes", c =>
         {
             Operand go = Label();
             c.BranchIfTrue(go, c.ICompareEqual(V(c), Const(3)));
             c.Return();
             c.MarkLabel(go);
             c.Shuffle(V(c), Const(1));
-        }, true);
+        });
 
-        KeepsNative("shuffle after an if / else join", c =>
+        Emulates("shuffle after an if / else join", c =>
         {
             Operand other = Label(), join = Label();
             c.BranchIfTrue(other, c.ICompareEqual(V(c), Const(3)));
@@ -285,9 +286,10 @@ static class Program
             c.IAdd(V(c), Const(2));
             c.MarkLabel(join);
             c.Shuffle(V(c), Const(1));
-        }, false);
+        });
 
         VectorHmma();
+        Divergent.Run(1500);
 
         Console.WriteLine(failures == 0 ? "PASS narrow warp emulation" : $"FAIL {failures}");
         return failures == 0 ? 0 : 1;

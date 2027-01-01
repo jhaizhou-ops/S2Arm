@@ -219,7 +219,7 @@ namespace Ryujinx.Graphics.Shader.Translation
         }
 
         // S2A（#2918）：Ampere warp 协作指令（InstEmitAmpereTensor）在窄子组计算着色器里按 32 道形态出码、交给 S2ANarrowWarp 模拟时记下宿主宽度；
-        //   模拟做不了（交换落在发散控制流里）就具名拒绝，不出只看得到半个 warp 的错值
+        //   模拟做不了（S2AWarpLinear 改不了控制流）就具名拒绝，不出只看得到半个 warp 的错值
         internal int S2AAmpereNarrowWarp;
 
         private bool S2AVertexRawFor(bool asCompute) => S2AVertexRawEnv && !asCompute && GpuAccessor.QueryHostS2AVertexPull();
@@ -840,8 +840,8 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             if (S2AAmpereNarrowWarp != 0 && !emulated)
             {
-                throw new NotSupportedException($"warp-cooperative instruction on a host subgroup of {S2AAmpereNarrowWarp} lanes: a warp exchange is in divergent control flow " +
-                    "(the 32-lane emulation needs every exchange reached exactly once by every thread of the workgroup)");
+                throw new NotSupportedException($"warp-cooperative instruction on a host subgroup of {S2AAmpereNarrowWarp} lanes: a warp exchange is in control flow " +
+                    "the 32-lane emulation cannot rewrite");
             }
 
             S2AReportStorageOffsetFindings(storageRange);

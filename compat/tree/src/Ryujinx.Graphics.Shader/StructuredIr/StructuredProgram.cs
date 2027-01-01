@@ -68,7 +68,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     }
                 }
 
-                GotoElimination.Eliminate(context.GetGotos(), definitions.Ampere);
+                GotoElimination.Eliminate(context.GetGotos(), functions, definitions.Ampere);
 
                 AstOptimizer.Optimize(context);
 

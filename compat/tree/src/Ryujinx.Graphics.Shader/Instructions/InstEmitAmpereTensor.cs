@@ -144,7 +144,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // exactly what it did before; one not a whole number of warps cannot hold the warp's lanes: named failure, not wrong values.
         // S2A (#2918): a compute shader on a host subgroup narrower than the warp (16 on Mali) emits the 32-lane form, and S2ANarrowWarp rewrites its lane number,
         // shuffles, ballots and subgroup barriers into the workgroup's linear index, shared memory and workgroup barriers, which do not depend on the host width.
-        // When it cannot (an exchange in divergent control flow), the translator fails by name (TranslatorContext.S2AAmpereNarrowWarp). Other stages have no shared
+        // When it cannot (S2AWarpLinear gave up on the control flow), the translator fails by name (TranslatorContext.S2AAmpereNarrowWarp). Other stages have no shared
         // memory: named failure.
         private static int AHostWarps(EmitterContext context)
         {

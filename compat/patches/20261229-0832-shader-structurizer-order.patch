@@ -1,0 +1,264 @@
+diff --git a/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs b/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+index 57645a2dd389beedb707dfb284b81c8a090a35c9..6accbe056b5fde5bb0808cb82ff9d307d779d751 100644
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+@@ -52,9 +52,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                         if (propVar.Defs.Count == 1 && isWorthPropagating)
+                         {
+                             int effects = GetMemoryEffects(assignment.Source);
++                            bool readsReassigned = ReadsReassigned(assignment.Source) && !IsUsedBeforeReassigned(assignment, propVar, occurrences);
+                             if ((effects & (MemoryEffect | LaneDependent)) == 0 &&
+-                                ((effects & MutableRead) == 0 ||
+-                                    (memoryPropagation ??= new(mainBlock)).CanPropagate(assignment, propVar)))
++                                (((effects & MutableRead) == 0 && !readsReassigned) ||
++                                    (memoryPropagation ??= new(mainBlock)).CanPropagate(assignment, propVar, (effects & MutableRead) != 0, readsReassigned)))
+                             {
+                                 PropagateExpression(propVar, assignment.Source);
+                             }
+@@ -129,6 +130,82 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+             return effects;
+         }
+ 
++        // S2Arm：算式里的局部变量只要不止一处赋值（拆 phi 留下的），搬到使用处之前就要确认路上没有重新赋值。
++        //   循环 { P = tmp; x = f(P); tmp = 新值; } 之后用 x：P 只用一次先换成 tmp，x = f(tmp) 再搬出循环，读到的就是新值
++        private static bool ReadsReassigned(IAstNode node)
++        {
++            if (node is AstOperand operand)
++            {
++                return operand.Type == OperandType.LocalVariable && operand.Defs.Count > 1;
++            }
++
++            if (node is AstOperation operation)
++            {
++                for (int index = 0; index < operation.SourcesCount; index++)
++                {
++                    if (ReadsReassigned(operation.GetSource(index)))
++                    {
++                        return true;
++                    }
++                }
++            }
++
++            return false;
++        }
++
++        // 最常见的情形不用走图：唯一的使用处就在同一块里、中间全是直线代码且没有重新赋值
++        private static bool IsUsedBeforeReassigned(AstAssignment definition, AstOperand operand, int occurrences)
++        {
++            if (occurrences != 1)
++            {
++                return false;
++            }
++
++            for (IAstNode node = Next(definition); node != null; node = Next(node))
++            {
++                if (node is AstBlock block)
++                {
++                    // If 的条件在进块之前求值；循环的条件在块末尾
++                    return block.Type == AstBlockType.If && ContainsOperand(block.Condition, operand);
++                }
++
++                if (ContainsOperand(node is AstAssignment assignment ? assignment.Source : node, operand))
++                {
++                    return true;
++                }
++
++                if (Reassigns(node, definition.Source))
++                {
++                    return false;
++                }
++            }
++
++            return false;
++        }
++
++        // node 给 source 里的某个局部变量赋值（调用的输出参数是变量的地址，一并算）
++        private static bool Reassigns(IAstNode node, IAstNode source)
++        {
++            if (node is AstAssignment assignment)
++            {
++                return (assignment.Destination is AstOperand { Type: OperandType.LocalVariable } dest && ContainsOperand(source, dest)) ||
++                    Reassigns(assignment.Source, source);
++            }
++
++            if (node is AstOperation { Inst: Instruction.Call } call)
++            {
++                for (int index = 1; index < call.SourcesCount; index++)
++                {
++                    if (call.GetSource(index) is AstOperand { Type: OperandType.LocalVariable } argument && ContainsOperand(source, argument))
++                    {
++                        return true;
++                    }
++                }
++            }
++
++            return false;
++        }
++
+         private static bool ContainsOperand(IAstNode node, AstOperand operand)
+         {
+             if (node == operand)
+@@ -245,7 +322,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                 return next;
+             }
+ 
+-            public bool CanPropagate(AstAssignment definition, AstOperand operand)
++            public bool CanPropagate(AstAssignment definition, AstOperand operand, bool readsMemory = true, bool readsReassigned = false)
+             {
+                 // Same answer as walking every (node, dirty) state from the definition and failing at a use reached dirty or with a
+                 // nested memory effect: containment is only looked up where it can change the answer, and a node already reached
+@@ -276,12 +353,12 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                         // Root Store/Call effects happen after evaluating their
+                         // operands. Nested effects have backend-dependent operand
+                         // order, so do not move reads into those expressions.
+-                        if ((dirty || nestedMem) && ContainsOperand(ExpressionOf(node), operand))
++                        if ((dirty || (nestedMem && readsMemory)) && ContainsOperand(ExpressionOf(node), operand))
+                         {
+                             return false;
+                         }
+ 
+-                        dirty |= mem;
++                        dirty |= (mem && readsMemory) || (readsReassigned && Reassigns(node, definition.Source));
+                     }
+ 
+                     foreach (IAstNode next in _successors[node])
+diff --git a/src/Ryujinx.Graphics.Shader/StructuredIr/GotoElimination.cs b/src/Ryujinx.Graphics.Shader/StructuredIr/GotoElimination.cs
+index 967efcd947a16828a8c935c9bc6b708e55d23bd2..14444ce1c121b30ee743d56b8ea4a0cfc67620fe 100644
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/GotoElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/GotoElimination.cs
+@@ -1,4 +1,5 @@
+ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using Ryujinx.Graphics.Shader.Translation;
+ using System;
+ using System.Collections.Generic;
+ using static Ryujinx.Graphics.Shader.StructuredIr.AstHelper;
+@@ -12,8 +13,9 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+ 
+         // This is a modified version of the algorithm presented on the paper
+         // "Taming Control Flow: A Structured Approach to Eliminating Goto Statements".
+-        public static void Eliminate(GotoStatement[] gotos, bool ampere = false)
++        public static void Eliminate(GotoStatement[] gotos, IReadOnlyList<Function> functions, bool ampere = false)
+         {
++            _functions = functions;
+             _ampere = ampere;
+ 
+             for (int index = gotos.Length - 1; index >= 0; index--)
+@@ -234,6 +236,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                     AstBlock lBlock = ParentBlock(stmt.Label);
+ 
+                     IAstNode last = block == lBlock && !stmt.IsLoop ? stmt.Label : null;
++                    if (HasBarrier(Next(stmt.Goto), last))
++                    {
++                        continue;
++                    }
+ 
+                     // Without the else, what follows goes in an if (Enclose above), which a goto can jump into, as this one may on its
+                     // way to its label or an earlier one in this if may. Into an else it can only with a loop around the if and the else,
+@@ -251,6 +257,30 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+             }
+         }
+ 
++        [System.ThreadStatic] private static IReadOnlyList<Function> _functions;
++
++        // S2Arm：屏障要全组一起到，不能收进只有一部分线程走的 else（标签在更里面时 else 一直收到块末尾，标签后面的屏障也在里头）
++        private static bool HasBarrier(IAstNode first, IAstNode last)
++        {
++            for (IAstNode node = first; node != last && node != null; node = Next(node))
++            {
++                if (node is AstOperation { Inst: Instruction.Barrier } ||
++                    (node is AstOperation { Inst: Instruction.Call } call && HasBarrier(call)) ||
++                    (node is AstAssignment { Source: AstOperation { Inst: Instruction.Call } result } && HasBarrier(result)) ||
++                    (node is AstBlock block && HasBarrier(block.First, null)))
++                {
++                    return true;
++                }
++            }
++
++            return false;
++        }
++
++        private static bool HasBarrier(AstOperation call)
++        {
++            return call.GetSource(0) is AstOperand function && _functions[function.Value].S2AWorkgroupBarrier;
++        }
++
+         // Whether the goto at index, or one not yet eliminated inside source, has its label among block's statements from first up to last
+         private static bool HasGotoInto(GotoStatement[] gotos, int index, AstBlock source, AstBlock block, IAstNode first, IAstNode last)
+         {
+@@ -372,7 +402,62 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                 return block;
+             }
+ 
+-            return Enclose(block, AstBlockType.DoWhile, stmt.Condition, first, stmt.Goto);
++            AstBlock newLoop = Enclose(block, AstBlockType.DoWhile, stmt.Condition, first, stmt.Goto);
++
++            if (newLoop != null && newLoop != first)
++            {
++                ForwardLoopJumps(newLoop);
++            }
++
++            return newLoop;
++        }
++
++        // S2Arm：新套的循环会把里面原本针对外层循环的 LoopBreak / LoopContinue 截住（只跳出新循环，后面的语句照跑）。
++        //   先跳出新循环，再在它后面按同一个条件跳一次；条件变量到标签处才清，这里为真就是刚刚跳出来的
++        private static void ForwardLoopJumps(AstBlock newLoop)
++        {
++            List<AstOperation> jumps = [];
++            Collect(newLoop);
++
++            void Collect(AstBlock block)
++            {
++                foreach (IAstNode node in block)
++                {
++                    if (node is AstBlock child)
++                    {
++                        if (child.Type != AstBlockType.DoWhile)
++                        {
++                            Collect(child);
++                        }
++                    }
++                    else if (node is AstOperation { Inst: Instruction.LoopBreak or Instruction.LoopContinue } jump)
++                    {
++                        jumps.Add(jump);
++                    }
++                }
++            }
++
++            HashSet<(IAstNode, Instruction)> forwarded = [];
++            IAstNode after = newLoop;
++
++            foreach (AstOperation jump in jumps)
++            {
++                AstBlock guard = jump.Parent;   // EncloseSingleInst 建的 if (条件) { 跳 }
++
++                if (forwarded.Add((guard.Condition, jump.Inst)))
++                {
++                    AstBlock again = new(AstBlockType.If, guard.Condition);
++                    again.AddFirst(new AstOperation(jump.Inst));
++                    newLoop.Parent.AddAfter(after, again);
++                    after = again;
++                }
++
++                if (jump.Inst == Instruction.LoopContinue)
++                {
++                    guard.AddAfter(jump, new AstOperation(Instruction.LoopBreak));
++                    guard.Remove(jump);
++                }
++            }
+         }
+ 
+         private static void EncloseSingleInst(GotoStatement stmt, Instruction inst)
+diff --git a/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgram.cs b/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgram.cs
+index 9bcd15f10fe3feca0fb0ef5c0139b077bb2feefe..73ae4fb671d2ba3200d83909a7762cdf706b0fa0 100644
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgram.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgram.cs
+@@ -68,7 +68,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                     }
+                 }
+ 
+-                GotoElimination.Eliminate(context.GetGotos(), definitions.Ampere);
++                GotoElimination.Eliminate(context.GetGotos(), functions, definitions.Ampere);
+ 
+                 AstOptimizer.Optimize(context);
+ 

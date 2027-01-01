@@ -1,4 +1,5 @@
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+using Ryujinx.Graphics.Shader.Translation;
 using System;
 using System.Collections.Generic;
 using static Ryujinx.Graphics.Shader.StructuredIr.AstHelper;
@@ -12,8 +13,9 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
 
         // This is a modified version of the algorithm presented on the paper
         // "Taming Control Flow: A Structured Approach to Eliminating Goto Statements".
-        public static void Eliminate(GotoStatement[] gotos, bool ampere = false)
+        public static void Eliminate(GotoStatement[] gotos, IReadOnlyList<Function> functions, bool ampere = false)
         {
+            _functions = functions;
             _ampere = ampere;
 
             for (int index = gotos.Length - 1; index >= 0; index--)
@@ -234,6 +236,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     AstBlock lBlock = ParentBlock(stmt.Label);
 
                     IAstNode last = block == lBlock && !stmt.IsLoop ? stmt.Label : null;
+                    if (HasBarrier(Next(stmt.Goto), last))
+                    {
+                        continue;
+                    }
 
                     // Without the else, what follows goes in an if (Enclose above), which a goto can jump into, as this one may on its
                     // way to its label or an earlier one in this if may. Into an else it can only with a loop around the if and the else,
@@ -249,6 +255,30 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     }
                 }
             }
+        }
+
+        [System.ThreadStatic] private static IReadOnlyList<Function> _functions;
+
+        // S2Arm：屏障要全组一起到，不能收进只有一部分线程走的 else（标签在更里面时 else 一直收到块末尾，标签后面的屏障也在里头）
+        private static bool HasBarrier(IAstNode first, IAstNode last)
+        {
+            for (IAstNode node = first; node != last && node != null; node = Next(node))
+            {
+                if (node is AstOperation { Inst: Instruction.Barrier } ||
+                    (node is AstOperation { Inst: Instruction.Call } call && HasBarrier(call)) ||
+                    (node is AstAssignment { Source: AstOperation { Inst: Instruction.Call } result } && HasBarrier(result)) ||
+                    (node is AstBlock block && HasBarrier(block.First, null)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasBarrier(AstOperation call)
+        {
+            return call.GetSource(0) is AstOperand function && _functions[function.Value].S2AWorkgroupBarrier;
         }
 
         // Whether the goto at index, or one not yet eliminated inside source, has its label among block's statements from first up to last
@@ -372,7 +402,62 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                 return block;
             }
 
-            return Enclose(block, AstBlockType.DoWhile, stmt.Condition, first, stmt.Goto);
+            AstBlock newLoop = Enclose(block, AstBlockType.DoWhile, stmt.Condition, first, stmt.Goto);
+
+            if (newLoop != null && newLoop != first)
+            {
+                ForwardLoopJumps(newLoop);
+            }
+
+            return newLoop;
+        }
+
+        // S2Arm：新套的循环会把里面原本针对外层循环的 LoopBreak / LoopContinue 截住（只跳出新循环，后面的语句照跑）。
+        //   先跳出新循环，再在它后面按同一个条件跳一次；条件变量到标签处才清，这里为真就是刚刚跳出来的
+        private static void ForwardLoopJumps(AstBlock newLoop)
+        {
+            List<AstOperation> jumps = [];
+            Collect(newLoop);
+
+            void Collect(AstBlock block)
+            {
+                foreach (IAstNode node in block)
+                {
+                    if (node is AstBlock child)
+                    {
+                        if (child.Type != AstBlockType.DoWhile)
+                        {
+                            Collect(child);
+                        }
+                    }
+                    else if (node is AstOperation { Inst: Instruction.LoopBreak or Instruction.LoopContinue } jump)
+                    {
+                        jumps.Add(jump);
+                    }
+                }
+            }
+
+            HashSet<(IAstNode, Instruction)> forwarded = [];
+            IAstNode after = newLoop;
+
+            foreach (AstOperation jump in jumps)
+            {
+                AstBlock guard = jump.Parent;   // EncloseSingleInst 建的 if (条件) { 跳 }
+
+                if (forwarded.Add((guard.Condition, jump.Inst)))
+                {
+                    AstBlock again = new(AstBlockType.If, guard.Condition);
+                    again.AddFirst(new AstOperation(jump.Inst));
+                    newLoop.Parent.AddAfter(after, again);
+                    after = again;
+                }
+
+                if (jump.Inst == Instruction.LoopContinue)
+                {
+                    guard.AddAfter(jump, new AstOperation(Instruction.LoopBreak));
+                    guard.Remove(jump);
+                }
+            }
         }
 
         private static void EncloseSingleInst(GotoStatement stmt, Instruction inst)
