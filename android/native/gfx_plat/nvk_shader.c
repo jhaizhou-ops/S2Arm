@@ -34,6 +34,11 @@
 #include "direct/program_cache.h"
 #include "../../../runtime/src/s2a_sha256.h"
 #include "direct/spirv_vs_link_pad.h"
+#include "direct/spirv_vs_depth.h"
+#include "direct/spirv_mesh_stage.h"
+#include "direct/spirv_mesh_pull.h"
+#include "direct/mesh_facts.h"
+#include "../../../graphics/nvn/gfx/nvn/nvn_ctl.h"
 #include "direct/spirv_storage.h"   // s2a_spirv_declares_cap（#1340 Int16 按程序拒收）
 #include "direct/jv.h"
 #include "s2a_direct_host.h"
@@ -216,7 +221,7 @@ struct lp_prepared;
 #define FACT_PROBE_HARD 4096   // 探查记录按程序真实需要动态长度存；这是防异常的硬顶（远超实测，超了打红计数、整程序不进复用），不是容量（12-12）
 struct fact_probe { uint32_t handle; int32_t cb; uint8_t st; };   // cb 可为打包值（用户常量缓冲里的分离句柄，如 0x11000F）
 struct fact_probes { uint16_t n; uint8_t on; const struct fact_probe *p; };
-struct entry { struct rp_prog prog; struct nvk_prog_note_proof note_proof; struct nvk_warm_draw draw; struct lp_prepared *prepared; int failed; uint8_t transient_fail; uint8_t lanes_refused; int warm; int warm_hit; uint8_t nowindow_seed; uint8_t nowindow_reused; uint8_t numeric_checked; uint8_t link_padded; struct s2a_frag_outputs outputs; uint8_t outputs_unknown; uint8_t fact_ok; uint32_t fact_mask[4]; struct fact_probes fact_probes; uint8_t res_ok; uint8_t res_key[32]; uint8_t seen; };   // res_key：这份程序的结果合并比对键（结果摘要 / 负载长度 / 阶段数 / c1 的 SHA-256，见 alias_key_hash；结果合并 #1355）；seen：rp_shader_reset 按「同一 entry 只释放一次」去重时的临时标记   // fact_*：结果字节里读出的「编译器实际读了哪些绑定事实」（nvk_shader_fact_cache.h），work_run 里算好，发布后由提交线程入表   // warm：预热带发布；warm_hit：已被真实 draw 采用过一次（验收计数口径）
+struct entry { struct rp_prog prog; struct nvk_prog_note_proof note_proof; struct nvk_warm_draw draw; struct lp_prepared *prepared; int failed; uint8_t transient_fail; uint8_t lanes_refused; int warm; int warm_hit; uint8_t nowindow_seed; uint8_t nowindow_reused; uint8_t numeric_checked; uint8_t link_padded; struct s2a_frag_outputs outputs; uint8_t outputs_unknown; uint8_t fact_ok; uint32_t fact_mask[4]; struct fact_probes fact_probes; uint8_t res_ok; uint8_t res_key[32]; uint8_t seen; uint8_t *fs_spv; size_t fs_spv_bytes; };   // res_key：这份程序的结果合并比对键（结果摘要 / 负载长度 / 阶段数 / c1 的 SHA-256，见 alias_key_hash；结果合并 #1355）；seen：rp_shader_reset 按「同一 entry 只释放一次」去重时的临时标记   // fact_*：结果字节里读出的「编译器实际读了哪些绑定事实」（nvk_shader_fact_cache.h），work_run 里算好，发布后由提交线程入表   // warm：预热带发布；warm_hit：已被真实 draw 采用过一次（验收计数口径）
 // 只要绑定反射（rp_shader_reflect_compute，张量核超分网络顶替）：置位期间 build_compute 只解析绑定、不装着色器，resolve_compute_slow 只取在手的结果字节（离线库 / 跨局缓存 / 出包预编库）、
 //   不现编、不发布进 g_progs（同 iOS nvn_mtl.m t_refl_only）。出包预编库按 reflect_only 取（libpack_fetch）：只要绑定表，不核存储窗口变体 / 能力 / 共享内存这些执行闸。只在提交线程上置位
 static _Thread_local int t_cs_refl;
@@ -363,6 +368,7 @@ static void prog_release(struct rp_prog *p) {
         free((void *)p->cold);
     }
     vac_free(p->vac); p->vac = NULL;
+    free((void *)p->mesh); p->mesh = NULL;
     for (int st = 0; st < RP_PROG_STAGES; st++) free((void *)p->c1[st]);
     free(p->tess);
 }
@@ -379,6 +385,7 @@ static void entry_free(struct entry *e) {
     if (!e) return;
     if (e->prepared) lp_prepared_release(e->prepared);
     else prog_release(&e->prog);
+    free(e->fs_spv);   // 只有片元阶段的程序：配取数顶点阶段时核对两段接口用
     free(e);
 }
 // 程序对象拷一份阶段 st 的 c1 常量段（整段；不足 0x100 的不算捕获，同 source_store / 预热清单的判据）。
@@ -1435,7 +1442,7 @@ static void fill_facts(const struct rp_state *S, const struct rp_shader_req *q, 
     int any_ssbo = 0, unaligned = 0;
     f->unused_unaligned_ssbo = gfx_ssbo_align(S, q, pc, nst, 1, &any_ssbo, &unaligned);   // 非对齐只看这个程序真用到的槽（口径见 gfx_ssbo_align）；input_sig 读同一份答案
     if (!any_ssbo || pc->storage_buffer_offset_alignment) { g->has_unaligned_ssbo = 1; g->unaligned_ssbo = unaligned; }
-    for (int i = 0; i < 32; i++) g->attribute_types[i] = num_type(i < S->nattr && i < NVN_VATTR_MAX ? S->attr[i].fmt : 0, 1);
+    for (int i = 0; i < 32; i++) g->attribute_types[i] = num_type(stages != 2u && i < S->nattr && i < NVN_VATTR_MAX ? S->attr[i].fmt : 0, 1);   // 只有片元：没有顶点输入
     for (int i = 0; i < 8; i++) g->fragment_output_types[i] = i < q->rt_count && q->rt_format[i] ? num_type(q->rt_format[i], 0) : "Float";
     for (int st = 0; st < nst; st++) if (stages & (1u << st)) {
         uint32_t m = 0;
@@ -2031,7 +2038,7 @@ static struct entry *build_graphics(const uint8_t *bytes, size_t len,
     memset(&fp, 0, sizeof fp);
     const int nst = s2a_direct_graphics_stage_span(stages);
     if (lib) lp_diag_add(route == LP_BUILD_FG ? LP_FG_PARSE : LP_WARM_PARSE);
-    int parsed = nvn_vk_program_parse_graphics_stages(bytes, len, &fp, !(stages & 2u), why, sizeof why);
+    int parsed = nvn_vk_program_parse_graphics_stages(bytes, len, &fp, stages == 2u ? 2 : !(stages & 2u), why, sizeof why);
     if (parsed) {
         if (parsed == NVK_PROGRAM_ARRAY_UNSUPPORTED) array_unsupported(why); else red1("program_parse_failed", why);
         nvn_vk_program_free(&fp); e->failed = 1; return e;
@@ -2236,6 +2243,7 @@ static struct entry *build_graphics(const uint8_t *bytes, size_t len,
         if (lib) { red1("vertex_compute_from_library", "vs"); e->failed = 1; }
         else if (!(e->prog.vac = build_vac(&fp.vc, fp.support_bytes, &views[0], identity))) e->failed = 1;
     }
+    if (!e->failed && stages == 2u) { e->fs_spv = fp.stage[1].spirv; e->fs_spv_bytes = fp.stage[1].spirv_bytes; fp.stage[1].spirv = NULL; }
     nvn_vk_program_free(&fp);
     if (e->failed) for (int st = 0; st < RP_PROG_STAGES; st++) if (e->prog.sh[st]) { nvn_gpu_shader_release(e->prog.sh[st]); e->prog.sh[st] = NULL; }
     if (e->failed) { vac_free(e->prog.vac); e->prog.vac = NULL; }
@@ -5112,6 +5120,30 @@ static int resolve_slow(const struct rp_shader_req *q, const struct rp_prog **ou
 // 输入的构造与身份用旧层留下的零件（nvn_vk_compute_request.c：只做输入，不碰设备），结果解析用 nvn_vk_program_parse_compute。
 // 存储缓冲三种来源：NVN 存储槽（SBUFP）、别名某个用户 UBO 槽的本体（map 2 / UBOP）、
 // 用户 UBO 里 8 字节裸指针（map 3 / UBOA，带字节偏移）。图像、间接派发：记账、取不到。
+// Switch 2 任务 / 网格阶段：编译器只译游戏那一段（阶段内存 = 共享内存），进出口（组号、载荷、交换缓冲）在这里包上，再加一条交换缓冲的绑定。
+//   事实只从控制段与代码区取，随程序交给回放排交换缓冲。不是这两段的程序原样返回
+enum { MESHX_SET = 1, MESHX_BINDING = 1000 };
+static void mesh_stage_wrap(struct entry *e, struct nvn_vk_compute_program *cp, const struct s2a_source_entry_view *src, int lib, const uint8_t *key) {
+    const int mesh = src && src->control && src->code && nvn_ctl_v2_bytes(src->control, src->control_bytes) &&
+        nvk_mesh_stage_byte(src->control, src->control_bytes);
+    if (!mesh && !cp->c0_mesh) return;
+    const char *why = !mesh || lib ? "mesh_source_missing" : NULL;
+    struct nvk_mesh_facts *f = why ? NULL : malloc(sizeof *f);
+    if (!why && !f) { why = "mesh_out_of_memory"; e->transient_fail = 1; }
+    if (!why) why = nvk_mesh_facts_read(src->control, src->control_bytes, src->code, src->code_bytes, f);
+    if (!why && e->prog.nent[0] == RP_PROG_ENT_MAX) why = "too_many_bindings";
+    uint32_t *w = NULL; size_t n = 0;
+    if (!why) why = s2a_spirv_mesh_stage((const uint32_t *)(const void *)cp->stage.spirv, cp->stage.spirv_bytes / 4, &f->m, MESHX_SET, MESHX_BINDING, &w, &n);
+    if (why) {
+        char note[256]; with_program_key(note, sizeof note, why, key);
+        red1("mesh_stage_build_failed", note); free(f); e->failed = 1; return;
+    }
+    free(cp->stage.spirv); cp->stage.spirv = (uint8_t *)w; cp->stage.spirv_bytes = n * 4;
+    nvn_gpu_layout_ent *le = &e->prog.ent[0][e->prog.nent[0]++]; memset(le, 0, sizeof *le);
+    le->set = MESHX_SET; le->binding = MESHX_BINDING; le->count = 1; le->cls = NVN_GPU_RES_SSBO; le->access = NVN_GPU_ACC_RW;
+    le->src_kind = NVN_RB_MESHX; le->stages = 1u << NVN_GPU_SH_CS;
+    e->prog.mesh = f;
+}
 static struct entry *build_compute(const uint8_t *bytes, size_t len, const struct s2a_source_entry_view *src,
                                    const uint8_t identity[32], const uint8_t key[8], int lib) {
     struct entry *e = calloc(1, sizeof *e);
@@ -5189,6 +5221,7 @@ static struct entry *build_compute(const uint8_t *bytes, size_t len, const struc
         e->prog.nent[0]++;
     }
     if (!e->failed && !cp.stage.present) { red1("stage_missing_in_result", "cs"); e->failed = 1; }
+    if (!e->failed) mesh_stage_wrap(e, &cp, src, lib, key);
     if (!e->failed && !t_cs_refl) {   // 只要反射时不装着色器（t_cs_refl）
         nvn_gpu_layout L = {0}; L.ent = e->prog.ent[0]; L.nent = e->prog.nent[0]; L.support_bytes = cp.support_bytes; L.id_src = "s2a-direct-program-v1";
         nvn_gpu_shader_src ss = {0}; ss.stage = NVN_GPU_SH_CS; ss.kind = NVN_GPU_BLOB_SPIRV; ss.blob = cp.stage.spirv; ss.bytes = cp.stage.spirv_bytes; ss.entry = "main"; ss.layout = &L;
@@ -5235,7 +5268,7 @@ static uint8_t g_cs_input[S2A_INPUT_IDENTITY_MAX];
 static size_t g_cs_input_len;
 // 记录实际计算程序；按与 libpack 同一口径保留存储缓冲对齐事实。input：规范输入原文（快路 NULL）。
 static void compute_warm_note(const struct rp_prog *p, const struct s2a_direct_compile_context *pc, const uint8_t *input, size_t input_len) {
-    if (!nvn_plat_flag("nvk_compute_warm", 1)) return;
+    if (p->mesh || !nvn_plat_flag("nvk_compute_warm", 1)) return;   // 任务 / 网格阶段要控制段才包得上，清单只带键和 c1
     struct nvk_prog_rec rec = {0};
     memcpy(rec.identity, p->identity, 32); rec.stage_mask = 32;
     rec.input = input; rec.input_len = (uint32_t)input_len;
@@ -6027,7 +6060,68 @@ int rp_shader_lib_reject(const struct rp_prog *p) {
     return 1;
 }
 unsigned rp_shader_fact_entries(void) { return g_fact_aliases.n + g_fact_variants.n; }   // 只有提交线程读写，同别名表
+// ---------- 网格绘制的光栅半边 ----------
+// 取数顶点阶段是按网格程序的输出布局生成的一小段顶点着色器，和游戏的片元程序拼成一份图形程序。键 = 两份程序 + 近裁面；片元那半的句柄与 c1 借原程序的
+static nvn_hmap g_mesh_progs = {.klen = 24};
+static struct entry *mesh_program_build(const struct entry *ms, const struct entry *fs, int near_neg) {
+    struct entry *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    struct rp_prog *p = &e->prog;
+    if (fs) *p = fs->prog; else { p->color_out_mask = 0xffffffffu; p->support_bytes = ms->prog.support_bytes; }
+    memset(p->identity, 0, 32); memset(p->warm_identity, 0, 32);
+    p->mesh = NULL; p->cold = NULL; p->attr_mask = 0; p->sh[0] = NULL; p->nent[0] = 1;
+    p->binst_unread |= 1; p->fu_storage_stages &= (uint8_t)~1u; p->fu_readonly_stages |= 1;
+    p->z_raw = depth_clip_cap() == 1;
+    uint32_t *w = NULL; size_t n = 0;
+    const char *why = s2a_spirv_mesh_pull(&ms->prog.mesh->m, MESHX_SET, MESHX_BINDING, &w, &n);
+    size_t bytes = n * 4;
+    if (!why && near_neg && !p->z_raw) {
+        uint32_t *z = NULL; size_t zn = 0;
+        why = s2a_spirv_vs_depth(w, bytes, 0, &z, &zn);
+        if (!why) { free(w); w = z; bytes = zn; }
+    }
+    uint64_t miss = 0;
+    if (!why && fs && !nvn_vk_spirv_link_ok((const uint8_t *)w, bytes, fs->fs_spv, fs->fs_spv_bytes, &miss)) {   // 片元读了网格阶段没写的位置：补 0
+        const uint32_t limit = nvn_vk_max_vertex_output_components ? nvn_vk_max_vertex_output_components() : 0;
+        uint32_t *q = NULL; size_t qn = 0; int oom = 0;
+        if (s2a_spirv_vs_link_pad(w, bytes, (const uint32_t *)(const void *)fs->fs_spv, fs->fs_spv_bytes, miss, limit ? limit : 64u, &q, &qn, &oom)) { free(w); w = q; bytes = qn; }
+        else why = "mesh_link_pad";
+    }
+    nvn_gpu_layout_ent *le = &p->ent[0][0]; memset(le, 0, sizeof *le);
+    le->set = MESHX_SET; le->binding = MESHX_BINDING; le->count = 1; le->cls = NVN_GPU_RES_SSBO; le->access = NVN_GPU_ACC_R;
+    le->src_kind = NVN_RB_MESHX; le->stages = 1u << NVN_GPU_SH_VS;
+    if (!why) {
+        nvn_gpu_layout L = {0}; L.ent = p->ent[0]; L.nent = 1; L.support_bytes = p->support_bytes; L.id_src = "s2a-direct-program-v1";
+        nvn_gpu_shader_src ss = {0}; ss.stage = NVN_GPU_SH_VS; ss.kind = NVN_GPU_BLOB_SPIRV; ss.blob = w; ss.bytes = bytes; ss.entry = "main"; ss.layout = &L;
+        nvn_gpu_err err = {0};
+        nvn_gpu_rc lr = nvn_gpu_shader_load(&ss, &p->sh[0], &err);
+        if (!nvn_gpu_ok(lr)) { red_load(lr, &ss, "mesh_pull_load_failed", err.why); p->sh[0] = NULL; e->failed = 1; }
+    } else { red1("mesh_program_build_failed", why); e->failed = 1; }
+    free(w);
+    if (!e->failed && rp_prog_read_mask_update) rp_prog_read_mask_update(p);
+    return e;
+}
+int rp_shader_mesh_program(const struct rp_prog *ms, const struct rp_prog *fs, int near_neg, const struct rp_prog **out) {
+    *out = NULL;
+    const struct entry *me = (const struct entry *)ms, *fe = (const struct entry *)fs;
+    if (!ms || !ms->mesh || (fs && !fe->fs_spv)) { nvn_unimpl("shader", "mesh_program_parts", NULL); return -1; }
+    const uint64_t key[3] = {(uint64_t)(uintptr_t)ms, (uint64_t)(uintptr_t)fs, (uint64_t)(near_neg != 0)};
+    struct entry *e = (struct entry *)nvn_hm_get(&g_mesh_progs, key);
+    if (!e) { e = mesh_program_build(me, fe, near_neg); if (e) (void)nvn_hm_put(&g_mesh_progs, key, e); }
+    if (!e || e->failed) return -1;
+    *out = &e->prog;
+    return 0;
+}
+static void mesh_programs_reset(void) {   // 片元那半是借的，只放取数顶点阶段
+    for (uint32_t i = 0; i < g_mesh_progs.cap; i++) {
+        struct entry *e = (struct entry *)nvn_hm_val_at(&g_mesh_progs, i);
+        if (e) { if (e->prog.sh[0]) nvn_gpu_shader_release(e->prog.sh[0]); free(e); }
+    }
+    free(g_mesh_progs.slots); nvn_hm_init(&g_mesh_progs, 24);
+}
+
 void rp_shader_reset(void) {
+    mesh_programs_reset();
     fact_warm_drop_all();
     fact_cache_reset();
     if (g_pool_programs || g_pool_request_rejected) pool_stats("reset");

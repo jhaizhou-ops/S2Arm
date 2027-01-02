@@ -96,6 +96,22 @@ int main(void) {
         nvk_compute_request_release(&r);
         keep(ctl, code, s.keys[0]);
     }
+    // Switch 2 的任务 / 网格程序作计算程序编：线程数是 +0x58 的 u16，共享内存 = 阶段内存。期望值按控制段字节手算：
+    //   任务：载荷 40 字节 → 16 + 48 + 40 = 104。网格：64 个顶点、20 个图元、位置 4 个分量 → 16 + 48 +（64 / 32）× 4 × 128 +（4 + 60）= 1152
+    for (int mesh = 0; mesh < 2; mesh++) {
+        uint8_t v2ctl[0xd8] = {0}, v2code[0x100] = {0}, v2key_ctl[NVN2_KEY_CTL], v2digest[32];
+        wr(v2ctl, 0x98761234u); wr(v2ctl + 4, 0xc9); wr(v2ctl + 0x38, 0x100); wr(v2ctl + 0x40, 0x100); wr(v2ctl + 0x44, 0x100); v2ctl[0x56] = (uint8_t)(6 + mesh);
+        v2ctl[0x58] = 32; v2ctl[0x5a] = 40;
+        if (mesh) { v2ctl[0x5e] = 1; v2ctl[0x60] = 64; v2ctl[0x62] = 20; v2code[0x35] = 0xf0; }
+        nvn2_key_ctl(v2key_ctl, v2ctl);
+        s2a_sha256 vh; s2a_sha256_init(&vh); s2a_sha256_update(&vh, v2key_ctl, sizeof v2key_ctl); s2a_sha256_update(&vh, v2code, sizeof v2code);
+        s2a_sha256_final(&vh, v2digest); memcpy(s.keys[0], v2digest, 8);
+        CHECK(!s2a_source_keep(s.keys[0], 5, v2code, sizeof v2code, v2ctl, sizeof v2ctl), "NVN2 task / mesh source fixture");
+        CHECK(!PREP(), "NVN2 task / mesh program is prepared as a compute request");
+        CHECK(r.cs.local[0] == 32 && r.cs.local[1] == 1 && r.cs.local[2] == 1 && r.cs.shared_bytes == (mesh ? 1152u : 104u), "NVN2 task / mesh threads and stage memory");
+        nvk_compute_request_release(&r);
+        keep(ctl, code, s.keys[0]);
+    }
     c.session=42;c.generation=63;CHECK(!PREP(),"new transport");
     CHECK(!memcmp(identity,r.identity,32),"transport excluded from content identity");nvk_compute_request_release(&r);
     known=0;BAD("unknown alignment rejected");known=1;

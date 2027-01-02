@@ -16,7 +16,7 @@ extern "C" {
 static inline int s2a_direct_graphics_stage_span(uint32_t mask) {
     switch (mask) {
         case 1u: return 1;
-        case 3u: return 2;
+        case 2u: case 3u: return 2;   // 2 = 只有片元（Switch 2 网格绘制的光栅半边，顶点阶段由回放补）
         case 7u: return 3;
         case 0x19u: case 0x1bu: case 0x1du: case 0x1fu: return 5;
         default: return 0;

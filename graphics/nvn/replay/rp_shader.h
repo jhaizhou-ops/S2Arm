@@ -79,6 +79,7 @@ struct rp_prog {
     // 清单只记第一个发布的那个；全 0 = 就用 identity（没有可代表的：还没发布 / 失败项 / 单测替身）。
     uint8_t warm_identity[32];
     const struct rp_cold_proof *cold;
+    const struct nvk_mesh_facts *mesh;                        // Switch 2 任务 / 网格阶段的计算版（direct/mesh_facts.h）：回放按它排交换缓冲；NULL = 不是。来源持有，随程序释放
     const struct rp_vac *vac;                                 // 顶点存储拆分（编译结果 vertexCompute）：这笔绘制之前派发的计算版；NULL = 没有。来源持有，随程序释放
     struct rp_draw_plan draw;
     uint64_t read_mask[RP_PROG_STAGES][2];                    // 位 i = 布局项 i 参与「计算写之后逐项找读」的扫描：有读访问位或常量缓冲项
@@ -120,6 +121,9 @@ uint32_t rp_shader_graphics_stages_of(const struct rp_state *S);               /
 int rp_shader_stage_key_of(const struct rp_state *S, unsigned st, uint8_t key[8]);
 // 取当前回放状态（rp_S）下这笔绘制的程序。0 = 得到；1 = 还没好，跳过这笔；-1 = 取不到（已记账）。线程：[提交]。
 int rp_shader_resolve(const struct rp_shader_req *q, const struct rp_prog **out);
+// Switch 2 网格绘制的光栅半边：取数顶点阶段（按网格程序 ms 的输出布局从交换缓冲取）+ 片元程序 fs（只有片元阶段的那份；NULL = 没有片元阶段）。
+//   near_neg：近裁面在 -w。返回同 rp_shader_resolve。线程：[提交]
+int rp_shader_mesh_program(const struct rp_prog *ms, const struct rp_prog *fs, int near_neg, const struct rp_prog **out) __attribute__((weak));
 // 推演（rp_draw.c 首遇管线预读）：状态 S（调用方自己那份，不是 rp_S）下这笔绘制会取到的程序，只认已经在手的：
 //   快表命中、已发布、事实复用别名、已采用的非窗口种子。不现编、不读盘、不取离线库、不认领在途、不记预热清单 / 采用 / 读数、不打日志，
 //   也不读写回放状态的摘要备忘（那些备忘按代号对回放状态，换一份状态会配错）。0 = 得到；1 = 不在手（推演跳过这笔）；-1 = 取不到。线程：[提交]

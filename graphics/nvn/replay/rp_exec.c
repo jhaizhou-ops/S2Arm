@@ -1638,7 +1638,7 @@ void rp_pass_binding_load(const struct rp_pass_binding *in) __attribute__((weak)
 // 首次进入既可能是直接回放，也可能是要在执行前保留外层状态的队列提交。
 static void state_init_once(void) {
     static int inited;
-    if (!inited) { inited = 1; rp_state_reset(); }
+    if (!inited) { inited = 1; rp_state_reset(); if (rp_mesh_enable) rp_mesh_enable(); }
 }
 #include "rp_xqueue.inc"
 

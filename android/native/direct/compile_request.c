@@ -462,7 +462,7 @@ int s2a_compile_request_build(const struct s2a_compile_request_input *in,
     }
     const int span = s2a_direct_graphics_stage_span(stage_mask);
     if (!span) return -1;
-    const int v2 = span >= 3;
+    const int v2 = span >= 3 || stage_mask == 2u;
     if (in->requires_linked_varying_interface != 0 && in->requires_linked_varying_interface != 1) return -1;
     const int linked = s2a_direct_requires_linked_varying_interface(stage_mask);
     // Preserve the wire protocol stage order independently of the shared policy.

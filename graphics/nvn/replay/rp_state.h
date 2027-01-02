@@ -33,6 +33,7 @@ struct rp_target { p_scissor sc; int has_sc; };
 
 extern struct rp_state rp_S;
 extern struct rp_target rp_R;
+extern uint8_t rp_mesh_raster;   // 1 = 正在画网格绘制的光栅半边（rp_mesh.inc）：任务 / 网格两段已经派发完，取程序只看片元阶段
 // 脏位：只决定绘制时要不要重新取管线 / 深度模板状态 / 重发某阶段的绑定。值没变不标脏。
 extern uint8_t rp_pso_dirty, rp_dss_dirty, rp_args_dirty[6], rp_args_ubo[6];
 int rp_ubo_dirty_split_on(void);

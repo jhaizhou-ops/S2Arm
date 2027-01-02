@@ -129,7 +129,7 @@ extern "C" {
 #endif
 int nvn_vk_program_graphics_stage_index(const char *name);
 int nvn_vk_program_parse_graphics(const uint8_t *bytes, size_t length, struct fd_program *out, char *why, size_t why_size);
-// 同上，allow_vs_only = 1 时也接受只有顶点阶段的程序（只写深度的绘制；新回放层用）。
+// 同上，allow_vs_only = 1 时也接受只有顶点阶段的程序（只写深度的绘制；新回放层用），2 时接受只有片元阶段的（网格绘制的光栅半边）。
 int nvn_vk_program_parse_graphics_stages(const uint8_t *bytes, size_t length, struct fd_program *out, int allow_vs_only, char *why, size_t why_size);
 void nvn_vk_program_free(struct fd_program *program);
 // 仍按“未知”放行运行时链接，但不能据此签发预热完成收据。
@@ -150,6 +150,7 @@ struct nvn_vk_compute_storage {
     int writable; /* proven BufferUsageFlags.Write */
     enum nvn_vk_storage_mapping mapping;
     uint32_t index, offset; /* proven NVN slot / UBO slot and optional byte offset */
+    uint8_t mesh_table;     /* address read from the task / mesh stage table (c0 0x670 / 0x770) */
 };
 #define NVK_COMPUTE_C0_MAX_READS 256
 #define NVK_PROGRAM_RESULT_MAX_BYTES (64u * 1024u * 1024u)   // 编译结果文档上限：同跨局程序缓存单条（program_cache.c PCACHE_MAX_PAYLOAD）
@@ -167,6 +168,7 @@ struct nvn_vk_compute_program {
     uint32_t c0_read_count;
     // 编译器给不出 c0Reads（JSON null）时为 1：按完整驱动布局填，而不是当成“没有读”。
     int c0_reads_unknown;
+    int c0_mesh;   // 读到了 0x670..0x870：Switch 2 任务 / 网格阶段的存储表
     int has_unaligned_storage_buffer; /* mandatory boolean in compute content */
     struct fd_stage stage;
     struct nvn_vk_compute_storage storage[FD_MAX_BINDINGS];
