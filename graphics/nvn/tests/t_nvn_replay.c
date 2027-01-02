@@ -116,6 +116,7 @@ static char g_rc_line[600]; static int g_rc_lines;   // 最近一行「[贴图�
 void nvn_plat_log(int level, const char *cls, const char *text) { if (cls && text && !strcmp(cls, "tex") && strstr(text, "[贴图回收]")) { g_rc_lines++; snprintf(g_rc_line, sizeof g_rc_line, "%s", text); } if (cls && text && !strcmp(cls, "replay") && strstr(text, "spill 派发")) snprintf(g_spill_line, sizeof g_spill_line, "%s", text); if (cls && text && !strcmp(cls, "tex") && strstr(text, "立方体视图层数不符")) { g_cl_lines++; g_cl_red += level == NVN_PLAT_LOG_RED; snprintf(g_cl_last, sizeof g_cl_last, "%s", text); } if (cls && text && !strcmp(cls, "tex") && strstr(text, "贴图类型不符")) { g_mm_lines++; snprintf(g_mm_last, sizeof g_mm_last, "%s", text); } if (cls && text && !strcmp(cls, "draw")) { if (strstr(text, "读不到")) g_dl_unread++; if (strstr(text, " 存")) g_dl_lines++; } if (cls && !strcmp(cls, "tex-reupload-summary")) { snprintf(g_tdiag_summary, sizeof g_tdiag_summary, "%s", text); g_tdiag_summaries++; return; } if (cls && !strcmp(cls, "tex-reupload")) { if (g_tdiag_n < 32) snprintf(g_tdiag_lines[g_tdiag_n], 320, "%s", text); g_tdiag_n++; return; } if (level == NVN_PLAT_LOG_INFO && text && strstr(text, "类型 3 句柄的采样器号")) { g_csd_lines++; snprintf(g_csd_line, sizeof g_csd_line, "%s", text); } if (level == NVN_PLAT_LOG_INFO && text && strstr(text, "常量缓冲句柄指向没登记的贴图号")) { g_ubo_zero_lines++; snprintf(g_ubo_zero_line, sizeof g_ubo_zero_line, "%s", text); } if (cls && !strcmp(cls, "poolstats")) { if (g_ps_n < 8) snprintf(g_ps_lines[g_ps_n], 320, "%s", text); g_ps_n++; return; } if(level == NVN_PLAT_LOG_RED && strstr(text,"后续不同原因详情省略（最多8）"))g_arena_truncated_lines++; if (level == NVN_PLAT_LOG_RED && strstr(text,"arena_alloc_failed rc=")) { if(g_arena_detail_lines<32)snprintf(g_arena697_lines[g_arena_detail_lines],256,"%s",text); g_arena_detail_lines++; snprintf(g_arena_detail,sizeof g_arena_detail,"%s",text); } if (level == NVN_PLAT_LOG_RED && text && strstr(text, "图形管线建失败")) { g_pf_red++; snprintf(g_pf_last, sizeof g_pf_last, "%s", text); } if (level == NVN_PLAT_LOG_RED) { g_red_lines++; snprintf(g_last_red, sizeof g_last_red, "%s", text); } }
 static int g_flag_reclaim_mb = -1;   // 用例设：开关 nvk_tex_reclaim_mb（主机贴图副本回收的余量门槛，-1 = 产品缺省）
 static int g_flag_pool_rb = -1;       // 用例设：开关 nvk_pool_read_build（读到才建，-1 = 产品缺省）
+static int g_flag_pmark_gap = -1;   // 用例设：开关 nvk_pmark_gap_ms（已读标记同帧内两次扫描的最短间隔，-1 = 产品缺省；0 = 每段都扫）
 static int g_flag_budget_pm = -1;     // 用例设：开关 nvk_tex_budget_permille（主机贴图副本回收的预算千分比，-1 = 产品缺省）
 static int g_flag_finish_lag;   // 用例设：开关 nvk_finish_lag 的值
 static int g_flag_spill = 1;    // 用例设：开关 nvk_spill（缺省同产品：开）
@@ -214,6 +215,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_tex_reclaim_mb")) return g_flag_reclaim_mb < 0 ? dflt : g_flag_reclaim_mb;
     if (!strcmp(name, "nvk_tex_budget_permille")) return g_flag_budget_pm < 0 ? dflt : g_flag_budget_pm;
     if (!strcmp(name, "nvk_pool_read_build")) return g_flag_pool_rb < 0 ? dflt : g_flag_pool_rb;
+    if (!strcmp(name, "nvk_pmark_gap_ms")) return g_flag_pmark_gap < 0 ? dflt : g_flag_pmark_gap;
     if (!strcmp(name, "nvk_tex_gpu_land")) { g_gland_dflt = dflt; return g_flag_gland; }
     if (!strcmp(name, "nvk_gland_unlock")) { const char *e = getenv("T_GLAND_UNLOCK"); return e ? atoi(e) : dflt; }
     if (!strcmp(name, "nvk_gland_eager")) { g_gland_eager_dflt = dflt; return g_flag_gland_eager; }
@@ -2487,6 +2489,65 @@ static int pool_unmarked_scope_run(uint64_t advance_s, int *gated_n, int *full_n
     g_flag_pool_rb = -1; g_buf_cpu_auto = 0; rp_tex_reclaim_idle_ms = NVN_RECLAIM_IDLE_MS; rp_tex_reclaim_every = NVN_RECLAIM_EVERY; rp_tex_reclaim_clock = 0;
     nvn_be_sub_begin(); res_fresh(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
     return 1;
+}
+// 已读标记每帧头一段扫一次（rp_res.c rp_res_tex_evict）：同一帧内没到间隔不扫；到了间隔、换帧、到了看余量的那次提交、间隔设 0 都扫。
+//   池登记第 2 号、取过一张 8 项的表（扫描范围 = 组表长度 8）。mw 是整池已读标记的 32 位字：mw[2] = 1 表示着色器读了第 2 号，扫到即清。
+//   钟钉在 RC_T0，rp_tex_reclaim_every 取 2^30（头一次看余量之后不再到看余量的提交），帧号钉住。
+//   期望（手算）：同帧 0 ms、9.999999 ms 不扫（mw[2] 仍 1）；恰 10 ms 扫（清 0）；扫完重新计间隔。
+//   读到才建的号：没扫就没补槽，视图空；扫到后下一次取表才有视图（晚一个间隔）。
+//   负对照：gap = 0 每段都扫；换帧头一段扫；到看余量的提交照扫（回收判定要最新读时刻）。
+static void t_pmark_gap(void) {
+    extern void nvn_be_set_frame(uint64_t f);
+    const int buf_auto = g_buf_cpu_auto, ma_ok = g_ma_ok, rb = g_flag_pool_rb; const uint64_t every = rp_tex_reclaim_every, ma_av = g_ma_avail, ma_tot = g_ma_total;
+    nvn_be_sub_begin(); res_fresh(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    g_buf_cpu_auto = 1; g_flag_pool_rb = 1; g_flag_reclaim_mb = -1; g_flag_budget_pm = 0; g_ma_ok = 1; g_ma_avail = 4ull << 30; g_ma_total = 8ull << 30;
+    rp_tex_reclaim_every = 1u << 30; rp_tex_reclaim_clock = RC_T0; nvn_be_set_frame(100);
+    const uint8_t dtt = NVN_TEXTURE_TARGET_2D + 1; const char *why = NULL;
+    tex_t P = mk_tex(7411, 0, NVN_FORMAT_R8, 64, 64, 1, 0);
+    nvn_be_set_tex_pool_n(8); nvn_be_reg_tex(2, &P, NULL);
+    nvn_gpu_buf mb = rp_pool_mark_buf(); uint32_t *mw = mb ? (uint32_t *)nvn_gpu_buf_cpu(mb) : NULL;
+    CHECK(mw != NULL);
+    nvn_gpu_pool_table t = NULL;
+#define SEG() do { nvn_be_sub_begin(); t = rp_pool_table(&g_fake_cmd, 0, 0, 8, dtt, 0, &why); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); } while (0)
+#define SCAN_ONLY() do { nvn_be_sub_begin(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); } while (0)
+    if (mw) {
+        SEG(); SCAN_ONLY(); SCAN_ONLY();                                                // 头一次（没扫过）和头一次看余量的提交都扫；之后这一帧的扫描时刻 = RC_T0
+        CHECK(t && !t->views[2]);                                                       // 没读过的号：空项
+        mw[2] = 1; SCAN_ONLY(); CHECK(mw[2] == 1);                                      // 同帧、间隔 0 ms：不扫
+        SEG(); CHECK(t && !t->views[2]);                                                // 没扫到 → 这一号还没补槽（晚一个间隔）
+        rp_tex_reclaim_clock = RC_T0 + 9999999; SCAN_ONLY(); CHECK(mw[2] == 1);          // 间隔差 1 ns：不扫
+        rp_tex_reclaim_clock = RC_T0 + 10000000; SCAN_ONLY(); CHECK(mw[2] == 0);         // 恰 10 ms：扫，标记清
+        SEG(); CHECK(t && t->views[2]);                                                 // 扫到的号这一次取表补上
+        mw[2] = 1; rp_tex_reclaim_clock = RC_T0 + 10000000 + 9999999; SCAN_ONLY(); CHECK(mw[2] == 1);   // 扫完重新计间隔
+        printf("【负对照开始】间隔 0 = 每段都扫；换帧头一段就扫（期望 mw[2] 被清）\n");
+        g_flag_pmark_gap = 0; SCAN_ONLY(); CHECK(mw[2] == 0); g_flag_pmark_gap = -1;   // 关掉 = 每段都扫
+        mw[2] = 1; SCAN_ONLY(); CHECK(mw[2] == 1);                                      // 开回去：又不扫
+        nvn_be_set_frame(101); SCAN_ONLY(); CHECK(mw[2] == 0);                          // 换帧：头一段扫
+        mw[2] = 1; SCAN_ONLY(); CHECK(mw[2] == 1);                                      // 同一帧里第二段：不扫
+        printf("【负对照结束】\n");
+    }
+    // 到看余量的提交（回收判定要最新读时刻）：不等间隔，照扫。重置后每次提交都看余量（every = 1），同帧、钟不动
+    nvn_be_unreg_tex_range(0, 8);
+    nvn_be_sub_begin(); res_fresh(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    rp_tex_reclaim_every = 1; rp_tex_reclaim_clock = RC_T0; nvn_be_set_frame(100);
+    nvn_be_set_tex_pool_n(8); nvn_be_reg_tex(2, &P, NULL);
+    mb = rp_pool_mark_buf(); mw = mb ? (uint32_t *)nvn_gpu_buf_cpu(mb) : NULL;
+    CHECK(mw != NULL);
+    if (mw) {
+        SEG(); SCAN_ONLY();
+        mw[2] = 1; SCAN_ONLY(); CHECK(mw[2] == 0);
+        printf("【负对照开始】看余量隔很久才到一次（every = 2^30）：同帧、没到间隔 → 不扫\n");
+        rp_tex_reclaim_every = 1u << 30; SCAN_ONLY(); SCAN_ONLY();   // 这一次看余量把下一次推到 2^30 次之后
+        mw[2] = 1; SCAN_ONLY(); CHECK(mw[2] == 1);
+        printf("【负对照结束】\n");
+    }
+#undef SEG
+#undef SCAN_ONLY
+    nvn_be_unreg_tex_range(0, 8);
+    g_buf_cpu_auto = buf_auto; g_ma_ok = ma_ok; g_ma_avail = ma_av; g_ma_total = ma_tot; g_flag_pool_rb = rb; g_flag_pmark_gap = -1;
+    g_flag_reclaim_mb = -1; g_flag_budget_pm = -1;
+    rp_tex_reclaim_every = every; rp_tex_reclaim_clock = 0; nvn_be_set_frame(0);
+    nvn_be_sub_begin(); res_fresh(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
 }
 static void t_pool_unmarked_scope(void) {
     int g, f, v; unsigned long long fb, fd; char rb[8];
@@ -19278,6 +19339,7 @@ int main(int argc, char **argv) {
     CASE(t_tex_linear_dirty_rows);   // 放在倒数第二：它推高全局上传计数，前面有用例按「从 0 起」断言
     CASE(t_tex_evict);
     CASE(t_pool_read_build);
+    CASE(t_pmark_gap);
     CASE(t_pool_unmarked_scope);
 #ifdef S2A_GPU_LAND_TEST
     CASE(t_c1_zero_table);

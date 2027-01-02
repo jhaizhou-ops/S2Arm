@@ -4968,7 +4968,7 @@ static nvn_gpu_pool_table pool_update_delta(struct rp_pool_cache *p, uint64_t tg
 // 判据（什么时候收、收谁、收多少）两端共用一份：nvn_tex_reclaim.h。这里只写回放层怎么认候选、怎么放：
 //   预算：后端 nvn_gpu_mem_info 报的物理内存 × nvk_tex_budget_permille ‰（缺省 NVN_RECLAIM_BUDGET_PERMILLE）；在账 = 现存 CPU 贴图副本的客体字节（替身按尾段估）。
 //     余量低于 nvk_tex_reclaim_mb（缺省 NVN_RECLAIM_LOW_MB）只当加速。每 NVN_RECLAIM_EVERY 次提交在段开头算一次。
-//   读时刻：直接取用记本段时刻；组表里的按着色器写的已读标记（rp_pool_mark_buf，翻译器 S2APoolReadMark）每 250 ms 扫一次记。组表建表 / 补槽取用不算读。
+//   读时刻：直接取用记本段时刻；组表里的按着色器写的已读标记（rp_pool_mark_buf，翻译器 S2APoolReadMark）每帧头一段扫一次记，同帧内至少隔 nvk_pmark_gap_ms（缺省 10 ms）才再扫；到看余量的提交照扫。组表建表 / 补槽取用不算读。
 //   候选：CPU 贴图、已传过、没被 GPU 写过、最近一次被读起闲置满 rp_tex_reclaim_idle_ms（缺省 NVN_RECLAIM_IDLE_MS）的；共用表的、按需落回的、
 //     跨局预上传待首用的、帧回放载回的、内部分辨率换过底的、虚拟池的、还没定初始内容的、能当存储图像的、显示 / 视频解码目标都不收。
 //   放：不在组表里的同游戏 Finalize 整张放（evict_one_locked）；在组表里的换替身（proxy_make_locked：只留最长边 ≤ NVN_RECLAIM_PROXY_EDGE 那一级起的尾段 mip，
@@ -5243,7 +5243,14 @@ void rp_res_tex_evict(nvn_gpu_cmd c) {
         }
     }
     if (PIN_DEPTH()) { res_unlock(); return; }   // 有线程在无锁取视图窗口里：下一段再来
-    if (g_pmark) { pmark_scan_locked(now); g_pmark_scan_ns = now; }   // 每次提交都扫：读到才建的号下一次提交就补上（只扫组表长度那么多字）
+    // 已读标记由 GPU 写，一帧内各段开头重扫只多看到本帧刚画完的几笔。每帧头一段扫一次，帧很长或一直不上屏时按时间补扫。
+    // 开关 nvk_pmark_gap_ms：同一帧里两次扫描至少隔几毫秒，缺省 10，0 = 每段都扫。回收判定（本次提交要看余量）要最新的读时刻，照扫。
+    // 代价：读到才建的号（第一次读到）不再下一次提交就补上，最多晚一个间隔（10 毫秒）；换帧或到看余量的提交时仍然立刻扫。
+    static uint64_t scan_frame;
+    const int scan_gap = nvn_plat_flag("nvk_pmark_gap_ms", 10);
+    const int scan_due = scan_gap <= 0 || !g_pmark_scan_ns || scan_frame != rp_frame() || sub >= g_evict_next ||
+                         now < g_pmark_scan_ns || now - g_pmark_scan_ns >= (uint64_t)scan_gap * 1000000u;
+    if (g_pmark && scan_due) { pmark_scan_locked(now); g_pmark_scan_ns = now; scan_frame = rp_frame(); }   // 只扫组表长度那么多字
     nvn_gpu_pool_table fdrop[POOL_CACHE_N]; const int nfdrop = pool_full_drop_locked(now, fdrop);
     if (nfdrop) { res_unlock(); for (int k = 0; k < nfdrop; k++) nvn_gpu_pool_release(fdrop[k]); res_mu_lock();
                   if (PIN_DEPTH()) { res_unlock(); return; } }
