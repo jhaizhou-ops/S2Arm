@@ -45,7 +45,8 @@ int rp_shader_stage_key_of(const struct rp_state *S, unsigned st, uint8_t key[8]
     if (key) memcpy(key, S->skey[st], 8);
     return 1;
 }
-uint32_t rp_shader_graphics_stages(void) { return rp_shader_graphics_stages_of(&rp_S); }
+uint8_t rp_mesh_raster;
+uint32_t rp_shader_graphics_stages(void) { return rp_shader_graphics_stages_of(&rp_S) & (rp_mesh_raster ? 2u : 0x1fu); }
 int rp_shader_stage_key(unsigned st, uint8_t key[8]) { return rp_shader_stage_key_of(&rp_S, st, key); }
 
 // 变换反馈状态代号：进程内单调（rp_state_reset 清零 rp_S 后也不会和清零前记下的代号撞上）

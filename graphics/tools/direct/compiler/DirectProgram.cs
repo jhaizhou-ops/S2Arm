@@ -21,6 +21,11 @@ namespace S2A.DirectCompiler
         // Switch 2（NVN2）程序：控制段是 NVN2 的（graphics/tools/direct/nvn2/Nvn2Control.cs）。机器码是 Ampere 的，交翻译器的 Ampere 前端（TranslationFlags.Ampere）；
         //   Code 只留指令区（+0x38，图形阶段含 0x80 字节 SPH v4），c1 常量段等代码区尾巴不进翻译器（同出库链 Dsh.cs Nvn2Job）。CodeSource 仍是请求里整段代码的摘要
         public readonly bool Ampere;
+        // Switch 2 的任务 / 网格程序（控制段阶段字节 6 / 7）按计算核翻：请求里仍叫 cs，SPH 去掉不进翻译器，阶段内存放在共享内存里（宿主再挪进交换缓冲，
+        //   android/native/direct/spirv_mesh_stage.h）。MeshBase = 它在 c[0] 里的存储表起点（任务 0x670 / 网格 0x770）；别的程序为 0
+        public readonly int MeshBase, MeshThreads, MeshBytes;
+        public readonly int[] MeshLayout;
+        public bool IsMesh => MeshBase != 0;
 
         public DirectStage(string stage, byte[] code, byte[] control, byte[] c1, uint cbUse)
         {
@@ -36,7 +41,16 @@ namespace S2A.DirectCompiler
                 uint instructions = S2A.Direct.Nvn2Control.InstructionBytes(control);
                 if (instructions == 0 || instructions % 8 != 0 || instructions > code.Length || (stage != "cs" && instructions <= 0x80))
                     throw new DirectCompileException("CONTROL_INVALID", $"{stage}: NVN2 instruction bytes 0x{instructions:x} do not fit the 0x{code.Length:x}-byte code area");
-                code = code.AsSpan(0, (int)instructions).ToArray();
+                int head = 0;
+                if (stage == "cs" && S2A.Direct.Nvn2Control.Stage(control) is 6 or 7)
+                {
+                    if (instructions <= 0x80 || S2A.Direct.Nvn2Control.Mesh(control, code) is not var (threads, layout, bytes))
+                        throw new DirectCompileException("CONTROL_INVALID", stage + ": NVN2 task / mesh program is truncated");
+                    MeshBase = S2A.Direct.Nvn2Control.Stage(control) == 6 ? 0x670 : 0x770;
+                    MeshThreads = threads; MeshLayout = layout; MeshBytes = bytes;
+                    head = 0x80;
+                }
+                code = code.AsSpan(head, (int)instructions - head).ToArray();
             }
             Code = code;
         }
@@ -149,7 +163,7 @@ namespace S2A.DirectCompiler
         { LocalSizeX = x; LocalSizeY = y; LocalSizeZ = z; LocalMemoryBytes = local; SharedMemoryBytes = shared; HasUnalignedStorageBuffer = hasUnalignedStorageBuffer; }
         internal GpuChannelComputeState State => new(LocalSizeX, LocalSizeY, LocalSizeZ, LocalMemoryBytes, SharedMemoryBytes, HasUnalignedStorageBuffer);
 
-        public static DirectComputeFacts Parse(JsonElement e, string where, DirectProfile profile)
+        public static DirectComputeFacts Parse(JsonElement e, string where, DirectProfile profile, int sharedLimit = 48 * 1024)
         {
             JsonStrict.OnlyKeys(e, where, "localSize", "localMemoryBytes", "sharedMemoryBytes", "hasUnalignedStorageBuffer");
             JsonElement size = JsonStrict.Array(e, "localSize", where);
@@ -160,8 +174,9 @@ namespace S2A.DirectCompiler
             if (x < 1 || y < 1 || z < 1 || x > 1024 || y > 1024 || z > 1024 || (long)x * y * z > 1024)
                 throw new DirectCompileException("UNSUPPORTED_PROGRAM", where + ".localSize is outside the 1024-invocation contract");
             int local = JsonStrict.Int(e, "localMemoryBytes", where, 0, 1 << 20);
-            // 客体口径是 48 KiB；设备的真实上限在翻译后用于 spill，无法 spill 时保留实际值报红。
-            int shared = JsonStrict.Int(e, "sharedMemoryBytes", where, 0, 48 * 1024);
+            // 客体口径是 48 KiB；任务 / 网格的阶段内存不占设备的共享内存，可以更大（sharedLimit）。
+            // 设备的真实上限在翻译后用于 spill，无法 spill 时保留实际值报红。
+            int shared = JsonStrict.Int(e, "sharedMemoryBytes", where, 0, sharedLimit);
             return new DirectComputeFacts(x, y, z, local, shared, JsonStrict.Bool(e, "hasUnalignedStorageBuffer", where));
         }
     }
@@ -258,11 +273,13 @@ namespace S2A.DirectCompiler
                 // v1 接 VS+FS 或只有 VS。v2 也接几何，以及 VS 与成对细分阶段。
                 bool vsFs = stages.Count == 2 && stages.Any(s => s.IsVertex) && stages.Any(s => s.IsFragment);
                 bool vsOnly = stages.Count == 1 && stages[0].IsVertex;
+                // Switch 2 的网格绘制：顶点侧由宿主按网格程序的输出生成（spirv_mesh_pull.h），这里只有片元
+                bool fsOnly = requestVersion == 2 && stages.Count == 1 && stages[0].IsFragment && stages[0].Ampere;
                 bool vsGsFs = requestVersion == 2 && stages.Count == 3 && stages.Any(s => s.IsVertex) &&
                               stages.Any(s => s.IsFragment) && stages.Any(s => s.Stage == "gs");
                 bool tess = requestVersion == 2 && stages.Any(s => s.IsVertex) &&
                             stages.Any(s => s.Stage == "tcs") && stages.Any(s => s.Stage == "tes");
-                if (!vsFs && !vsOnly && !vsGsFs && !tess)
+                if (!vsFs && !vsOnly && !fsOnly && !vsGsFs && !tess)
                     throw new DirectCompileException("UNSUPPORTED_PROGRAM", where + ": graphics requires VS and paired TCS/TES when tessellating");
                 if (requestVersion == 1) stages = stages.OrderBy(s => s.IsVertex ? 0 : 1).ToList();
             }
@@ -274,7 +291,7 @@ namespace S2A.DirectCompiler
             DirectGraphicsFacts graphics = kind == "graphics"
                 ? DirectGraphicsFacts.Parse(JsonStrict.Object(e, "graphicsState", where), where + ".graphicsState") : null;
             DirectComputeFacts compute = kind == "compute"
-                ? DirectComputeFacts.Parse(JsonStrict.Object(e, "computeState", where), where + ".computeState", profile) : null;
+                ? DirectComputeFacts.Parse(JsonStrict.Object(e, "computeState", where), where + ".computeState", profile, stages[0].IsMesh ? 1 << 20 : 48 * 1024) : null;
 
             JsonElement texturesJson = JsonStrict.Array(e, "textures", where);
             var textures = new List<DirectTextureFact>();

@@ -288,8 +288,8 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
             out->support_bytes = required_v;
     }
     if (out->support_bytes < SUPPORT_DEFAULT_BYTES) return fail(why, why_size, "support layout is smaller than the compiler layout");
-    if (!out->stage[0].present) return fail(why, why_size, "program has no vertex stage");
-    if (!out->stage[1].present && !allow_vs_only) return fail(why, why_size, "program is not a vs+fs program");
+    if (!out->stage[0].present && !(allow_vs_only == 2 && count == 1 && out->stage[1].present)) return fail(why, why_size, "program has no vertex stage");
+    if (!out->stage[1].present && allow_vs_only != 1) return fail(why, why_size, "program is not a vs+fs program");
     // 顶点存储拆分（直连编译器在宿主没有 vertexPipelineStoresAndAtomics 时出）：stages 里的 vs 是去写版，写存储的那部分在 vertexCompute 里，
     //   回放在这笔绘制之前派发。这一节缺字段 / 号越界 / 绑定撞保留位整份拒收（具名）：不能只拿去写版照画——存储缓冲没人写，是静默画错
     { struct s2a_jv vcs;
@@ -855,6 +855,11 @@ static int compute_storage(struct s2a_jv b, struct nvn_vk_compute_storage *s) {
         !(s->cb_offset & 15u) && nvn == (s->cb_offset - 0x310) / 16u) {
         s->mapping = NVK_STORAGE_NVN; s->index = nvn; return 0;
     }
+    // Switch 2 的任务（0x670）/ 网格（0x770）阶段作计算程序编：存储表在这两段
+    if (hn && s->cb_slot == 0 && s->cb_offset >= 0x670 && s->cb_offset < 0x870 &&
+        !((s->cb_offset - 0x670) & 15u) && nvn == (s->cb_offset - 0x670) / 16u % 16u) {
+        s->mapping = NVK_STORAGE_NVN; s->index = nvn; s->mesh_table = 1; return 0;
+    }
     if (hp && s->cb_slot == 0 && s->cb_offset >= 0x210 && s->cb_offset < 0x310 &&
         !(s->cb_offset & 15u) && ptr == (s->cb_offset - 0x210) / 16u) {
         s->mapping = NVK_STORAGE_UBO_PTR; s->index = ptr; return 0;
@@ -980,6 +985,7 @@ int nvn_vk_program_parse_compute(const uint8_t *bytes, size_t length,
         uint32_t begin = 0;
         if (r->offset >= 0x200 && r->offset < 0x20c) begin = 0x200;
         else if (r->offset >= 0x210 && r->offset < 0x410) begin = r->offset & ~15u;
+        else if (r->offset >= 0x670 && r->offset < 0x870) { begin = r->offset & ~15u; out->c0_mesh = 1; }   // Switch 2 的任务 / 网格阶段：存储表在 0x670 / 0x770
         if (!begin || r->offset - begin >= 12 || r->size > 12 - (r->offset - begin)) {
             char message[128];
             snprintf(message, sizeof message, "compute c0 read unsupported: offset=0x%x size=%u", r->offset, r->size);
@@ -1157,7 +1163,8 @@ int nvn_vk_program_parse_compute(const uint8_t *bytes, size_t length,
             }
             dst->ubo_slot = (int16_t)(dst->slot - 3);
         }
-        if (dst->kind == 1 && (dst->slot != -1 || compute_storage(b, &out->storage[i])))
+        if (dst->kind == 1 && dst->slot == -1 && !compute_storage(b, &out->storage[i])) out->c0_mesh |= out->storage[i].mesh_table;
+        else if (dst->kind == 1)
             CS_FAIL("compute storage source mapping is unknown or inconsistent");
         if (dst->kind == 1 && out->storage[i].mapping == NVK_STORAGE_GMEM && pool_stage(&out->stage, dst))
             CS_FAIL("unsupported compute pool operation");

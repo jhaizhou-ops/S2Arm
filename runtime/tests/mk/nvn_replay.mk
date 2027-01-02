@@ -50,6 +50,8 @@ native-test-nvn_replay:
 	python3 graphics/nvn/tests/split_pass_occl_mutation_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_nvn_replay --park-byres   # 通道外操作按资源落地挂起清除（nvk_park_byres）
 	python3 graphics/nvn/tests/park_byres_mutation_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
+	timeout 30 $(BUILD)/tests/t_nvn_replay --mesh-slice   # 网格交换缓冲从高往低切（nvk_mesh_slice_down）：递减、对齐、不重叠、换块，=0 等于旧行为
+	python3 graphics/nvn/tests/mesh_slice_mutation_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_nvn_replay --pool-scope   # 用例级池登记作用域：豁免表只许删 + 漏删 / 加豁免的变异必须报红点名
 	python3 graphics/nvn/tests/pool_scope_test.py -- $(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_nvn_replay --split-draws

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // Compute-only immutable REQUEST and S2AI1 identity, backed by one source pin.
+#include "../direct/mesh_facts.h"
 #include "nvn_vk_compute_request.h"
 #include "../../../runtime/src/s2a_sha256.h"
 #include "direct/json.h"
@@ -260,7 +261,15 @@ int nvk_compute_request_prepare(const struct s2a_record_dispatch_state *s,
     // Switch 2（NVN2）程序：控制段只凭字节认（nvn_ctl.h）。代码区直接是 Ampere 指令（计算阶段没有 SPH、没有 0x12345679 头），整段交编译器，
     //   编译器按控制段 +0x38 只取指令区（graphics/tools/direct/nvn2/Nvn2Control.cs）
     const int cs_v2 = nvn_ctl_v2_bytes(out->source.control, out->source.control_bytes);
-    if (s2a_control_parse_cs(out->source.control, out->source.control_bytes, &out->cs))
+    if (cs_v2 && nvk_mesh_stage_byte(out->source.control, out->source.control_bytes)) {
+        // Switch 2 的任务 / 网格阶段作计算程序编（回放把它们当计算派发，rp_mesh.inc）：一组 = 一个工作组，共享内存 = 阶段内存的确切大小
+        struct nvk_mesh_facts mf;
+        const char *bad = nvk_mesh_facts_read(out->source.control, out->source.control_bytes, out->source.code, out->source.code_bytes, &mf);
+        if (bad) { REJECT(bad); }
+        if (!nvk_mesh_valid(&mf.m)) { REJECT("mesh_facts_invalid"); }
+        out->cs.local[0] = mf.m.threads; out->cs.local[1] = out->cs.local[2] = 1;
+        out->cs.shared_bytes = mf.m.stage_memory_size;
+    } else if (s2a_control_parse_cs(out->source.control, out->source.control_bytes, &out->cs))
         { REJECT("invalid CS local size or shared memory"); }
     // 计算源的指令流偏移，与桌面 dsh（graphics/tools/direct/dsh/Dsh.cs:149-155）和
     // translator/shader_split.py 同一口径：

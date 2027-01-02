@@ -356,6 +356,18 @@ int main(int argc, char **argv) {
         CHECK(rc != 0, "framebuffer binding outside the fragment stage is rejected");
         nvn_vk_program_free(&p);
     }
+    {   // Switch 2 网格绘制的光栅半边：只有片元阶段的结果只在第三档收，别的两档照旧拒；第三档也不收只有顶点阶段的
+        for (int fs = 0; fs < 2; fs++) for (int mode = 0; mode < 3; mode++) {
+            char json[2048], what[96];
+            int n = snprintf(json, sizeof json, "{\"schema\":\"s2a-direct-program-v2\",\"content\":{\"contract\":\"s2a-direct-program-content-v2\","
+                "\"stages\":[{\"stage\":\"%s\",\"spirv\":\"%s\"}],\"bindings\":[]}}", fs ? "fs" : "vs", k_spirv);
+            memset(&p, 0, sizeof p);
+            int rc = nvn_vk_program_parse_graphics_stages((const uint8_t *)json, (size_t)n, &p, mode, why, sizeof why);
+            snprintf(what, sizeof what, "single %s stage result, mode %d", fs ? "fs" : "vs", mode);
+            CHECK((rc == 0) == (fs ? mode == 2 : mode == 1) && (rc || (p.stage[fs].present && !p.stage[!fs].present)), what);
+            nvn_vk_program_free(&p);
+        }
+    }
     const char *bindings =
         "{\"stage\":\"vs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,"
         "\"rw\":false,\"cbSlot\":0,\"cbOffset\":272,\"nvnSlot\":0},"
