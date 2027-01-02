@@ -213,7 +213,8 @@ namespace S2A.DirectCompiler
                             shader = EmitImagePoolTail(profile, program, cs, accessor, allocator, shader);
                     }
                     int limit = profile.Caps.MaximumComputeSharedMemorySize;
-                    if (shader.BinaryCode != null && program.Compute.SharedMemoryBytes > limit)
+                    // 任务 / 网格的阶段内存由宿主整段挪进交换缓冲，不受设备共享内存上限管
+                    if (shader.BinaryCode != null && !cs.IsMesh && program.Compute.SharedMemoryBytes > limit)
                     {
                         try
                         {
@@ -356,6 +357,16 @@ namespace S2A.DirectCompiler
         private static void ValidateComputeControl(DirectStage stage, DirectComputeFacts facts)
         {
             uint x, y, z, shared;
+            if (stage.IsMesh)
+            {
+                if (stage.MeshThreads is < 1 or > 1024)
+                    throw new DirectCompileException("CONTROL_INVALID", stage.Stage + ": task / mesh thread count " + stage.MeshThreads);
+                if (facts.LocalSizeX != stage.MeshThreads || facts.LocalSizeY != 1 || facts.LocalSizeZ != 1 || facts.SharedMemoryBytes != stage.MeshBytes)
+                    throw new DirectCompileException("CONTROL_MISMATCH",
+                        $"{stage.Stage}: computeState {facts.LocalSizeX}x{facts.LocalSizeY}x{facts.LocalSizeZ} shared {facts.SharedMemoryBytes} " +
+                        $"does not match task / mesh control {stage.MeshThreads}x1x1 stage memory {stage.MeshBytes}");
+                return;
+            }
             if (stage.Ampere) (x, y, z, shared) = S2A.Direct.Nvn2Control.Compute(stage.Control);
             else
             {
@@ -838,7 +849,7 @@ namespace S2A.DirectCompiler
         // NVN2 推常量槽：常量库 c[24 + k]、8 槽（nvn2_cmd.h NVN2_PUSH_BANK / NVN2_PUSH_SLOTS）
         private const int PushFirstCbuf = 24, PushSlots = 8;
 
-        private static void ApplyStorageDescriptor(DirectBinding binding, BufferDescriptor descriptor)
+        private static void ApplyStorageDescriptor(DirectBinding binding, BufferDescriptor descriptor, int meshBase = 0)
         {
             binding.CbSlot = descriptor.SbCbSlot;
             binding.CbOffset = checked(descriptor.SbCbOffset * 4);
@@ -858,7 +869,9 @@ namespace S2A.DirectCompiler
                 "cs" => 0x310,
                 _ => -1
             };
-            if (binding.CbSlot == 0 && binding.Stage == "cs" && off >= 0x210 && off < 0x310 && (off - 0x210) % 16 == 0)
+            // 任务 / 网格按计算核翻，c[0] 仍是图形那张固定表：没有计算阶段的 UBO 指针表
+            if (meshBase != 0) ssbo_base = meshBase;
+            if (binding.CbSlot == 0 && binding.Stage == "cs" && meshBase == 0 && off >= 0x210 && off < 0x310 && (off - 0x210) % 16 == 0)
                 binding.UboPtr = (off - 0x210) / 16;
             else if (binding.CbSlot >= PushFirstCbuf && binding.CbSlot < PushFirstCbuf + PushSlots)
             {
@@ -909,7 +922,7 @@ namespace S2A.DirectCompiler
                 }
                 if (found == null)
                     throw new DirectCompileException("SPIRV_INVALID", binding.Stage + " storage has no reflected descriptor");
-                ApplyStorageDescriptor(binding, found.Value);
+                ApplyStorageDescriptor(binding, found.Value, entry.stage.MeshBase);
             }
         }
 

@@ -1711,6 +1711,38 @@ internal static unsafe class Program
                     .Where(d => d.GetProperty("method").GetString() == "QueryAmpereComputeC0Layout").Select(d => d.GetProperty("value").GetString()).ToArray();
                 Check(layout.Length >= 1 && layout.All(v => v == "1,2,3,256,16,5,6,8"), "NVN2 compute c0 layout read from its control (" + string.Join(" | ", layout) + ")");
             }
+            // 任务 / 网格程序以计算阶段送来：控制段 +0x56 = 6 / 7、线程数 +0x58、载荷 +0x5a；代码区带 0x80 字节 SPH。0x927 往阶段内存写一个立即数。
+            //   期望值手算：任务，载荷 48 → 偏移 0,16,64,112、共 112 字节；网格，载荷 40、64 顶点 / 20 图元 / 位置 4 个分量 → 0,16,64,1088、共 1152 字节
+            //   负对照：改动前按计算控制段核对，线程组 / 共享内存对不上（CONTROL_MISMATCH）
+            foreach (bool mesh in new[] { false, true })
+            {
+                byte[] sph = new byte[0x80]; sph[0x35] = 0xf0;
+                var prog = Nvn2(sph, A(Movi(0, 0x12345678u), Ins(0x927, (24, 255), (32, 0), (72, mesh ? 0xf8u : 0xb8u)), exit), mesh ? 7 : 6, c =>
+                {
+                    c[0x58] = 32; c[0x5a] = (byte)(mesh ? 40 : 48);
+                    if (mesh) { c[0x5e] = 1; c[0x60] = 64; c[0x62] = 20; }
+                });
+                uint bytes = mesh ? 1152u : 112u; string want = mesh ? "0,16,64,1088" : "0,16,64,112", name = mesh ? "mesh" : "task";
+                byte[] Req(uint shared) => Patch(RequestJson(profile, "compute", 2, 1, "nvn2-" + name, cs: cs, localSize: 32, sharedBytes: shared), (0, prog.code, prog.ctl, prog.c1));
+                string fail = Fail(Req(bytes));
+                Check(fail == null, $"NVN2 {name} program compiles as a compute stage" + (fail == null ? "" : ": " + fail));
+                Check(Fail(Req(bytes + 16))?.StartsWith("CONTROL_MISMATCH") == true, $"NVN2 {name} stage memory must match its control");
+                if (fail != null) continue;
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(Req(bytes)));
+                var stageMemory = doc.RootElement.GetProperty("content").GetProperty("dependencies").EnumerateArray()
+                    .Where(d => d.GetProperty("method").GetString() == "QueryAmpereStageMemory").Select(d => d.GetProperty("value").GetString()).ToArray();
+                Check(stageMemory.Length >= 1 && stageMemory.All(v => v == want), $"NVN2 {name} stage memory offsets (" + string.Join(" | ", stageMemory) + ")");
+            }
+            // 网格绘制的光栅半边：只有片元阶段。只收 Switch 2 程序的 v2 请求
+            foreach (bool nvn2 in new[] { true, false })
+            {
+                var root = System.Text.Json.Nodes.JsonNode.Parse(nvn2 ? gfxReq : RequestJson(profile, "graphics", 1, 1, "fs-only", vs, fs));
+                root["schema"] = DirectShaderCompiler.GraphicsRequestSchemaV2;
+                var both = root["program"]["stages"].AsArray();
+                root["program"]["stages"] = new System.Text.Json.Nodes.JsonArray(null, both[1].DeepClone(), null, null, null);
+                string fail = Fail(Encoding.UTF8.GetBytes(root.ToJsonString()));
+                Check(nvn2 ? fail == null : fail?.StartsWith("UNSUPPORTED_PROGRAM") == true, (nvn2 ? "NVN2" : "Switch 1") + " fragment-only request: " + (fail ?? "accepted"));
+            }
             // Ampere 1D TLD.LZ：0x367 的句柄来自 R6（线程号 x），不能查虚构的 c2[0]；
             // 0xb66 / TXQ 直接取 c[6][0x20]，只给这一条事实。STS 留住结果，避免死代码消除。
             foreach (uint op in new uint[] { 0x367, 0xb66, 0xb6f })

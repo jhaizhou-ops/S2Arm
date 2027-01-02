@@ -212,6 +212,26 @@ static void case_accept_nvn(void) {
     }
 }
 
+// Switch 2 的任务 / 网格阶段作计算程序编：存储表在 0x670（任务）/ 0x770（网格），各 16 项
+static void case_accept_mesh_table(void) {
+    struct nvn_vk_compute_program p;
+    char b[512];
+    group("[A5] 任务 / 网格阶段的存储表：cbOffset=0x670/0x770+16*r");
+    static const struct { int off, slot; } ok[] = {{0x670, 0}, {0x760, 15}, {0x770, 0}, {0x860, 15}}, bad[] = {{0x660, 15}, {0x678, 0}, {0x780, 0}, {0x870, 0}};
+    for (int i = 0; i < 4; i++) {
+        char f[128]; snprintf(f, sizeof f, "\"rw\":true,\"cbSlot\":0,\"cbOffset\":%d,\"nvnSlot\":%d", ok[i].off, ok[i].slot);
+        binding_json(b, sizeof b, 1, 0, f);
+        if (accept_case("[A5] 任务 / 网格存储表", b, "[]", "[]", &p) == 0) {
+            ck_storage("[A5] 任务 / 网格存储表", &p, 0, 0, ok[i].off, 1, NVK_STORAGE_NVN, ok[i].slot, 0);
+            ck_i32("[A5] 标成任务 / 网格程序", p.c0_mesh, 1);
+            nvn_vk_program_free_compute(&p);
+        }
+        snprintf(f, sizeof f, "\"rw\":true,\"cbSlot\":0,\"cbOffset\":%d,\"nvnSlot\":%d", bad[i].off, bad[i].slot);
+        binding_json(b, sizeof b, 1, 0, f);
+        reject_case("[A5] 表外 / 没对齐 / 槽号对不上", b, "[]", "[]", "compute storage source mapping");
+    }
+}
+
 static void case_accept_ubo_ptr(void) {
     struct nvn_vk_compute_program p;
     char b[512];
@@ -639,6 +659,7 @@ int main(void) {
     case_pool();
     case_image_buffer();
     case_accept_nvn();
+    case_accept_mesh_table();
     case_accept_ubo_ptr();
     case_accept_ubo_address();
     case_accept_multiple();

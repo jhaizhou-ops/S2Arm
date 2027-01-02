@@ -43,6 +43,8 @@ static uint64_t afbc_generation(void) {
 #include "rp_access.h"
 #include "rp_rscale.h"
 #include "rp_pipe_norm.h"   // 管线键归一（与预热派生变体共用）
+#include "../../../android/native/direct/mesh_facts.h"
+#include "../../../android/native/direct/spirv_mesh_helpers.h"
 #include "rp_vac.h"   // 顶点存储拆分：vb_info / 工作组数 / 顺序索引的纯计算部分
 // 内部分辨率（rp_rscale.h）：这些入口在 rp_res.c / rp_pass.c 里；只编回放核一部分的宿主单测不链它们（地址为空），开关关着时也走不到调用
 #pragma weak rp_rs_live
@@ -1866,6 +1868,9 @@ static int tbuf_prepare(nvn_gpu_cmd c, const struct rp_prog *pg, const nvn_gpu_l
 // 一个阶段的全部绑定。0 = 有取不到的资源（已记账），这笔不画
 // pi：程序里的阶段下标（0 顶点 / 计算，1 片元）；st：NVN 阶段号（回放状态按它取：0 顶点、1 片元、5 计算）
 static nvn_gpu_buf g_disp_ind; static uint64_t g_disp_ind_off;
+// 正在处理的网格绘制（rp_mesh.inc）。stage：1 / 2 = 正在派发任务 / 网格阶段的计算版；ind_word：派发组数在交换缓冲的第几个字（0 = 直接给）；
+//   prog：光栅半边要用的网格程序（非空 = 正在画那一半）
+static struct { nvn_gpu_slice xo; uint64_t bytes; uint32_t ind_word, index_base; int stage; const struct rp_prog *prog; } g_mx;
 // 本笔绘制在开通道之前解析好的图形阶段存储缓冲（[阶段][布局项]）；只在 rp_draw 里填、在同一笔的发绑定里用
 static nvn_gpu_buf g_sb_buf[RP_PROG_STAGES][RP_PROG_ENT_MAX]; static uint64_t g_sb_off[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 static uint8_t g_sb_ok[RP_PROG_STAGES][RP_PROG_ENT_MAX];
@@ -2350,7 +2355,9 @@ static inline int bind_drv0(struct rp_rec *R, nvn_gpu_cmd c, int st, uint32_t ba
     }
     const uint64_t drv0_t0 = btm ? dt_now() : 0;
     // 间接派发的组数由 GPU 拷入，不能按 CPU 输入命中内容缓存。
-    const int has_ub = st == NVN_GPU_SH_CS && !g_disp_ind;
+    // 任务 / 网格阶段的驱动段只有存储缓冲表（两段各一处），不读派发尺寸
+    const int mesh = st == NVN_GPU_SH_CS ? g_mx.stage : 0;
+    const int has_ub = st == NVN_GPU_SH_CS && (!g_disp_ind || mesh);
     const int cacheable = st != NVN_GPU_SH_CS || has_ub;
     drv0_key k;
     k.c = (uint64_t)(uintptr_t)c; k.seg = rp_seg_serial(); k.st = (uint32_t)st; k.base_instance = base_instance; k.has_ub = has_ub;
@@ -2358,14 +2365,17 @@ static inline int bind_drv0(struct rp_rec *R, nvn_gpu_cmd c, int st, uint32_t ba
     if (has_ub) {
         for (int r = 0; r < 16; r++) { k.ub[r][0] = rp_S.ubo[5][r].addr; k.ub[r][1] = rp_S.ubo[5][r].size; }
         memcpy(k.dim, g_disp_dim, sizeof g_disp_dim);
-        k.dim[3] = 0;
+        if (mesh) memset(k.dim, 0, sizeof k.dim);
+        k.dim[3] = (uint32_t)mesh;
     }
     if (cacheable && flag_read(DRAW_DRV_MEMO) && drv0_lookup(&k, sl)) {   // 同一段里内容相同：复用上次那片
         rp_perf_add(RP_PERF_BIND_SLICE_HIT, 1);
         o->u.b.buf = sl->buf; o->u.b.off = sl->off; o->u.b.len = DRV0_BYTES; return 1;
     }
     if (!alloc_copy(c, DRV0_BYTES, NULL, sl)) return 0;
-    if (st == 5) {
+    if (mesh) {
+        for (int r = 0; r < 16; r++) { uint64_t a = rp_S.ssbo[5][r].addr; uint32_t sz = (uint32_t)rp_S.ssbo[5][r].size; uint8_t *d = sl->cpu + 0x570 + 0x100 * mesh + 16 * r; memcpy(d, &a, 8); memcpy(d + 8, &sz, 4); }
+    } else if (st == 5) {
         memcpy(sl->cpu + 0x200, g_disp_dim, 12);
         if (g_disp_ind) nvn_gpu_copy_buf(c, g_disp_ind, g_disp_ind_off, sl->buf, sl->off + 0x200, 12);
         for (int r = 0; r < 16; r++) { uint64_t a = rp_S.ubo[5][r].addr; uint32_t sz = (uint32_t)rp_S.ubo[5][r].size; memcpy(sl->cpu + 0x210 + 16 * r, &a, 8); memcpy(sl->cpu + 0x210 + 16 * r + 8, &sz, 4); }
@@ -2474,7 +2484,7 @@ static int bind_stage_at(struct rp_rec *R, nvn_gpu_cmd c, const struct rp_prog *
         nvn_gpu_binding *o = &b[n];
         nvn_gpu_slice sl;
         if (keep && !(patch_ubo && e->src_kind == NVN_RB_CBUF) && e->src_kind != NVN_RB_SBUFP && e->src_kind != NVN_RB_UBOA && e->src_kind != NVN_RB_SBUFQ && e->src_kind != NVN_RB_GMEM && e->src_kind != NVN_RB_GMEML &&
-            e->src_kind != NVN_RB_UBOP &&
+            e->src_kind != NVN_RB_UBOP && e->src_kind != NVN_RB_MESHX &&
             e->src_kind != NVN_RB_TEX && e->src_kind != NVN_RB_TEXU && e->src_kind != NVN_RB_IMG && e->src_kind != NVN_RB_TBUF && e->src_kind != NVN_RB_TBUFU) {
             if (e->src_kind == NVN_RB_CBUF) { const p_bind_buf *ub = &rp_S.ubo[st][e->src_reg]; CR_NOTE(ub->addr, cbuf_len(ub)); }
             *o = g_lb[pi].b[n]; n++; continue;
@@ -2673,6 +2683,10 @@ static int bind_stage_at(struct rp_rec *R, nvn_gpu_cmd c, const struct rp_prog *
                 const nvn_gpu_buf mb = rp_pool_mark_buf();
                 if (!mb) return skip("pool_mark_buffer_unavailable", rec);
                 o->u.b.buf = mb; o->u.b.off = 0; o->u.b.len = RP_PMARK_BYTES; break; }
+            case NVN_RB_MESHX:   // 网格绘制的交换缓冲：这一笔自己的那一片（rp_mesh.inc）
+                if (!g_mx.bytes || (st == 5) != (g_mx.stage != 0)) return skip("mesh_exchange_unprepared", rec);
+                cr_over = 1;
+                o->u.b.buf = g_mx.xo.buf; o->u.b.off = g_mx.xo.off; o->u.b.len = g_mx.bytes; break;
             case NVN_RB_SPILL:   // 共享内存溢出缓冲：rp_dispatch 按这次的组数分好的那一片
                 if (st != 5 || !g_spill_len) return skip("compute_spill_unallocated", rec);
                 o->u.b.buf = g_spill.buf; o->u.b.off = g_spill.off; o->u.b.len = g_spill_len; break;
@@ -3289,6 +3303,8 @@ void rp_draw(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *
     const uint64_t t1 = dt_now(); rp_perf_add(RP_PERF_D_TOTAL, t1 - t0);
     if (t_dt_last >= t0 && t_dt_last <= t1) { __atomic_fetch_add(&rp_draw_resid_ns[t_dt_step], t1 - t_dt_last, __ATOMIC_RELAXED); __atomic_fetch_add(&rp_draw_resid_n[t_dt_step], 1, __ATOMIC_RELAXED); }
 }
+static void (*g_mesh_draw)(nvn_gpu_cmd c, const p_draw *dr, const void *rec);   // rp_mesh.inc 的 mesh_draw；完整回放开张时接上（rp_mesh_enable），只链 rp_draw.c 的夹具不带这段
+static nvn_gpu_rc mx_pipe(const nvn_gpu_pipe_desc *pd, nvn_gpu_pipe *out, nvn_gpu_err *err, int *skip_it);
 static void rp_draw_body(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *rec) {
     struct rp_rec *const R = rp_rec_cur;
 #ifdef S2A_RP_STATE_TEST
@@ -3331,6 +3347,7 @@ static void rp_draw_body(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, 
     }
     if (rp_S.tf_on && (!nvn_gpu_xfb_set || !(caps_cached()->caps & NVN_GPU_CAP_XFB))) { skip("transform_feedback_active", rec); return; }   // 设备没开变换反馈（见 xfb_prepare）
     // 0..9 是普通图元，10..13 是四种邻接图元（直接映射 Vulkan 的 *_WITH_ADJACENCY，不展开）；14 是曲面细分补丁（PATCHES）
+    if (prim == 0x40 && dr && g_mesh_draw) { g_mesh_draw(c, dr, rec); return; }   // Switch 2 任务 / 网格绘制（rp_mesh.inc）
     if (!(prim <= 14)) { char nm[24]; snprintf(nm, sizeof nm, "prim_%u", prim); skip(nm, rec); return; }
     const uint32_t gstages = rp_shader_graphics_stages();
     const uint32_t tess_mask = (1u << NVN_GPU_SH_TCS) | (1u << NVN_GPU_SH_TES);
@@ -3394,7 +3411,8 @@ static void rp_draw_body(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, 
         for (int i = 0; i < rt->n && i < 8; i++) if (rt->color[i]) q.rt_format[i] = (uint32_t)(rt->has_cview[i] && rt->cview[i].set_format ? rt->cview[i].format : rt->color[i]->d.format);
         q.compile_defer_frame = rp_live_compile_defer_frame;
         const struct rp_prog *np = NULL;
-        int sr = rp_shader_resolve(&q, &np);   // 长帧拆账「取程序」由平台在慢路记（rp_lf_prog_add）
+        int sr = g_mx.prog && !gstages ? 0 : rp_shader_resolve(&q, &np);   // 长帧拆账「取程序」由平台在慢路记（rp_lf_prog_add）；网格绘制可以没有片元阶段
+        if (!sr && g_mx.prog) { const struct rp_prog *const fs = np; sr = rp_shader_mesh_program(g_mx.prog, fs, clip_neg1, &np); }
         if (sr) { skip("program_unresolved", rec); g_prog = NULL; return; }
         if (np != g_prog) { g_prog = np; rp_pso_dirty = 1; }
     }
@@ -3641,7 +3659,10 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
     }
     nvn_gpu_draw_args a; memset(&a, 0, sizeof a);
     uint64_t indirect_bytes = 0, index_bytes = 0;
-    if (ind) {
+    if (g_mx.prog) {   // 网格绘制的光栅半边：索引与间接记录都在交换缓冲里
+        a.ind = g_mx.xo.buf; a.ind_off = g_mx.xo.off + 4 * NVK_MESH_WORD(draw); a.max_draws = 1; a.stride = 20;
+        a.ibuf = g_mx.xo.buf; a.ioff = g_mx.xo.off + 4ull * g_mx.index_base; a.itype = 2;
+    } else if (ind) {
         const uint64_t isize = di ? 20 : 16, ispan = mdi_n ? (uint64_t)(mdi_n - 1) * mdi_stride + isize : isize;
         if (!rp_buf_resolve(c, ind, ispan, &a.ind, &a.ind_off) || (a.ind_off & 3)) {
             skip("indirect_buffer_unresolved", rec); return;
@@ -3716,7 +3737,7 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
         }
         a.itype = (uint32_t)di->itype; a.base_vertex = di->base_vertex; index_bytes = ib_n;
     } else a.first = (uint32_t)dr->first;
-    if (ind || g_hz_mask) {
+    if (!g_mx.prog && (ind || g_hz_mask)) {
         // 要拷的阶段：用驱动段、编译器没证明不读 c0 + 0x644
         uint8_t need = 0;
         if (ind) for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st]; i++)
@@ -3742,7 +3763,7 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
             }
         }
     }
-    if (ind) {
+    if (ind && !g_mx.prog) {
         int copied = 0;
         for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st]; i++) {
             if (rp_prog_ent(g_prog, st)[i].src_kind != NVN_RB_DRV0 || g_ind_drv_ok[st]) continue;
@@ -4252,7 +4273,8 @@ compared_textures:
         if (pf_have && rp_pfail_hit(&pfk)) { nvn_unimpl("gpu", "pipe_get_cached_fail", rec); g_skips++; g_pipe = NULL; goto draw_done; }
         const poly_st pf_poly0 = pd.poly;   // 点 / 线退回填充重试会改描述；失败表的键按本笔原样算
         int fu_skip = 0;
-        nvn_gpu_rc r = !late_depth && rp_fu_enabled() ? rp_draw_pipe_async(&pd, rt, &np, &err, &fu_skip)
+        nvn_gpu_rc r = g_mx.prog ? mx_pipe(&pd, &np, &err, &fu_skip)   // 网格绘制：后台建，没好先不画
+                                       : !late_depth && rp_fu_enabled() ? rp_draw_pipe_async(&pd, rt, &np, &err, &fu_skip)
                                        : rp_pipe_get_sync(&pd, &np, &err);
         if (!fu_skip && r.code == NVN_GPU_E_UNSUPPORTED && rp_S.poly.mode != NVN_POLYGON_MODE_FILL) {   // 设备没有点 / 线填充模式：记一笔，照旧按填充画（不让这笔绘制消失）
             nvn_unimpl("gpu", "polygon_mode_not_fill", rec);
@@ -5300,6 +5322,7 @@ static const char *image_tbuf_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, i
     }
     return NULL;
 }
+#include "rp_mesh.inc"   // Switch 2 任务 / 网格绘制（mesh_draw）
 #include "rp_tensor.inc"   // 张量核超分网络顶替（tensor_take）：用上面的 usrc_ids / 视图取法
 #include "rp_dlss.inc"   // NVN2 DLSS 求值（rp_op_dlss）：FSR1 EASU 空间放大到输出色子矩形
 // 派发前按资源落地挂起清除（rp_pass_flush_for）：列出这次派发可能读写的贴图存储与游戏内存。
@@ -5342,7 +5365,7 @@ static int dispatch_touch(const struct rp_prog *pg, int st, const nvn_gpu_view *
             break; }
         case NVN_RB_TBUF:   // compute_views 取纹素缓冲前已整表落地过（rp_pass_flush）
         case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPU: case NVN_RB_SAMPI: case NVN_RB_SAMPP:
-        case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_PUSH: case NVN_RB_SPILL: case NVN_RB_PMARK: case NVN_RB_UBOLEN: case NVN_RB_SBSZ:
+        case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_PUSH: case NVN_RB_SPILL: case NVN_RB_PMARK: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_MESHX:
             break;
         default:
             return -1;
@@ -5425,6 +5448,7 @@ cs_rebind:
       int bad = dp->ind && ((dp->ind & 3) || !rp_buf_resolve(c, dp->ind, 12, &g_disp_ind, &g_disp_ind_off));
       if (tm) rp_perf_add(RP_PERF_DISP_IND_NS, dt_now() - in0);
       if (bad) { skip("dispatch_indirect_unresolved", rec); goto done; } }
+    if (g_mx.stage && g_mx.ind_word) { g_disp_ind = g_mx.xo.buf; g_disp_ind_off = g_mx.xo.off + 4ull * g_mx.ind_word; }   // 组数由排表核写在交换缓冲里
     // 共享内存溢出缓冲（同 iOS nvn_mtl.m dispatch 的 cs->spill）：每个线程组一片，按这次真正派发的组数分，派发后不留。
     //   间接派发的组数在记录里：只在这几个字没有待落地的 GPU 写时按游戏内存里的实值分；GPU 写出的读不到，报名跳过，不猜上限。
     g_spill_len = 0;
@@ -5492,6 +5516,7 @@ cs_rebind:
     nvn_gpu_set_pipe(c, cp);
     g_pipe = NULL; g_pipe_cmd = NULL; g_pipe_seg = 0; rp_dirty_all();   // 后端的当前管线换成了计算管线：下一笔绘制全部重发
     g_disp_dim[0] = dp->ind ? 0 : (uint32_t)dp->x; g_disp_dim[1] = dp->ind ? 0 : (uint32_t)dp->y; g_disp_dim[2] = dp->ind ? 0 : (uint32_t)dp->z;
+    if (g_mx.stage && g_mx.ind_word) memset(g_disp_dim, 0, sizeof g_disp_dim);
     g_ndispatch_access = 0;
     if (!bind_stage_at(R, c, pg, 0, 5, 0, tv, ts, uboa, rec)) goto done;
     // 游戏屏障（#978）：派发在通道外，等不到下一个通道开头，这里取走待发位交给后端；间接参数的那道合在同一次里
@@ -5520,7 +5545,7 @@ cs_rebind:
     }
     texel_wb_flush(c);   // imageBuffer 的对齐副本：派发写完拷回池镜像
     for (size_t i = 0; i < g_ndispatch_access; i++) rp_access_write(&g_compute_access, &g_dispatch_access[i]);
-    if (nvk_pipe_warm_note_prog && nvn_plat_flag("nvk_compute_warm", 1)) {
+    if (!pg->mesh && nvk_pipe_warm_note_prog && nvn_plat_flag("nvk_compute_warm", 1)) {
         static const nvn_gpu_pipe_desc compute_recipe = {0};
         nvk_pipe_warm_note_prog(&compute_recipe, pg, cp);
     }
@@ -5535,7 +5560,7 @@ done:
 }
 
 void rp_draw_stats(uint64_t *draws, uint64_t *skips) { if (draws) *draws = g_draws; if (skips) *skips = g_skips; }
-void rp_draw_reset(void) { struct rp_rec *const R = rp_rec_cur; c1_reset(); iq_reset(); g_prebind.cmd = NULL; g_land_bound = -1; rp_access_reset(&g_compute_access); g_compute_access_on = -1; g_ndispatch_access = 0; g_caps_ok = 0; g_ubf_w = 0; g_ubf_cap = 0; g_ubf_done = 0; g_ubf_top_t = 0; memset(g_ubf, 0, sizeof g_ubf); memset(g_ubf_hot, 0, sizeof g_ubf_hot); g_ubf_steal = -1; g_arena_reason_n = 0; g_arena_reason_full = 0; rp_peek_reset(); g_misc_fast = -1; g_ib_c.ok = 0; g_sup_c.ok = 0;   // 会话重开：能力表重新取
+void rp_draw_reset(void) { struct rp_rec *const R = rp_rec_cur; c1_reset(); iq_reset(); mesh_reset(); g_prebind.cmd = NULL; g_land_bound = -1; rp_access_reset(&g_compute_access); g_compute_access_on = -1; g_ndispatch_access = 0; g_caps_ok = 0; g_ubf_w = 0; g_ubf_cap = 0; g_ubf_done = 0; g_ubf_top_t = 0; memset(g_ubf, 0, sizeof g_ubf); memset(g_ubf_hot, 0, sizeof g_ubf_hot); g_ubf_steal = -1; g_arena_reason_n = 0; g_arena_reason_full = 0; rp_peek_reset(); g_misc_fast = -1; g_ib_c.ok = 0; g_sup_c.ok = 0;   // 会话重开：能力表重新取
     g_hist_on = nvn_plat_flag("nvk_dump", 0) != 0; g_hist_n = 0;   // 调试历史：会话开始按 nvk_dump 定；旧的绘制历史不跨会话
 
     g_spill_on = -1; g_spill_said = 0;

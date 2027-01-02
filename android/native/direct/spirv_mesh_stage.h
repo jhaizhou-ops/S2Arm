@@ -353,7 +353,10 @@ static inline const char* mx_identify(struct mx_stage* s) {
             mx_wc(v) != 4)
             return "mesh_workgroup";
         if (id->warp || (n != s->m->stage_memory_size / 4 && !id->named_stage)) {
-            if (warp_found++ || id->named_stage || n != warp_words) return "mesh_unknown_shared";
+            // The warp32 emulation keeps its own arrays (one exchange, or the slots and totals of the
+            // structured form). The meta already rules out shared memory of the program itself.
+            if (id->named_stage) return "mesh_unknown_shared";
+            warp_found |= n == warp_words;
         } else {
             if (s->stage || n != s->m->stage_memory_size / 4) return "mesh_ambiguous_stage";
             s->stage = i;

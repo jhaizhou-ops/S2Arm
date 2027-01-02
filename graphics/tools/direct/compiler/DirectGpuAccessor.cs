@@ -669,16 +669,17 @@ namespace S2A.DirectCompiler
         {
             if (!_stage.Ampere) throw Missing("QueryAmpereComputeC0Layout", "not an NVN2 program");
             // 只有计算阶段的 c[0] 按程序排驱动常量（出库链只给 cs 带 nvn2_cs）；图形阶段回 null = 翻译器按固定的 NVN 表读 c[0]
-            int[] layout = _stage.IsCompute ? S2A.Direct.Nvn2Control.ComputeC0Layout(_stage.Control) : null;
+            int[] layout = _stage.IsCompute && !_stage.IsMesh ? S2A.Direct.Nvn2Control.ComputeC0Layout(_stage.Control) : null;
             Record("QueryAmpereComputeC0Layout", "stage=" + _stage.Stage, layout == null ? "null" : string.Join(",", layout), _stage.ControlSource);
             return layout;
         }
-        // 任务 / 网格阶段的阶段内存（ISBERD / 0x927 按它寻址）：本编译器不收任务 / 网格阶段（DirectProgram 只认 vs/fs/gs/tcs/tes/cs），回 null = 不是任务 / 网格，
+        // 任务 / 网格阶段的阶段内存（ISBERD / 0x927 按它寻址）：任务 / 网格程序以 cs 送来（DirectStage.IsMesh），回它的四个偏移；别的程序回 null = 不是任务 / 网格，
         //   翻译器对 ISBERD 照普通拷贝、对 0x927 报不支持（InstEmitAmpereMem.cs AIsberd / AStageOut）
         public int[] QueryAmpereStageMemory()
         {
             if (!_stage.Ampere) throw Missing("QueryAmpereStageMemory", "not an NVN2 program");
-            return Record<int[]>("QueryAmpereStageMemory", "stage=" + _stage.Stage, null, "direct-v1:no task/mesh stages");
+            Record("QueryAmpereStageMemory", "stage=" + _stage.Stage, _stage.IsMesh ? string.Join(",", _stage.MeshLayout) : "null", _stage.ControlSource);
+            return _stage.MeshLayout;
         }
 
         // ---------- telemetry ----------

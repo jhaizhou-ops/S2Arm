@@ -31,6 +31,38 @@ namespace S2A.Direct
         /// <summary>阶段字节 +0x56（0 顶点 1 片元 2 几何 3 外壳 4 域 5 计算 6 任务 7 网格）</summary>
         public static int Stage(byte[] ctl) => ctl.Length > 0x56 ? ctl[0x56] : -1;
 
+        /// <summary>任务 / 网格程序翻成计算核时要的事实：每组线程数，阶段内存的四个字节偏移（工作组号、输入载荷、输出、图元字节）与总字节数。
+        ///   排法同出库链 dsh/MeshStage.cs Memory（那份在翻译器指纹里，不能从这里引）；C 侧同一份在 android/native/direct/mesh_facts.h。area = 整个代码区（含 SPH）。不是任务 / 网格回 null</summary>
+        public static (int Threads, int[] Layout, int Bytes)? Mesh(byte[] ctl, byte[] area)
+        {
+            int kind = Stage(ctl);
+            if (kind is not (6 or 7) || ctl.Length < 0x6c || area.Length < 0x80) return null;
+            int H(int at) => BitConverter.ToUInt16(ctl, at);
+            int threads = H(0x58), payload = H(0x5a);
+            if (kind == 6)
+            {
+                int o = 0x10 + (payload > 0x4000 ? 0 : (payload + 15) & ~15);
+                return (threads, new[] { 0, 0x10, o, o + payload }, o + ((payload + 3) & ~3));
+            }
+            int comps = Outputs(area, 0, true);
+            if ((ctl[0x68] & 0x80) != 0 && U(ctl, 0x64) is uint at and not 0)
+            {
+                if (at + 0x80L > area.Length) return null;
+                comps += Outputs(area, (int)at, false);
+            }
+            int maxV = H(0x60), maxP = H(0x62), output = 0x10 + ((payload + 15) & ~15);
+            int prim = output + (Math.Max(Math.Max(maxV, maxP), 1) + 31) / 32 * Math.Max(comps, 1) * 128;
+            return (threads, new[] { 0, 0x10, output, prim }, prim + ((4 + 3 * Math.Max(maxP, 1) + 3) & ~3));
+        }
+
+        // SPH 开的输出分量数：位置在字节 0x35 第 4..7 位，通用属性从 0x36 起每个半字节
+        private static int Outputs(byte[] area, int sph, bool position)
+        {
+            int n = position ? System.Numerics.BitOperations.PopCount((uint)area[sph + 0x35] >> 4) : 0;
+            for (int i = 0; i < 16; i++) n += System.Numerics.BitOperations.PopCount((uint)area[sph + 0x36 + i]);
+            return n;
+        }
+
         private static uint U(byte[] b, int at) => BitConverter.ToUInt32(b, at);
     }
 }
