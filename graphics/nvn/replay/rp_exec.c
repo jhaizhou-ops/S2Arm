@@ -1653,6 +1653,7 @@ static int exec_event(const uint8_t *p, uint32_t size) {
         ev.mode &= ~NVN_EV_WAIT;
         return ev_wait(ev, p + size);
     }
+    xq_seq_exec(p);
     post_event(ev.val, ev.mode, ev.v);
     return 0;
 }
@@ -1920,7 +1921,7 @@ read_record:;
             case OP_WAIT_SYNC:
                 if (!g_exec_skip_defer && exec_wait_sync(p, h.size)) goto out;
                 break;
-            case OP_FENCE_SYNC: { sync_t *s; uint64_t sg; memcpy(&s, a, 8); memcpy(&sg, a + 8, 8); if (!g_exec_skip_defer) fsync_defer(s, (uint32_t)sg); break; }   // 本次提交主段的栅栏值；并行录制者由前缀走发布
+            case OP_FENCE_SYNC: { sync_t *s; uint64_t sg; memcpy(&s, a, 8); memcpy(&sg, a + 8, 8); if (!g_exec_skip_defer) { if (s && (uint32_t)sg) xq_seq_exec(p); fsync_defer(s, (uint32_t)sg); } break; }   // 本次提交主段的栅栏值；并行录制者由前缀走发布
             case OP_DISPATCH: {
                 const p_dispatch *dp = a; static int said;   // 调试开关 nvk_drawlog：头几次把它的输入列出来
                 if (said < 6 && nvn_plat_flag("nvk_drawlog", 0)) { said++; char b[700]; int o = snprintf(b, sizeof b, "计算派发 %dx%dx%d 间接 %#llx 着色器键 %02x%02x%02x%02x 有效 %d；", dp->x, dp->y, dp->z, (unsigned long long)dp->ind,
@@ -2123,7 +2124,7 @@ void rp_prefix_walk(const uint8_t *q) {
             case OP_SIGNAL_EVENT:
                 if (exec_event(q, h.size)) return;
                 break;
-            case OP_FENCE_SYNC: { sync_t *s; uint64_t sg; memcpy(&s, a, 8); memcpy(&sg, a + 8, 8); fsync_defer(s, (uint32_t)sg); break; }   // 同主回放：提交交后端之后发布
+            case OP_FENCE_SYNC: { sync_t *s; uint64_t sg; memcpy(&s, a, 8); memcpy(&sg, a + 8, 8); if (s && (uint32_t)sg) xq_seq_exec(q); fsync_defer(s, (uint32_t)sg); break; }   // 同主回放：提交交后端之后发布
             case OP_WAIT_SYNC:
                 if (exec_wait_sync(q, h.size)) return;
                 break;

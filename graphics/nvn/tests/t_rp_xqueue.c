@@ -12,9 +12,11 @@
 #undef nvn_gpu_fence_wait
 static int g_xq_chunks;
 static int g_xq_cpu_gate_test = -1;
+static int g_xq_suffix_test = 2;   // 全部用例都拿整扫核对沿用的尾段
 int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_par_chunks")) return g_xq_chunks;
     if (!strcmp(name, "nvk_xq_cpu_gate") && g_xq_cpu_gate_test >= 0) return g_xq_cpu_gate_test;
+    if (!strcmp(name, "nvk_xq_suffix")) return g_xq_suffix_test;
     return fixture_flag(name, dflt);
 }
 #include "rp_rec.h"
@@ -1357,8 +1359,62 @@ static void t_cpu_gate_defer_ub_then_resolve(void) {
     CHECK(!nvn_be_shutdown_session());
 }
 
+// 一笔提交连停三次：信号夹在等待之间和 CALL 里，同一条列表调两次（记录地址相同）。每次停靠只认还没执行的信号。
+extern int rp_xq_test_head_signals(void *q, volatile uint32_t *val);
+static void t_suffix(void) {
+    extern void rp_xq_test_scan_stats(uint64_t out[3]);
+    uint64_t s0[3], s1[3];
+    static volatile uint32_t w1, w2, w3, x1, x2, y;   // 提交完成时才回写，不能放栈上
+    stream sub_ = {0}, a = {0};
+    event(&sub_, &x2, 0, 1); put(&sub_, OP_END, 0);
+    event(&a, &w1, NVN_EV_WAIT, 1);
+    event(&a, &x1, 0, 1); branch_to(&a, OP_CALL, &sub_);
+    event(&a, &w2, NVN_EV_WAIT, 1);
+    branch_to(&a, OP_CALL, &sub_);
+    event(&a, &w3, NVN_EV_WAIT, 1);
+    event(&a, &y, 0, 1); put(&a, OP_END, 0);
+    rp_xq_test_scan_stats(s0);
+    submit(&qa, &a);
+    CHECK(rp_xq_test_head_signals(&qa, &x1) && rp_xq_test_head_signals(&qa, &x2) && rp_xq_test_head_signals(&qa, &y));
+    w1 = 1; nvn_be_xq_resume_ready();
+    CHECK(!rp_xq_test_head_signals(&qa, &x1) && rp_xq_test_head_signals(&qa, &x2) && rp_xq_test_head_signals(&qa, &y));
+    w2 = 1; nvn_be_xq_resume_ready();
+    CHECK(!rp_xq_test_head_signals(&qa, &x2) && rp_xq_test_head_signals(&qa, &y));
+    w3 = 1; nvn_be_xq_resume_ready();
+    CHECK(!nvn_be_xq_any());
+    rp_xq_test_scan_stats(s1);
+    CHECK(s1[1] - s0[1] == 2 && s1[0] - s0[0] == 1);   // 头一次整扫，后两次沿用
+}
+// 停靠期间把 x1 那条改成同样大小的状态记录：回放不再经过它，却先碰到 x2，和预扫的顺序对不上。
+// 下一次停靠必须整扫（不沿用带着 x1 的旧尾段），沿用数不涨。
+static void t_suffix_bad(void) {
+    extern void rp_xq_test_scan_stats(uint64_t out[3]);
+    uint64_t s0[3], s1[3];
+    static volatile uint32_t w1, w2, x1, x2, y;
+    stream a = {0};
+    event(&a, &w1, NVN_EV_WAIT, 1);
+    size_t at = a.n;   // x1 的记录位置
+    event(&a, &x1, 0, 1);
+    event(&a, &x2, 0, 1);
+    event(&a, &w2, NVN_EV_WAIT, 1);
+    event(&a, &y, 0, 1); put(&a, OP_END, 0);
+    rp_xq_test_scan_stats(s0);
+    submit(&qa, &a);
+    CHECK(rp_xq_test_head_signals(&qa, &x1) && rp_xq_test_head_signals(&qa, &x2) && rp_xq_test_head_signals(&qa, &y));
+    op_hdr h = {OP_BLEND_COLOR, 24};
+    memset(a.b + at, 0, 24); memcpy(a.b + at, &h, 8);
+    w1 = 1; nvn_be_xq_resume_ready();
+    CHECK(!rp_xq_test_head_signals(&qa, &x1) && !rp_xq_test_head_signals(&qa, &x2) && rp_xq_test_head_signals(&qa, &y));
+    w2 = 1; nvn_be_xq_resume_ready();
+    CHECK(!nvn_be_xq_any());
+    rp_xq_test_scan_stats(s1);
+    CHECK(s1[0] - s0[0] == 2 && s1[1] - s0[1] == 0);   // 两次都整扫，没有沿用
+    CHECK(s1[2] == s0[2]);
+}
 int main(void) {
     rp_perf_refresh();
+    t_suffix();
+    t_suffix_bad();
     t_order();
     t_nested();
     t_tail(0, TAIL_NEXT); t_tail(1, TAIL_NEXT);
@@ -1389,6 +1445,7 @@ int main(void) {
     t_cpu_gate_hdef_adaptive();
     t_cpu_gate_mid_ssbo_sync_run();
     t_cpu_gate_defer_ub_then_resolve();
+    { extern void rp_xq_test_scan_stats(uint64_t out[3]); uint64_t s[3]; rp_xq_test_scan_stats(s); CHECK(s[2] == 0); }
     CHECK(!nvn_be_shutdown_session());
     printf("%s t_rp_xqueue：%d 项检查，%d 项不通\n", g_fail ? "✗" : "✓", g_checks, g_fail);
     return g_fail != 0;

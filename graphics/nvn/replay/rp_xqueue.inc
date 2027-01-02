@@ -155,6 +155,8 @@ typedef struct xq_fence {
 } xq_fence;
 
 enum { XQ_WATCHDOG = 256 };
+// 预扫按流序记下的信号与栅栏（见 xq_scan）。p 是记录地址，只用来和回放走到的那条比对。
+typedef struct xq_seq { const uint8_t *p; void *obj; uint32_t gen; int fence; } xq_seq;
 typedef struct xq_work {
     struct xq_work *next;
     xq_state *state;
@@ -165,6 +167,9 @@ typedef struct xq_work {
     uint64_t since, t0;   // t0：建项时刻（停靠读数：恢复时累计停了多久）
     volatile uint32_t **sig;
     unsigned nsig, sig_cap;
+    xq_seq *seq;
+    unsigned nseq, seq_cap;
+    int seq_ok;   // 预扫走的和回放会走的逐条相同：没碰到解析不了的 CALL、层数和步数上限
     int n;
     uint64_t h[];
 } xq_work;
@@ -184,7 +189,16 @@ static struct xq_piece {
     const xq_state *state;
     const xq_work *work;
     xq_work *park;
+    unsigned done;   // 本片已执行 work->seq 的前几条
+    int seq_bad;     // 执行顺序和预扫对不上：再停靠时整条重扫
 } *g_xq_cur;
+// 回放执行了一条发信号 / 栅栏记录。主循环与前缀走都在真正执行处调，并行录制者不调。
+static inline void xq_seq_exec(const uint8_t *p) {
+    struct xq_piece *c = g_xq_cur;
+    if (!c || !c->work || !c->work->seq_ok || c->seq_bad) return;
+    if (c->done < c->work->nseq && c->work->seq[c->done].p == p) c->done++;
+    else c->seq_bad = 1;
+}
 
 static xq *xq_find(void *q) {
     for (xq *e = g_xq; e; e = e->next) if (e->q == q) return e;
@@ -404,6 +418,7 @@ static void xq_work_free(xq_work *w) {
         free(p);
     }
     free(w->sig);
+    free(w->seq);
     free(w->state);
     free(w);
 }
@@ -489,50 +504,96 @@ static int xq_signals(const xq_work *w, volatile uint32_t *val) {
     }
     return 0;
 }
+static void xq_seq_add(xq_work *w, xq_seq s) {
+    if (w->nseq == w->seq_cap) {
+        w->seq_cap = w->seq_cap ? w->seq_cap * 2 : 16;
+        xq_seq *v = xq_alloc(w->seq_cap * sizeof *v);
+        if (w->nseq) memcpy(v, w->seq, w->nseq * sizeof *v);
+        free(w->seq);
+        w->seq = v;
+    }
+    w->seq[w->nseq++] = s;
+    if (s.fence) {
+        fsync_t ref = {s.obj, s.gen};
+        if (xq_has_fence(w, ref)) return;
+        xq_fence *f = xq_alloc(sizeof *f);
+        *f = (xq_fence){w->fences, ref};
+        w->fences = f;
+        return;
+    }
+    // 表满不能当成「发所有事件」，否则无环的队列也会被强制放行。
+    if (w->nsig == w->sig_cap) {
+        w->sig_cap = w->sig_cap ? w->sig_cap * 2 : 8;
+        volatile uint32_t **v = xq_alloc(w->sig_cap * sizeof *v);
+        if (w->nsig) memcpy(v, w->sig, w->nsig * sizeof *v);
+        free(w->sig);
+        w->sig = v;
+    }
+    w->sig[w->nsig++] = s.obj;
+}
 static void xq_sig_walk(xq_work *w, const uint8_t *p, unsigned depth, unsigned *budget) {
     while (p) {
-        if (!*budget) { red("%s", "跨队列等待：命令预扫超过步数上限"); return; }
+        if (!*budget) { w->seq_ok = 0; red("%s", "跨队列等待：命令预扫超过步数上限"); return; }
         --*budget;
         op_hdr h; memcpy(&h, p, sizeof h);
         if (rec_bad(h) || h.op == OP_END) return;
         const uint8_t *a = p + 8;
         if (h.op == OP_JUMP && h.size >= 16) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL && h.size >= 16 && depth < 64) {
+        if (h.op == OP_CALL) {
             uint64_t t;
-            if (nvn_cmd_call_resolve_rec(a, h.size, &t) >= 0)
+            if (h.size >= 16 && depth < 64 && nvn_cmd_call_resolve_rec(a, h.size, &t) >= 0)
                 xq_sig_walk(w, (const uint8_t *)(uintptr_t)t, depth + 1, budget);
+            else w->seq_ok = 0;   // 回放在这里怎么走预扫说不准（自调用的环也会走到层数上限）
         }
         if (h.op == OP_FENCE_SYNC && h.size >= 24) {
             fsync_t ref; uint64_t gen;
             memcpy(&ref.s, a, 8); memcpy(&gen, a + 8, 8); ref.gen = (uint32_t)gen;
-            if (ref.s && ref.gen && !xq_has_fence(w, ref)) {
-                xq_fence *f = xq_alloc(sizeof *f);
-                *f = (xq_fence){w->fences, ref};
-                w->fences = f;
-            }
+            if (ref.s && ref.gen) xq_seq_add(w, (xq_seq){p, ref.s, ref.gen, 1});
         }
         if (h.op == OP_SIGNAL_EVENT && h.size >= 24) {
             volatile uint32_t *val; uint32_t mode;
             memcpy(&val, a, 8); memcpy(&mode, a + 8, 4);
-            if (!(mode & NVN_EV_WAIT)) {
-                // 表满不能当成「发所有事件」，否则无环的队列也会被强制放行。
-                if (w->nsig == w->sig_cap) {
-                    w->sig_cap = w->sig_cap ? w->sig_cap * 2 : 8;
-                    volatile uint32_t **v = xq_alloc(w->sig_cap * sizeof *v);
-                    if (w->nsig) memcpy(v, w->sig, w->nsig * sizeof *v);
-                    free(w->sig);
-                    w->sig = v;
-                }
-                w->sig[w->nsig++] = val;
-            }
+            if (!(mode & NVN_EV_WAIT)) xq_seq_add(w, (xq_seq){p, (void *)(uintptr_t)val, 0, 0});
         }
         p += h.size;
     }
 }
 static void xq_scan(xq_work *w) {
     unsigned budget = 1u << 20;
+    w->seq_ok = 1;
     for (int i = 0; i < w->n && budget; i++)
         xq_sig_walk(w, (const uint8_t *)(uintptr_t)w->h[i], 0, &budget);
+}
+// 同一笔提交恢复后再次停靠时，余下的流就是上次预扫的尾段：去掉已经执行的那几条就是新的结果，不必整条重扫。
+// 开关 nvk_xq_suffix：1 = 沿用尾段（缺省），0 = 每次整扫，2 = 两种都算并比对，不同就记红、用整扫的。
+static uint64_t g_xqs_suffix, g_xqs_scan, g_xqs_suffix_bad;
+static void xq_rescan(xq_work *w, const struct xq_piece *c) {
+    static int mode = -1; static unsigned k;
+    if (mode < 0 || !(++k & 63)) mode = nvn_plat_flag("nvk_xq_suffix", 1);
+    const xq_work *o = c->work;
+    if (!mode || !o || !o->seq_ok || c->seq_bad) { g_xqs_scan++; xq_scan(w); return; }
+    w->seq_ok = 1;
+    for (unsigned i = c->done; i < o->nseq; i++) xq_seq_add(w, o->seq[i]);
+    g_xqs_suffix++;
+    if (mode != 2) return;
+    xq_work *f = xq_work_new(w->n);
+    g_xq_ticket--;
+    memcpy(f->h, w->h, (size_t)w->n * sizeof *w->h);
+    xq_scan(f);
+    int same = f->seq_ok && f->nseq == w->nseq;
+    for (unsigned i = 0; same && i < w->nseq; i++)
+        same = f->seq[i].p == w->seq[i].p && f->seq[i].obj == w->seq[i].obj && f->seq[i].gen == w->seq[i].gen && f->seq[i].fence == w->seq[i].fence;
+    if (!same) {
+        g_xqs_suffix_bad++;
+        char m[120];
+        snprintf(m, sizeof m, "跨队列等待：沿用的预扫尾段 %u 条与整扫 %u 条不同，改用整扫结果", w->nseq, f->nseq);
+        red("%s", m);
+#define XQ_SWAP(m) do { __typeof__(w->m) t = w->m; w->m = f->m; f->m = t; } while (0)
+        XQ_SWAP(fences); XQ_SWAP(sig); XQ_SWAP(nsig); XQ_SWAP(sig_cap);
+        XQ_SWAP(seq); XQ_SWAP(nseq); XQ_SWAP(seq_cap); XQ_SWAP(seq_ok);
+#undef XQ_SWAP
+    }
+    xq_work_free(f);
 }
 // 只在没有就绪队首时判环。等待事件的边指向会发信号的队列，等待栅栏的边指向
 // 该次提交的队列。用队列本身作工作表，既不限制队列数，也不递归占用回放线程栈。
@@ -832,6 +893,9 @@ static int xq_gate_enter(xq_wait wait) {
 }
 
 #ifdef S2A_RP_PREFIX_TEST
+static uint64_t g_xqs_bad_all;   // 不随会话清零
+void rp_xq_test_scan_stats(uint64_t out[3]) { out[0] = g_xqs_scan; out[1] = g_xqs_suffix; out[2] = g_xqs_bad_all + g_xqs_suffix_bad; }
+int rp_xq_test_head_signals(void *q, volatile uint32_t *val) { xq *e = xq_find(q); return e && e->head && xq_signals(e->head, val); }
 int rp_xq_gate_test_waiting(void) { return atomic_load_explicit(&g_xq_gate.waiting, memory_order_acquire); }
 void rp_xq_gate_test_stats(uint64_t out[10]) {
     out[0] = g_xq_gate.entered;
@@ -858,7 +922,7 @@ static int xq_park(const uint8_t *next, xq_wait wait, void *owner, const sync_t 
     w->h[0] = (uintptr_t)next;
     for (int i = 0; i < g_ret_n; i++) w->h[i + 1] = (uintptr_t)g_ret_cont[g_ret_n - i - 1];
     if (g_rest_n) memcpy(w->h + 1 + g_ret_n, g_rest_h, (size_t)g_rest_n * sizeof *w->h);
-    xq_scan(w);
+    xq_rescan(w, g_xq_cur);
     if (g_xq_cur->work) w->ticket = g_xq_cur->work->ticket;
     xq_register(g_xq_cur->q, w, g_xq_cur->work);
     g_xq_cur->park = w;
@@ -977,6 +1041,10 @@ static void xq_reset(void) {
     g_xq_graph_dirty = 0;
     g_xq_ticket = g_xq_subs = 0;
     g_xqs_park = g_xqs_queued = g_xqs_res_sub = g_xqs_res_out = g_xqs_parked_ns = g_xqs_forced = g_xqs_last_frame = 0;
+#ifdef S2A_RP_PREFIX_TEST
+    g_xqs_bad_all += g_xqs_suffix_bad;
+#endif
+    g_xqs_scan = g_xqs_suffix = g_xqs_suffix_bad = 0;
     g_xq_cur = NULL;
     free(g_xq_gate.acts);
     free(g_xq_gate.imm);
@@ -998,9 +1066,10 @@ static void xq_stats_note(void) {
     g_xqs_last_frame = f;
     char b[512];
     int o = snprintf(b, sizeof b, "cross-queue up to frame %llu: parks %llu, submissions queued behind a park %llu, resumed while submitting %llu / outside a submission %llu, "
-             "%.1f ms parked in all, forced releases %llu; CPU waits on owed fences %llu, %.1f ms",
+             "%.1f ms parked in all, forced releases %llu; stream scans full %llu / reused %llu (mismatch %llu); CPU waits on owed fences %llu, %.1f ms",
              (unsigned long long)f, (unsigned long long)g_xqs_park, (unsigned long long)g_xqs_queued, (unsigned long long)g_xqs_res_sub,
              (unsigned long long)g_xqs_res_out, (double)g_xqs_parked_ns / 1e6, (unsigned long long)g_xqs_forced,
+             (unsigned long long)g_xqs_scan, (unsigned long long)g_xqs_suffix, (unsigned long long)g_xqs_suffix_bad,
              (unsigned long long)atomic_load_explicit(&g_xqs_owed_waits, memory_order_relaxed),
              (double)atomic_load_explicit(&g_xqs_owed_wait_ns, memory_order_relaxed) / 1e6);
     if (g_xq_gate.entered && o > 0 && (size_t)o < sizeof b) {
